@@ -77,6 +77,7 @@ await app.register(helmet, {
   contentSecurityPolicy: false,
   crossOriginEmbedderPolicy: false,
   crossOriginResourcePolicy: { policy: 'cross-origin' },
+  frameguard: false,
 });
 await app.register(jwt, { secret: config.JWT_SECRET });
 await registerZohoRoutes(app);
