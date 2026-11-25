@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-11-24-ia-rutinas-editor', version: 359, date: '24-11-2026', title: 'Cambios con IA sin perder la rutina',
+    items: [
+      { icon: '✦', title: 'Modificar con IA ya no borra el editor', text: 'Al pedir un cambio con IA, la rutina se queda en pantalla con el resultado aplicado. Si la IA falla, tus ejercicios siguen ahí.' },
+      { icon: '🔁', title: 'Cambios sin guardar se respetan', text: 'La IA parte de los ejercicios que ves en el editor, incluso si aún no has guardado la rutina.' }
+    ]
+  },
+  {
     id: '2026-11-10-enlaces-y-bloqueo', version: 358, date: '10-11-2026', title: 'Enlaces de rutinas y control de acceso',
     items: [
       { icon: '🔗', title: 'Enlaces de rutinas reparados', text: 'Los enlaces enviados por WhatsApp ahora funcionan aunque el enlace técnico haya vencido, siempre que la fecha límite de la rutina siga vigente. También funcionan si editaste la rutina después de enviar el enlace.' },
