@@ -1213,3 +1213,5 @@ code{background:#f4ecf0;border-radius:6px;padding:1px 6px;font:12px 'DM Mono'}
 #diagnostics-root .metrics article:after{display:none}
 #diagnostics-root .metrics strong{font-size:13px;margin:0}
 #diagnostics-root .metrics span{font-size:11px;margin:0}
+
+.ia-panel{display:grid;gap:10px;margin:4px 0 12px}.ia-panel[hidden]{display:none}.ia-panel textarea{width:100%}.ia-panel-acciones{display:flex;gap:8px;flex-wrap:wrap}.ia-panel-texto h3{margin:2px 0 4px;font:600 17px Fraunces}

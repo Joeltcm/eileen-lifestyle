@@ -5032,7 +5032,17 @@ app.post('/api/routines/suggest', { preHandler: requireStaff }, async (request, 
   }
 });
 
-const routineModifySchema = z.object({ instruction: z.string().trim().min(5).max(600) });
+const routineModifySchema = z.object({
+  instruction: z.string().trim().min(5).max(600),
+  existingExercises: z.array(z.object({
+    name: z.string(), sets: z.coerce.number().optional(),
+    reps: z.string().optional(), notes: z.string().optional(),
+    block: z.coerce.number().optional(), rounds: z.coerce.number().optional()
+  })).optional(),
+  existingTitle: z.string().max(120).optional(),
+  existingDescription: z.string().max(2000).optional(),
+  existingSessionsPerWeek: z.coerce.number().int().min(1).max(7).optional()
+});
 
 app.post('/api/routines/:id/modify', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
@@ -5062,7 +5072,8 @@ app.post('/api/routines/:id/modify', { preHandler: requireStaff }, async (reques
   const catalogo = await sql`SELECT name, section, level, machine, free_weight FROM exercises WHERE owner_id = ${auth.sub} AND NOT archived ORDER BY section, name`;
   if (!catalogo.length) { await sql`DELETE FROM audit_log WHERE id = ${aiAuditId2}`; return reply.code(409).send({ error: 'No hay ejercicios en el catálogo' }); }
 
-  const ejerciciosActuales = Array.isArray(rutina.exercises) ? rutina.exercises as Array<{ name: string; sets?: number; reps?: string; notes?: string; block?: number; rounds?: number }> : [];
+  // El editor manda: si la entrenadora cambió la rutina sin guardar, la IA parte de esos ejercicios, no de los de la base.
+  const ejerciciosActuales = input.existingExercises ?? (Array.isArray(rutina.exercises) ? rutina.exercises as Array<{ name: string; sets?: number; reps?: string; notes?: string; block?: number; rounds?: number }> : []);
 
   // Condiciones del cliente asignado, si lo hay.
   let condiciones: string[] = [];
@@ -5076,9 +5087,9 @@ app.post('/api/routines/:id/modify', { preHandler: requireStaff }, async (reques
   try {
     const propuesta = await modifyRoutine({
       ejerciciosActuales,
-      tituloActual: String(rutina.title),
-      descripcionActual: rutina.description ? String(rutina.description) : undefined,
-      sessionsPerWeekActual: Number(rutina.sessions_per_week) || undefined,
+      tituloActual: input.existingTitle ?? String(rutina.title),
+      descripcionActual: input.existingDescription ?? (rutina.description ? String(rutina.description) : undefined),
+      sessionsPerWeekActual: input.existingSessionsPerWeek ?? (Number(rutina.sessions_per_week) || undefined),
       instruccion: input.instruction,
       catalogo: catalogo.map(e => ({ name: String(e.name), section: String(e.section), level: e.level as string, machine: e.machine as string, freeWeight: e.free_weight as string })),
       condiciones

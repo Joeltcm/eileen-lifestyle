@@ -3464,105 +3464,109 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
   // Propuesta con IA: rellena el formulario y lo deja para revisar. No guarda
   // nada — asignar una rutina a una persona es criterio de la entrenadora, no
   // del modelo, y más aún cuando hay lesiones de por medio.
-  document.getElementById('routine-suggest').onclick = () => {
-    const caja = document.createElement('div');
-    caja.innerHTML = `<p class="eyebrow">ENTRENAMIENTO</p><h2>Proponer con IA</h2>
-      <p style="color:#6f7b75;margin-top:-12px">Describe lo que buscas. Se usarán sólo ejercicios de tu catálogo, y se tendrán en cuenta las lesiones del cliente y sus rutinas recientes.</p>
-      <form id="sugerencia-form">
-        <label>Qué quieres para esta rutina<textarea name="description" rows="3" required minlength="10" maxlength="600" placeholder="Ej. Rutina de 45 min: espalda, tríceps y pierna. Tiene disponible: mancuernas y bandas"></textarea></label>
-        <label>Para cliente<select name="clientId"><option value="">Sin cliente · sin historial que considerar</option>${data.clients.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('')}</select></label>
-        <label class="checkbox-line"><input type="checkbox" name="repeat" /> Repetir los mismos grupos musculares aunque se hayan trabajado hace poco</label>
-        <button class="primary wide-button">Proponer</button>
-      </form>`;
-    openModal(caja, true);
-    // El cliente ya elegido en la rutina se hereda: es el caso normal.
-    if (clientSelect.value) caja.querySelector('[name="clientId"]').value = clientSelect.value;
-    document.getElementById('sugerencia-form').addEventListener('submit', async evento => {
-      evento.preventDefault();
-      const valores = new FormData(evento.target);
-      const boton = evento.target.querySelector('button');
+  // El panel de IA vive dentro del editor y no reemplaza el modal: así la rutina a medio armar
+  // sigue visible y no se pierde si la IA falla o tarda.
+  const panelIA = document.createElement('div');
+  panelIA.className = 'exercise-reference ia-panel';
+  panelIA.hidden = true;
+  formularioRutina.querySelector('.routine-exercise-plan').before(panelIA);
+  const abrirPanelIA = ({ titulo, descripcion, etiqueta, placeholder, minimo, extra = '', textoBoton, enviar }) => {
+    panelIA.innerHTML = `<div class="ia-panel-texto"><p class="eyebrow">ENTRENAMIENTO</p><h3>${titulo}</h3><p class="section-note">${descripcion}</p></div>
+      <label>${etiqueta}<textarea rows="3" maxlength="600" placeholder="${placeholder}"></textarea></label>${extra}
+      <div class="ia-panel-acciones"><button type="button" class="primary" data-enviar>${textoBoton}</button><button type="button" class="secondary" data-cerrar>Cancelar</button></div>`;
+    panelIA.hidden = false;
+    const boton = panelIA.querySelector('[data-enviar]');
+    panelIA.querySelector('[data-cerrar]').onclick = () => { panelIA.hidden = true; };
+    boton.onclick = async () => {
+      const texto = panelIA.querySelector('textarea').value.trim();
+      if (texto.length < minimo) { toast(`Escribe al menos ${minimo} caracteres`, true); return; }
       boton.disabled = true; boton.textContent = 'Pensando…';
-      try {
-        const generada = await api('/api/routines/suggest', { method: 'POST', body: {
-          description: valores.get('description'),
-          clientId: valores.get('clientId') || undefined,
-          repeatMuscleGroups: Boolean(valores.get('repeat')),
-          forClient: Boolean(contextoPropuesta.ofertaSesionId),
-          forTravel: Boolean(contextoPropuesta.enlaceViajeId),
-          durationMinutes: contextoPropuesta.ofertaDuracion || (contextoPropuesta.enlaceViajeId ? 40 : undefined)
-        } });
-        modal.close();
-        // Se pasa como argumento y no por un evento en window: cada apertura
-        // del formulario registraba un escucha que sólo se retiraba al
-        // dispararse, así que los de las veces anteriores seguían vivos y la
-        // nota de la propuesta salía repetida una vez por cada uno.
-        newRoutine(null, false, { ...generada, ...contextoPropuesta, ...(volverA ? { volverA } : {}), clientId: valores.get('clientId') || '' });
-      } catch (error) { toast(error.message, true); boton.disabled = false; boton.textContent = 'Proponer'; }
-    });
+      try { await enviar(texto); panelIA.hidden = true; }
+      catch (error) { toast(error.message, true); }
+      finally { boton.disabled = false; boton.textContent = textoBoton; }
+    };
+    panelIA.querySelector('textarea').focus();
+    panelIA.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
+  document.getElementById('routine-suggest').onclick = () => abrirPanelIA({
+    titulo: 'Proponer con IA',
+    descripcion: 'Describe lo que buscas. Se usarán sólo ejercicios de tu catálogo, y se tendrán en cuenta las lesiones del cliente y sus rutinas recientes.',
+    etiqueta: 'Qué quieres para esta rutina',
+    placeholder: 'Ej. Rutina de 45 min: espalda, tríceps y pierna. Tiene disponible: mancuernas y bandas',
+    minimo: 10,
+    extra: '<label class="checkbox-line"><input type="checkbox" name="repeat" /> Repetir los mismos grupos musculares aunque se hayan trabajado hace poco</label>',
+    textoBoton: 'Proponer',
+    enviar: async texto => {
+      const generada = await api('/api/routines/suggest', { method: 'POST', body: {
+        description: texto,
+        clientId: clientSelect.value || undefined,
+        repeatMuscleGroups: panelIA.querySelector('[name="repeat"]').checked,
+        forClient: Boolean(contextoPropuesta.ofertaSesionId),
+        forTravel: Boolean(contextoPropuesta.enlaceViajeId),
+        durationMinutes: contextoPropuesta.ofertaDuracion || (contextoPropuesta.enlaceViajeId ? 40 : undefined)
+      } });
+      modal.close();
+      // Se pasa como argumento y no por un evento en window: cada apertura
+      // del formulario registraba un escucha que sólo se retiraba al
+      // dispararse, así que los de las veces anteriores seguían vivos y la
+      // nota de la propuesta salía repetida una vez por cada uno.
+      newRoutine(null, false, { ...generada, ...contextoPropuesta, ...(volverA ? { volverA } : {}), clientId: clientSelect.value || '' });
+    }
+  });
   let intentosModificacion = 0;
   const MAX_INTENTOS_MODIFICACION = 10;
   const botonModificar = document.getElementById('routine-modify-ai');
   const actualizarBotonModificar = () => { if (botonModificar) botonModificar.hidden = selectedExercises.length === 0; };
+  const aplicarRespuestaIA = generada => {
+    selectedExercises.splice(0, selectedExercises.length);
+    for (const sugerido of generada.exercises) {
+      const enCatalogo = exerciseCatalog.find(item => item.name.toLowerCase() === sugerido.name.toLowerCase());
+      selectedExercises.push({
+        block: sugerido.block, rounds: sugerido.rounds,
+        catalogId: enCatalogo?.id, name: sugerido.name, english: enCatalogo?.english || '',
+        category: enCatalogo ? exerciseSectionLabels[enCatalogo.section] : 'Propuesto',
+        level: enCatalogo?.level || '', machine: enCatalogo?.machine || '',
+        sets: sugerido.sets || 3, reps: sugerido.reps || '12', notes: sugerido.notes || ''
+      });
+    }
+    renderSelected();
+    if (generada.title) formularioRutina.querySelector('[name="title"]').value = generada.title;
+    if (generada.description) formularioRutina.querySelector('[name="description"]').value = generada.description;
+    if (generada.sessionsPerWeek) formularioRutina.querySelector('[name="sessions"]').value = generada.sessionsPerWeek;
+    const avisos = [];
+    if (generada.rationale) avisos.push(generada.rationale);
+    if (generada.descartados?.length) avisos.push(`Se descartaron por no estar en tu catálogo: ${generada.descartados.join(', ')}.`);
+    avisos.push(`Intento ${intentosModificacion} de ${MAX_INTENTOS_MODIFICACION}. Revísala antes de guardar.`);
+    formularioRutina.querySelectorAll('.aviso-ambito').forEach(n => n.remove());
+    const nota = document.createElement('p');
+    nota.className = 'section-note aviso-ambito';
+    nota.textContent = avisos.join(' ');
+    formularioRutina.prepend(nota);
+    if (intentosModificacion >= MAX_INTENTOS_MODIFICACION) { botonModificar.disabled = true; botonModificar.textContent = '✦ Límite alcanzado'; }
+    toast('Modificación lista · revísala antes de guardar');
+  };
   botonModificar.onclick = () => {
     if (intentosModificacion >= MAX_INTENTOS_MODIFICACION) { toast('Alcanzaste el límite de 10 modificaciones con IA', true); return; }
-    const caja = document.createElement('div');
-    caja.innerHTML = `<p class="eyebrow">ENTRENAMIENTO</p><h2>Modificar con IA</h2>
-      <p style="color:#6f7b75;margin-top:-12px">Describe qué quieres cambiar. La rutina actual se enviará a la IA, que devolverá la versión modificada para que la revises.</p>
-      <form id="modificar-ia-form">
-        <label>¿Qué quieres cambiar?<textarea name="instruction" rows="3" required minlength="5" maxlength="600" placeholder="Ej. Reemplaza la sentadilla por peso muerto. Agrega 10 min de calentamiento con bandas."></textarea></label>
-        <p class="section-note">Intento ${intentosModificacion + 1} de ${MAX_INTENTOS_MODIFICACION}</p>
-        <button class="primary wide-button">Aplicar cambios</button>
-      </form>`;
-    openModal(caja, true);
-    document.getElementById('modificar-ia-form').addEventListener('submit', async evento => {
-      evento.preventDefault();
-      const instruccion = new FormData(evento.target).get('instruction');
-      const boton = evento.target.querySelector('button');
-      boton.disabled = true; boton.textContent = 'Pensando…';
-      try {
-        let generada;
-        if (editing && routine?.id) {
-          generada = await api(`/api/routines/${encodeURIComponent(routine.id)}/modify`, { method: 'POST', body: { instruction: instruccion } });
-        } else {
-          generada = await api('/api/routines/suggest', { method: 'POST', body: {
-            description: instruccion,
-            clientId: clientSelect.value || undefined,
-            existingExercises: selectedExercises.map(e => ({ name: e.name, sets: e.sets, reps: e.reps, notes: e.notes, block: e.block, rounds: e.rounds })),
-            existingTitle: formularioRutina.querySelector('[name="title"]').value || undefined,
-            existingDescription: formularioRutina.querySelector('[name="description"]')?.value || undefined,
-            existingSessionsPerWeek: Number(formularioRutina.querySelector('[name="sessionsPerWeek"]')?.value) || undefined
-          } });
-        }
+    abrirPanelIA({
+      titulo: 'Modificar con IA',
+      descripcion: `Describe qué quieres cambiar. La IA devolverá la rutina modificada aquí mismo para que la revises antes de guardar. Intento ${intentosModificacion + 1} de ${MAX_INTENTOS_MODIFICACION}.`,
+      etiqueta: '¿Qué quieres cambiar?',
+      placeholder: 'Ej. Reemplaza la sentadilla por peso muerto. Agrega 10 min de calentamiento con bandas.',
+      minimo: 5,
+      textoBoton: 'Aplicar cambios',
+      enviar: async texto => {
+        const contexto = {
+          existingExercises: selectedExercises.map(e => ({ name: e.name, sets: e.sets, reps: e.reps, notes: e.notes, block: e.block, rounds: e.rounds })),
+          existingTitle: formularioRutina.querySelector('[name="title"]').value || undefined,
+          existingDescription: formularioRutina.querySelector('[name="description"]')?.value || undefined,
+          existingSessionsPerWeek: Number(formularioRutina.querySelector('[name="sessions"]')?.value) || undefined
+        };
+        const generada = editing && routine?.id
+          ? await api(`/api/routines/${encodeURIComponent(routine.id)}/modify`, { method: 'POST', body: { instruction: texto, ...contexto } })
+          : await api('/api/routines/suggest', { method: 'POST', body: { description: texto, clientId: clientSelect.value || undefined, ...contexto } });
         intentosModificacion++;
-        modal.close();
-        selectedExercises.splice(0, selectedExercises.length);
-        for (const sugerido of generada.exercises) {
-          const enCatalogo = exerciseCatalog.find(item => item.name.toLowerCase() === sugerido.name.toLowerCase());
-          selectedExercises.push({
-            block: sugerido.block, rounds: sugerido.rounds,
-            catalogId: enCatalogo?.id, name: sugerido.name, english: enCatalogo?.english || '',
-            category: enCatalogo ? exerciseSectionLabels[enCatalogo.section] : 'Propuesto',
-            level: enCatalogo?.level || '', machine: enCatalogo?.machine || '',
-            sets: sugerido.sets || 3, reps: sugerido.reps || '12', notes: sugerido.notes || ''
-          });
-        }
-        renderSelected();
-        if (generada.title) formularioRutina.querySelector('[name="title"]').value = generada.title;
-        if (generada.description) formularioRutina.querySelector('[name="description"]').value = generada.description;
-        if (generada.sessionsPerWeek) formularioRutina.querySelector('[name="sessions"]').value = generada.sessionsPerWeek;
-        const avisos = [];
-        if (generada.rationale) avisos.push(generada.rationale);
-        if (generada.descartados?.length) avisos.push(`Se descartaron por no estar en tu catálogo: ${generada.descartados.join(', ')}.`);
-        avisos.push(`Intento ${intentosModificacion} de ${MAX_INTENTOS_MODIFICACION}. Revísala antes de guardar.`);
-        formularioRutina.querySelectorAll('.aviso-ambito').forEach(n => n.remove());
-        const nota = document.createElement('p');
-        nota.className = 'section-note aviso-ambito';
-        nota.textContent = avisos.join(' ');
-        formularioRutina.prepend(nota);
-        if (intentosModificacion >= MAX_INTENTOS_MODIFICACION) { botonModificar.disabled = true; botonModificar.textContent = '✦ Límite alcanzado'; }
-        toast('Modificación lista · revísala antes de guardar');
-      } catch (error) { toast(error.message, true); boton.disabled = false; boton.textContent = 'Aplicar cambios'; }
+        aplicarRespuestaIA(generada);
+      }
     });
   };
   // Se aplica al final del montaje, cuando renderSelected y la lista ya existen.
