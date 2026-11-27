@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-11-27-rutinas-reportes', version: 360, date: '27-11-2026', title: 'Rutinas, reportes y fechas de Panamá',
+    items: [
+      { icon: '📅', title: 'La rutina vence cuando tú lo indiques', text: 'Si pones fecha límite, esa es la que cuenta. Si la dejas vacía, la rutina vence un mes después de su inicio.' },
+      { icon: '📊', title: 'Informe mensual en Reportes', text: 'Ingresos, gastos y margen del mes, con descarga en CSV y PDF desde la pestaña Reportes.' },
+      { icon: '🕖', title: '«Hoy» según Panamá', text: 'Después de las 7 p. m. la app ya no marca el día siguiente como hoy.' }
+    ]
+  },
+  {
     id: '2026-11-24-ia-rutinas-editor', version: 359, date: '24-11-2026', title: 'Cambios con IA sin perder la rutina',
     items: [
       { icon: '✦', title: 'Modificar con IA ya no borra el editor', text: 'Al pedir un cambio con IA, la rutina se queda en pantalla con el resultado aplicado. Si la IA falla, tus ejercicios siguen ahí.' },
