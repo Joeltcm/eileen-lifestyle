@@ -36,8 +36,10 @@ test('dos horarios del mismo cliente generan cada día a su hora: lun/mar 17:30 
 
 test('mover de hora una clase (un lunes y un viernes) y actualizar el calendario NO duplica ninguno de esos días', async () => {
   const lista = (await vivas()).sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
-  const lunes = lista.find(x => new Date(`${diaDe(x.starts_at)}T12:00:00Z`).getUTCDay() === 1 && horaDe(x.starts_at) === '17:30');
-  const viernes = lista.find(x => new Date(`${diaDe(x.starts_at)}T12:00:00Z`).getUTCDay() === 5);
+  // Solo clases con margen: el movimiento no puede dejarlas en el pasado (la prueba corre cualquier día).
+  const conMargen = x => new Date(x.starts_at) > new Date(Date.now() + 2 * 86400_000);
+  const lunes = lista.find(x => conMargen(x) && new Date(`${diaDe(x.starts_at)}T12:00:00Z`).getUTCDay() === 1 && horaDe(x.starts_at) === '17:30');
+  const viernes = lista.find(x => conMargen(x) && new Date(`${diaDe(x.starts_at)}T12:00:00Z`).getUTCDay() === 5);
   // lunes: 17:30 -> 18:45 ; viernes: 10:00 -> 08:00
   await api.patch(`/api/sessions/${lunes.id}`, { startsAt: new Date(new Date(lunes.starts_at).getTime() + 75 * 60_000).toISOString(), durationMinutes: 60, mode: 'Presencial' });
   await api.patch(`/api/sessions/${viernes.id}`, { startsAt: new Date(new Date(viernes.starts_at).getTime() - 120 * 60_000).toISOString(), durationMinutes: 60, mode: 'Presencial' });
