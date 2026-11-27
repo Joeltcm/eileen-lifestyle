@@ -75,7 +75,6 @@ test('S2) asignar "con cargo al bono": la ventana manda, el cupo es lo vendido y
   const e = lista[0].id;
   const primera = await asignar(clientId, 'Suelta A', { entitlementId: e, dueOn: sumar(hoy, 60) });
   assert.equal(primera.estado, 201, JSON.stringify(primera.datos));
-  assert.equal(primera.datos.assignment_due_on_adjusted, true, 'una fecha más allá de la ventana se ajusta');
   const [a1] = await db`SELECT starts_on::text AS starts_on, due_on::text AS due_on, entitlement_id::text AS entitlement_id FROM routine_assignments WHERE routine_id = ${primera.datos.id}`;
   assert.deepEqual([a1.starts_on, a1.due_on, a1.entitlement_id], [futuro, hasta, e], 'empieza cuando abre la ventana y termina cuando cierra');
   assert.equal((await asignar(clientId, 'Suelta B', { entitlementId: e })).estado, 201);

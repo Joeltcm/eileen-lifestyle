@@ -74,6 +74,16 @@ export function routineCycle(input: RoutineCycleInput, reference: string | Date)
   return { cycleStart: period.inicio, cycleEnd: iso(end), nextCycleStart: period.vence, quota };
 }
 
+/** Vigencia por defecto de una rutina de plan: un mes después de su inicio (último día del mes si el mismo no existe). */
+export function routineDefaultDueOn(startsOn: string) {
+  const [year, month, day] = startsOn.slice(0, 10).split('-').map(Number);
+  const target = month; // índice base 0 del mes siguiente
+  const y = year + Math.floor(target / 12);
+  const m = target % 12;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return iso(new Date(Date.UTC(y, m, Math.min(day, last), 12)));
+}
+
 export type RoutinePrepStage = 'T2' | 'T1' | 'DAY0';
 
 /** Clave estable (uuid) por cliente, corte y etapa: sirve de reference_id en notification_deliveries. */

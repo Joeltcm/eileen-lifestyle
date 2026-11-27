@@ -4,7 +4,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import postgres from 'postgres';
-import { routineCutoffPeriodOffset, routineCycle } from '../dist/routine-cycle.js';
+import { routineCutoffPeriodOffset, routineCycle, routineDefaultDueOn } from '../dist/routine-cycle.js';
 import { CREDENCIALES, SETUP_TOKEN, cliente, levantar } from './harness.mjs';
 
 let server; let api; let db; let ownerId;
@@ -56,16 +56,21 @@ test('A1) el ciclo respeta cortes 28/30/31 y febrero', () => {
   });
 });
 
-test('A2) asignar ajusta la fecha al cierre, bloquea por cupo y permite confirmar el excedente', async () => {
+test('A1b) la vigencia por defecto es un mes después del inicio; si el mes siguiente es más corto, vence el último día', () => {
+  assert.equal(routineDefaultDueOn('2026-11-27'), '2026-12-27');
+  assert.equal(routineDefaultDueOn('2026-01-31'), '2026-02-28');
+  assert.equal(routineDefaultDueOn('2030-12-15'), '2031-01-15');
+});
+
+test('A2) asignar guarda la fecha que pone Eileen aunque pase del corte, bloquea por cupo y permite confirmar el excedente', async () => {
   const [plan] = await db`INSERT INTO service_plans (owner_id, name, billing_model, price, sessions_included, service_type, routines_per_month, active) VALUES (${ownerId}, 'Rutinas de prueba', 'monthly', 0, 1, 'rutinas', 1, true) RETURNING id`;
   const alta = await api.post('/api/clients', { fullName: 'Cliente de rutinas', email: 'ciclo-rutinas@prueba.test', cutoffDay: 31, planId: plan.id });
   assert.equal(alta.estado, 201, JSON.stringify(alta.datos));
   const clientId = alta.datos.id;
   const first = await api.post('/api/routines', { title: 'Primera', sessionsPerWeek: 2, clientId, startsOn: '2030-02-28', dueOn: '2030-12-31', exercises: [exercise('Plancha')] });
   assert.equal(first.estado, 201, JSON.stringify(first.datos));
-  assert.equal(first.datos.assignment_due_on_adjusted, true);
   const [assignment] = await db`SELECT starts_on::text, due_on::text FROM routine_assignments WHERE routine_id = ${first.datos.id}`;
-  assert.deepEqual([assignment.starts_on, assignment.due_on], ['2030-02-28', '2030-03-30']);
+  assert.deepEqual([assignment.starts_on, assignment.due_on], ['2030-02-28', '2030-12-31']);
   const blocked = await api.post('/api/routines', { title: 'Segunda', sessionsPerWeek: 2, clientId, startsOn: '2030-02-28', exercises: [exercise('Remo')] });
   assert.equal(blocked.estado, 409, JSON.stringify(blocked.datos));
   assert.equal(blocked.datos.code, 'quota_reached');
@@ -112,7 +117,7 @@ test('A4) vencimiento efectivo: una rutina vencida no está en portal ni se pued
   assert.equal(publicLink.estado, 410); assert.match(publicLink.datos.error, /venció/i);
 });
 
-test('A5) sin fecha límite la asignación heredada se cierra al final del ciclo; con fecha lejana sigue disponible en el portal y en el enlace', async () => {
+test('A5) sin fecha límite la asignación heredada vence un mes después de su inicio; con fecha lejana sigue disponible en el portal y en el enlace', async () => {
   const today = panamaToday();
   const clientId = await routineClient('heredada', 1);
   const oldStart = shiftDay(today, -45);
@@ -126,7 +131,7 @@ test('A5) sin fecha límite la asignación heredada se cierra al final del ciclo
   const summary = await portal.get('/api/portal/summary');
   assert.equal(summary.estado, 200);
   const visibles = summary.datos.routines.map(item => item.id);
-  assert.equal(visibles.includes(legacy.datos.id), false, 'sin fecha límite la rutina se cierra al final del ciclo');
+  assert.equal(visibles.includes(legacy.datos.id), false, 'sin fecha límite la rutina ya venció un mes después de su inicio');
   assert.equal(visibles.includes(far.datos.id), true, 'con fecha límite lejana la rutina sigue disponible');
   const shared = await api.post(`/api/routines/${far.datos.id}/share-links`, { clientId, hours: 24 });
   assert.equal(shared.estado, 201, JSON.stringify(shared.datos));
@@ -156,19 +161,31 @@ test('A6) al cerrar un ciclo de rutinas sin completar no se cobra, no abre saldo
   assert.deepEqual(after, before, 'una rutina no completada no es una sesión ni toca facturación');
 });
 
-test('A7) PATCH y una versión nueva conservan la fecha límite dentro del ciclo', async () => {
+test('A7) PATCH y una versión nueva conservan la fecha límite que puso Eileen', async () => {
   const today = panamaToday();
   const clientId = await routineClient('edicion', 1);
   const routine = await api.post('/api/routines', { title: 'Editable', sessionsPerWeek: 1, clientId, startsOn: today, dueOn: shiftDay(today, 90), exercises: [exercise('Plancha')] });
   assert.equal(routine.estado, 201, JSON.stringify(routine.datos));
   const start = shiftDay(today, 35);
-  const expectedAfterPatch = routineCycle({ cutoffDay: 1, planRoutinesPerMonth: 8 }, start).cycleEnd;
   const patched = await api.patch(`/api/routines/${routine.datos.id}`, { title: 'Editable', sessionsPerWeek: 1, startsOn: start, dueOn: shiftDay(today, 180), exercises: routine.datos.exercises });
   assert.equal(patched.estado, 200, JSON.stringify(patched.datos));
-  assert.equal((await db`SELECT due_on::text AS due FROM routine_assignments WHERE routine_id = ${routine.datos.id} AND active`)[0].due, expectedAfterPatch);
+  assert.equal((await db`SELECT due_on::text AS due FROM routine_assignments WHERE routine_id = ${routine.datos.id} AND active`)[0].due, shiftDay(today, 180));
   const versioned = await api.patch(`/api/routines/${routine.datos.id}`, { title: 'Editable', sessionsPerWeek: 1, dueOn: shiftDay(today, 240), confirmVersion: true, exercises: [exercise('Plancha'), exercise('Remo')] });
   assert.equal(versioned.estado, 200, JSON.stringify(versioned.datos));
-  assert.equal((await db`SELECT due_on::text AS due FROM routine_assignments WHERE routine_id = ${versioned.datos.id} AND active`)[0].due, expectedAfterPatch);
+  assert.equal((await db`SELECT due_on::text AS due FROM routine_assignments WHERE routine_id = ${versioned.datos.id} AND active`)[0].due, shiftDay(today, 240));
+});
+
+test('A10) sin fecha límite una rutina de plan vence un mes después de su inicio; la fecha que pone Eileen vale aunque pase del corte', async () => {
+  const today = panamaToday();
+  const clientId = await routineClient('vigencia', 1);
+  const porDefecto = await api.post('/api/routines', { title: 'Vigencia por defecto', sessionsPerWeek: 1, clientId, startsOn: today, exercises: [exercise('Movilidad')] });
+  assert.equal(porDefecto.estado, 201, JSON.stringify(porDefecto.datos));
+  const dueDe = async id => (await db`SELECT due_on::text AS due FROM routine_assignments WHERE routine_id = ${id} AND active`)[0].due;
+  assert.equal(await dueDe(porDefecto.datos.id), routineDefaultDueOn(today));
+  const lejana = shiftDay(today, 75);
+  const elegida = await api.post('/api/routines', { title: 'Vigencia elegida', sessionsPerWeek: 1, clientId, startsOn: today, dueOn: lejana, confirmQuota: true, exercises: [exercise('Remo')] });
+  assert.equal(elegida.estado, 201, JSON.stringify(elegida.datos));
+  assert.equal(await dueDe(elegida.datos.id), lejana);
 });
 
 test('A8) el enlace distingue una asignación retirada de una rutina cuyo inicio es futuro', async () => {

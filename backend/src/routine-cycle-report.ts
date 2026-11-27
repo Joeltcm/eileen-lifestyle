@@ -11,7 +11,7 @@
  */
 import { sql } from './db.js';
 import { fechaDeNegocioPanama } from './panama-date.js';
-import { routineCutoffPeriodOffset, routineCycle } from './routine-cycle.js';
+import { routineCutoffPeriodOffset, routineCycle, routineDefaultDueOn } from './routine-cycle.js';
 
 type Row = Record<string, any>;
 
@@ -91,7 +91,7 @@ export async function routineCycleReport(clientId: string, offset: number, scope
   }
 
   const doneRoots = new Set(completions.map(row => row.root_id));
-  const effectiveDue = (row: Row) => (row.due_on && row.due_on < cycle.cycleEnd ? row.due_on : cycle.cycleEnd);
+  const effectiveDue = (row: Row) => row.due_on ?? routineDefaultDueOn(row.starts_on);
 
   const events: RoutineCycleEvent[] = [];
   let pending = 0; let expired = 0;
@@ -99,7 +99,7 @@ export async function routineCycleReport(clientId: string, offset: number, scope
     const due = effectiveDue(row);
     events.push({ type: 'sent', date: row.starts_on, at: sentAtByRoot.get(rootId) ?? null, title: row.title, routineId: row.routine_id, dueOn: due });
     if (doneRoots.has(rootId)) continue;
-    if (cycle.cycleEnd < today || due < today) {
+    if (due < today) {
       expired += 1;
       events.push({ type: 'expired', date: due, at: null, title: row.title, routineId: row.routine_id, dueOn: due });
     } else pending += 1;

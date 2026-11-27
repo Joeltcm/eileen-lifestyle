@@ -29,7 +29,7 @@ import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, 
 import { exercisesHash, sameExerciseSet, routineSummaryText, type RoutineExerciseForSummary } from './routine-utils.js';
 import { CANCELLATION_NOTICE_HOURS, CONTRACT_TERMINATION_NOTICE_DAYS, RESCHEDULE_CHANGE_NOTICE_HOURS, RESCHEDULE_LATEST_END, contractTimestamp, contractTemplateVersion, normalizeContractName, renderContractTemplate, type ContractTemplateKey } from './contracts.js';
 import { validateSignaturePng, type SignatureStroke } from './contract-signatures.js';
-import { routineCutoffPeriodOffset, routineCycle } from './routine-cycle.js';
+import { routineCutoffPeriodOffset, routineCycle, routineDefaultDueOn } from './routine-cycle.js';
 import { routineCycleReport } from './routine-cycle-report.js';
 import { routineCyclePrep, type RoutinePrepItem } from './routine-cycle-prep.js';
 
@@ -4466,7 +4466,7 @@ class RoutineQuotaError extends Error {
 }
 
 type RoutineEntitlementWindow = { id: string; quantity: number; from: string; until: string };
-type RoutineAssignmentDates = { startsOn: string; dueOn: string | null; dueOnAdjusted: boolean; cycle: ReturnType<typeof routineCycle> | null; entitlement?: RoutineEntitlementWindow | null };
+type RoutineAssignmentDates = { startsOn: string; dueOn: string | null; cycle: ReturnType<typeof routineCycle> | null; entitlement?: RoutineEntitlementWindow | null };
 class RoutineEntitlementError extends Error {}
 
 /** Una asignación con ventana: la de un plan de rutinas (su ciclo) o la que se hizo con cargo a un bono de rutinas sueltas (su desde-hasta). */
@@ -4474,9 +4474,9 @@ const assignmentEntitlementId = (assignment: Record<string, unknown>) => (assign
 const isWindowedAssignment = (assignment: Record<string, unknown>, client: Record<string, unknown> = assignment) => String(assignment.service_type ?? client.service_type ?? '') === 'rutinas' || Boolean(assignmentEntitlementId(assignment));
 
 /**
- * Applies the only date policy for routine-plan clients.  A due date after the
- * cycle does not make a routine disappear arbitrarily: it is brought back to
- * the cycle end and reported to the editor in the response.
+ * Fecha límite de una asignación de plan de rutinas: la que pone Eileen; si no pone
+ * ninguna, vence un mes después del inicio. El ciclo de facturación solo fija el cupo.
+ * Un bono de rutinas sueltas sí queda acotado a su ventana.
  */
 async function routineAssignmentDates(transaction: TransactionSql, ownerId: string, clientId: string, startsOn: string | null | undefined, dueOn: string | null | undefined, entitlementId?: string | null): Promise<RoutineAssignmentDates> {
   const [client] = await transaction`
@@ -4497,25 +4497,24 @@ async function routineAssignmentDates(transaction: TransactionSql, ownerId: stri
     const fmt = (value: string) => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}`;
     if (start > until) throw new RoutineEntitlementError(`La ventana de este bono terminó el ${fmt(until)}.`);
     if (dueOn && dueOn < start) throw new RoutineEntitlementError('La fecha límite no puede ser anterior al inicio de la rutina.');
-    const adjusted = Boolean(dueOn && dueOn > until);
-    return { startsOn: start, dueOn: dueOn && dueOn <= until ? dueOn : until, dueOnAdjusted: adjusted, cycle: null, entitlement: { id: String(bono.id), quantity: Number(bono.quantity), from, until } };
+    return { startsOn: start, dueOn: dueOn && dueOn <= until ? dueOn : until, cycle: null, entitlement: { id: String(bono.id), quantity: Number(bono.quantity), from, until } };
   }
   const start = startsOn || fechaDeNegocioPanama();
-  if (client.service_type !== 'rutinas') return { startsOn: start, dueOn: dueOn ?? null, dueOnAdjusted: false, cycle: null };
+  if (client.service_type !== 'rutinas') return { startsOn: start, dueOn: dueOn ?? null, cycle: null };
   const cycle = routineCycle({
     cutoffDay: Number(client.billing_cutoff_day) || 1,
     monthlyTarget: client.monthly_session_target == null ? null : Number(client.monthly_session_target),
     planRoutinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month)
   }, start);
   if (dueOn && dueOn < start) throw new Error('La fecha límite no puede ser anterior al inicio de la rutina.');
-  const dueOnAdjusted = Boolean(dueOn && dueOn > cycle.cycleEnd);
-  return { startsOn: start, dueOn: dueOn && dueOn <= cycle.cycleEnd ? dueOn : cycle.cycleEnd, dueOnAdjusted, cycle };
+  // El ciclo fija el cupo, no la fecha: lo que Eileen pone vale aunque pase del corte.
+  return { startsOn: start, dueOn: dueOn ?? routineDefaultDueOn(start), cycle };
 }
 
 /**
- * Fecha límite efectiva de una asignación: la que tiene guardada. Solo si una
- * asignación antigua no tiene fecha límite, se usa el fin del ciclo que empezó
- * con starts_on. El portal y los enlaces públicos usan esta misma regla.
+ * Fecha límite efectiva de una asignación: la que tiene guardada. Si una asignación
+ * antigua no tiene fecha, vence un mes después de su inicio. El portal y los enlaces
+ * públicos usan esta misma regla.
  */
 function routineAssignmentEffectiveDueOn(assignment: Record<string, unknown>, client: Record<string, unknown> = assignment): string | null {
   const serviceType = String(assignment.service_type ?? client.service_type ?? '');
@@ -4525,13 +4524,7 @@ function routineAssignmentEffectiveDueOn(assignment: Record<string, unknown>, cl
   if (serviceType !== 'rutinas') return dueOn;
   const startsOn = fechaDbTexto(assignment.starts_on ?? assignment.assignment_starts_on);
   if (!startsOn) return null;
-  if (dueOn) return dueOn;
-  const cycle = routineCycle({
-    cutoffDay: Number(assignment.billing_cutoff_day ?? client.billing_cutoff_day) || 1,
-    monthlyTarget: (assignment.monthly_session_target ?? client.monthly_session_target) == null ? null : Number(assignment.monthly_session_target ?? client.monthly_session_target),
-    planRoutinesPerMonth: (assignment.routines_per_month ?? client.routines_per_month) == null ? null : Number(assignment.routines_per_month ?? client.routines_per_month)
-  }, startsOn);
-  return cycle.cycleEnd;
+  return dueOn ?? routineDefaultDueOn(startsOn);
 }
 
 function routineAssignmentIsAvailable(assignment: Record<string, unknown>, client: Record<string, unknown> = assignment, today = fechaDeNegocioPanama()): boolean {
@@ -5114,7 +5107,6 @@ app.post('/api/routines', { preHandler: requireStaff }, async (request, reply) =
         const repeticionConfirmada = await rejectRecentRoutineRepeat(transaction, created as unknown as RoutineDeliveryRoutine, input.clientId, input.confirmRepeat, 'assignment');
         const [assignment] = await transaction`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, entitlement_id) SELECT ${created.id}, id, ${dates.startsOn}::date, ${dates.dueOn}::date, ${dates.entitlement?.id ?? null}::uuid FROM clients WHERE id = ${input.clientId} AND owner_id = ${auth.sub} RETURNING *`;
         if (assignment) await recordRoutineDelivery(transaction, { routine: created as unknown as RoutineDeliveryRoutine, clientId: assignment.client_id, kind: 'assignment', sentByUserId: auth.sub, dueOn: assignment.due_on, assignmentId: assignment.id, repeatConfirmed: repeticionConfirmada });
-        Object.assign(created, { assignment_due_on_adjusted: dates.dueOnAdjusted, assignment_cycle: dates.cycle });
       }
       return created;
     });
@@ -5241,7 +5233,6 @@ app.patch('/api/routines/:id', { preHandler: requireStaff }, async (request, rep
           const [existingDue] = await transaction`SELECT due_on FROM routine_assignments WHERE id = ${assignment.id}`;
           const dates = await routineAssignmentDates(transaction, auth.sub, String(assignment.client_id), input.startsOn === undefined ? existingStart : input.startsOn, input.dueOn === undefined ? (existingDue.due_on ? new Date(existingDue.due_on).toISOString().slice(0, 10) : null) : input.dueOn, assignmentEntitlementId(assignment));
           await transaction`UPDATE routine_assignments SET starts_on = ${dates.startsOn}::date, due_on = ${dates.dueOn}::date WHERE id = ${assignment.id}`;
-          if (dates.dueOnAdjusted) Object.assign(updated, { assignment_due_on_adjusted: true, assignment_cycle: dates.cycle });
         }
       }
       // Sólo se reemplaza la asignación cuando la petición declara explícitamente
@@ -5255,7 +5246,6 @@ app.patch('/api/routines/:id', { preHandler: requireStaff }, async (request, rep
           await transaction`UPDATE routine_assignments SET active = false, ends_on = current_date WHERE routine_id = ${id} AND active = true`;
           const [assignment] = await transaction`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, entitlement_id) SELECT ${id}, c.id, ${dates.startsOn}::date, ${dates.dueOn}::date, ${dates.entitlement?.id ?? null}::uuid FROM clients c WHERE c.id = ${input.clientId} AND c.owner_id = ${auth.sub} ON CONFLICT (routine_id, client_id, starts_on) DO UPDATE SET active = true, ends_on = null, due_on = EXCLUDED.due_on, entitlement_id = EXCLUDED.entitlement_id RETURNING *`;
           if (assignment) await recordRoutineDelivery(transaction, { routine: updated as unknown as RoutineDeliveryRoutine, clientId: assignment.client_id, kind: 'assignment', sentByUserId: auth.sub, dueOn: assignment.due_on, assignmentId: assignment.id, repeatConfirmed: repeticionConfirmada });
-          Object.assign(updated, { assignment_due_on_adjusted: dates.dueOnAdjusted, assignment_cycle: dates.cycle });
         } else {
           await transaction`UPDATE routine_assignments SET active = false, ends_on = current_date WHERE routine_id = ${id} AND active = true`;
         }

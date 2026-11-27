@@ -3806,9 +3806,6 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
         guardada = await apiConAvisoDeRepetido(rutaGuardado, { method: 'PATCH', body: { ...cuerpo, confirmVersion: true } });
       }
       if (!guardada) { event.target.classList.remove('loading-state'); return; }
-      if (guardada.assignment_due_on_adjusted && guardada.assignment_cycle?.cycleEnd) {
-        toast(`La fecha límite está fuera del ciclo actual (cierra el ${fechaCorta(guardada.assignment_cycle.cycleEnd)}).`);
-      }
       if (propuesta?.enlaceViajeId) {
         if (assigned !== propuesta.clientId) throw new Error('La rutina de viaje debe quedar asignada al mismo cliente.');
         await loadData(); renderAll(); modal.close();
