@@ -558,11 +558,6 @@ async function generateRecurringInvoices(ownerId?: string, trigger: 'cron' | 'ma
       CROSS JOIN periods
       WHERE c.status = 'active' AND c.service_mode <> 'demo' AND c.billing_model = 'monthly' AND c.standard_price > 0
         AND (${selectedOwner}::uuid IS NULL OR c.owner_id = ${selectedOwner}::uuid)
-        AND NOT EXISTS (
-          SELECT 1 FROM integration_connections ic
-          WHERE ic.owner_id = c.owner_id AND ic.provider = 'zoho_invoice'
-            AND ic.sync_enabled = true AND ic.status <> 'completed'
-        )
     ), candidates AS (
       SELECT s.*
       FROM schedule s
