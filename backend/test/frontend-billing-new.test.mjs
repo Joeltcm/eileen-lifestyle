@@ -83,12 +83,12 @@ test('cada factura con saldo ofrece "Registrar cobro": abre el formulario con el
   assert.match(app, /\(b\.id === firstInvoiceId\) - \(a\.id === firstInvoiceId\)/);
 });
 
-test('1B-7: el menú Cobros viejo ya no se ofrece; Facturas es la pestaña de entrada y los datos viejos siguen en la página', async () => {
+test('1B-7: el menú Cobros viejo ya no se ofrece ni tiene panel; Facturas es la pestaña de entrada', async () => {
   const html = await leer('index.html');
   assert.doesNotMatch(html, /data-subtab="cobros">/, 'ya no hay pestaña del sistema anterior');
   assert.match(html, /class="subtab active" data-subtab="facturas-nuevo">Facturas</);
   assert.match(html, /<div class="subpanel active" id="subpanel-facturas-nuevo">/);
-  assert.match(html, /id="subpanel-cobros" hidden>/, 'el panel viejo queda oculto, no borrado: sus datos no se tocan');
+  assert.doesNotMatch(html, /id="subpanel-cobros"/, 'el panel viejo de Cobros se retiró de la página');
   const app = await leer('app.js');
   for (const id of ['new-billing-month', 'new-billing-cut', 'new-billing-client', 'new-billing-status']) assert.match(app, new RegExp(id));
 });

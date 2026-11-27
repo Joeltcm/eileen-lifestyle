@@ -182,37 +182,6 @@
             <button type="button" class="subtab" data-subtab="planes">Planes</button>
             <button type="button" class="subtab" data-subtab="gastos">Gastos</button>
           </nav>
-          <div class="subpanel" id="subpanel-cobros" hidden>
-          <div class="subpanel-toolbar"><button class="secondary" data-action="audit-log">Registro</button><button class="secondary" data-action="pending-collections">Registrar cobros</button><button class="primary" data-action="new-invoice">+ Crear cobro</button></div>
-          <article class="card billing-flow-note"><div><p class="eyebrow">FLUJO DE COBRO</p><h3>Confirmar el pago abre el saldo automáticamente</h3><p>Al registrar un pago completo o parcial, la mensualidad o el paquete queda aplicado al cliente correspondiente. El pago pendiente no bloquea sus clases; aquí puedes corregir el monto desde <strong>Editar pago</strong>.</p></div><span class="applied-pill">Aplicación automática ✓</span></article>
-          <div class="billing-period-bar" aria-label="Filtrar facturación por período">
-            <div class="billing-period-copy"><span class="eyebrow">PERÍODO FINANCIERO</span><strong id="billing-period-title">Mes actual</strong></div>
-            <label>Mes<select id="billing-month"><option value="1">Enero</option><option value="2">Febrero</option><option value="3">Marzo</option><option value="4">Abril</option><option value="5">Mayo</option><option value="6">Junio</option><option value="7">Julio</option><option value="8">Agosto</option><option value="9">Septiembre</option><option value="10">Octubre</option><option value="11">Noviembre</option><option value="12">Diciembre</option><option value="all">Todos los meses</option></select></label>
-            <label>Año<select id="billing-year"></select></label>
-            <label>Origen<select id="billing-source"><option value="all">Todos</option><option value="zoho_invoice">Zoho Invoice</option><option value="eileen">Eileen</option></select></label>
-            <label class="billing-client-filter">Cliente<input type="search" id="billing-client-filter" placeholder="Buscar por nombre" autocomplete="off" /></label>
-            <button class="secondary" type="button" id="billing-client-clear">Limpiar cliente</button>
-            <button class="secondary" type="button" id="billing-current-period">Mes actual</button>
-          </div>
-          <article class="card billing-reports-card">
-            <div><p class="eyebrow">DOCUMENTOS FINANCIEROS</p><h3>Reportes listos para compartir</h3><p>Consulta comprobantes, estados de cuenta por cliente y saldos pendientes. Exporta en PDF o CSV.</p></div>
-            <div class="billing-report-actions"><button class="secondary" type="button" data-action="account-statement">Estado de cuenta</button><button class="secondary" type="button" data-action="accounts-receivable">Cuentas por cobrar</button></div>
-          </article>
-          <article class="card zoho-migration" id="zoho-migration-card">
-            <div class="zoho-migration-top"><div class="zoho-migration-title"><span class="zoho-mark">ZOHO</span><div><h3>Facturas de Zoho (histórico)</h3><p>El histórico migrado quedó guardado. La sincronización con Zoho está cerrada; aquí sólo se consulta.</p></div></div><div class="zoho-migration-controls"><button class="secondary zoho-invoice-shortcut" type="button" id="show-zoho-invoices">Ver facturas importadas</button><button class="secondary zoho-invoice-shortcut" type="button" id="billing-back-from-zoho" hidden>Volver a facturación</button><span class="zoho-status" id="zoho-status" hidden>Consultando…</span></div></div>
-            <div id="zoho-migration-body" style="display:none"></div>
-          </article>
-          <article class="card recurring-billing" id="recurring-billing-card">
-            <div class="card-head"><div><p class="eyebrow">COBRO RECURRENTE</p><h3>Mensualidades y días de corte</h3><p>Generación segura de cobros mensuales, sin duplicados por cliente y período.</p></div></div>
-            <div id="recurring-billing-body"><p class="empty">Verificando próximos cortes…</p></div>
-          </article>
-          <div class="metrics billing-metrics"><article><span id="collected-period-label">Cobrado en el mes</span><strong id="billing-collected">$0.00</strong></article><article><span id="billed-period-label">Facturado en el período</span><strong id="month-billed">$0.00</strong></article><article><span>Mensualidades activas</span><strong id="active-memberships">0</strong></article><article><span>Paquetes activos</span><strong id="active-packages">0</strong></article><article><span>Pendiente en el período</span><strong id="billing-pending">$0.00</strong></article></div>
-          <div class="billing-insights">
-            <article class="card billing-trend-card"><div class="card-head"><div><h3>Cobrado durante el año</h3><p id="billing-chart-summary">Evolución mensual en USD</p></div><span class="insight-year" id="billing-chart-year"></span></div><div class="billing-line-chart" id="billing-line-chart" aria-live="polite"><p class="empty">Calculando tendencia anual…</p></div></article>
-            <article class="card top-payers-card"><div class="card-head"><div><h3>Clientes que más pagan</h3><p id="top-payers-summary">Pagos recibidos durante el año</p></div></div><div class="top-payers-list" id="top-payers-list"><p class="empty">Calculando ranking…</p></div></article>
-          </div>
-          <article class="card" id="billing-invoices-card"><div class="card-head"><div><h3>Facturas y cobros</h3><p id="billing-table-summary">Todos los importes están en USD</p></div></div><div class="table-wrap"><table class="stack-mobile"><thead><tr><th>Cliente</th><th>Concepto</th><th>Vence</th><th>Método</th><th>Monto</th><th>Estado</th><th>Acciones</th></tr></thead><tbody id="invoice-table"></tbody></table></div><button class="secondary billing-load-more" type="button" id="billing-load-more" hidden>Mostrar más facturas</button></article>
-          </div>
           <div class="subpanel active" id="subpanel-facturas-nuevo"><div id="facturas-nuevo-mount"><p class="empty">Abre esta pestaña para ver las facturas del módulo nuevo.</p></div></div>
           <div class="subpanel" id="subpanel-cobros-nuevo"><div id="cobros-nuevo-mount"><p class="empty">Abre esta pestaña para ver los cobros del módulo nuevo.</p></div></div>
           <div class="subpanel" id="subpanel-proximas"><div id="proximas-mount"><p class="empty">Abre esta pestaña para ver las próximas facturas.</p></div></div>
@@ -251,7 +220,5 @@
           <script src="./cotizador.js?v=360"></script>
           <script src="./ayuda.js?v=360"></script>
           <script src="./app.js?v=360"></script>
-          <script src="./zoho-migration.js?v=360"></script>
-          <script src="./recurring-billing.js?v=360"></script>
   </body>
 </html>
