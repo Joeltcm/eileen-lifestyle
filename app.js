@@ -28,6 +28,7 @@ markPwaVersion();
 const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const today = new Date();
 const dateKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const hoyPanama = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Panama' }).format(new Date());
 const panamaDateTimeIso = (date, time) => new Date(`${date}T${time}:00-05:00`).toISOString();
 const panamaDateTimeParts = value => {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
@@ -1096,7 +1097,7 @@ function renderRoutines() {
   document.getElementById('routine-grid').innerHTML = data.routines.map(routine => {
     const asignados = (routine.assignedClientIds || []).map(id => data.clients.find(client => client.id === id)?.name).filter(Boolean);
     const uso = routine.deliveryCount ? `Enviada a ${routine.deliveryClients} cliente${routine.deliveryClients === 1 ? '' : 's'} · última ${fechaHoraPanama(routine.lastSentAt, false)}` : 'Aún no se ha enviado';
-    return `<article class="routine-card"><span class="routine-icon">⌁</span><h3>${escapeHtml(routine.title)}</h3><p class="routine-descripcion">${escapeHtml(routine.description)}</p>${routine.exercises.length ? `<div class="exercise-preview">${routine.exercises.map((exercise, index) => `<span${index >= 4 ? ' class="exercise-extra"' : ''}>${exerciseLabel(exercise)}</span>`).join('')}${routine.exercises.length > 4 ? `<button type="button" class="exercise-more" data-toggle-exercises="${routine.exercises.length - 4}" aria-expanded="false">+${routine.exercises.length - 4} más</button>` : ''}</div>` : ''}<footer><span class="routine-usage">${uso}</span><br>${routine.clients} cliente${routine.clients !== 1 ? 's' : ''} asignado${routine.clients !== 1 ? 's' : ''}${asignados.length ? `<br><span>Para: ${escapeHtml(asignados.join(', '))}</span>` : ''} · ${routine.sessions} ${routine.sessions === 1 ? 'sesión' : 'sesiones'} / semana · ${routine.exercises.length} ejercicio${routine.exercises.length !== 1 ? 's' : ''} · ${routineVideoCount(routine)} con video${routine.dueOn ? `<br><span class="routine-due${dateOnly(routine.dueOn) < new Date().toISOString().slice(0, 10) ? ' overdue' : ''}">Fecha límite: ${fechaCorta(routine.dueOn)}</span>` : ''}</footer><div class="client-actions">${routine.assignedClientIds?.[0] ? `<button class="secondary" data-share-routine="${routine.id}">Enviar enlace</button>` : ''}<button class="secondary" data-open-routine="${routine.id}">Ver rutina</button><button class="secondary" data-edit-routine="${routine.id}">Editar</button><button class="secondary" data-duplicate-routine="${routine.id}">Reutilizar</button><button class="secondary" data-delete-routine="${routine.id}">Eliminar</button></div></article>`;
+    return `<article class="routine-card"><span class="routine-icon">⌁</span><h3>${escapeHtml(routine.title)}</h3><p class="routine-descripcion">${escapeHtml(routine.description)}</p>${routine.exercises.length ? `<div class="exercise-preview">${routine.exercises.map((exercise, index) => `<span${index >= 4 ? ' class="exercise-extra"' : ''}>${exerciseLabel(exercise)}</span>`).join('')}${routine.exercises.length > 4 ? `<button type="button" class="exercise-more" data-toggle-exercises="${routine.exercises.length - 4}" aria-expanded="false">+${routine.exercises.length - 4} más</button>` : ''}</div>` : ''}<footer><span class="routine-usage">${uso}</span><br>${routine.clients} cliente${routine.clients !== 1 ? 's' : ''} asignado${routine.clients !== 1 ? 's' : ''}${asignados.length ? `<br><span>Para: ${escapeHtml(asignados.join(', '))}</span>` : ''} · ${routine.sessions} ${routine.sessions === 1 ? 'sesión' : 'sesiones'} / semana · ${routine.exercises.length} ejercicio${routine.exercises.length !== 1 ? 's' : ''} · ${routineVideoCount(routine)} con video${routine.dueOn ? `<br><span class="routine-due${dateOnly(routine.dueOn) < hoyPanama() ?' overdue' : ''}">Fecha límite: ${fechaCorta(routine.dueOn)}</span>` : ''}</footer><div class="client-actions">${routine.assignedClientIds?.[0] ? `<button class="secondary" data-share-routine="${routine.id}">Enviar enlace</button>` : ''}<button class="secondary" data-open-routine="${routine.id}">Ver rutina</button><button class="secondary" data-edit-routine="${routine.id}">Editar</button><button class="secondary" data-duplicate-routine="${routine.id}">Reutilizar</button><button class="secondary" data-delete-routine="${routine.id}">Eliminar</button></div></article>`;
   }).join('');
 }
 function renderBillingInsights() {
@@ -3011,11 +3012,11 @@ const megabytes = bytes => `${(Number(bytes) / (1024 * 1024)).toFixed(1)} MB`;
 // Registro diario: la entrenadora atiende presencialmente a la mayoría y no
 // alcanza a crear una rutina por día. Aquí marca quién entrenó y eso cuenta
 // igual en el cumplimiento.
-async function dailyTrainingLog(date = new Date().toISOString().slice(0, 10)) {
+async function dailyTrainingLog(date = hoyPanama()) {
   const box = document.createElement('div');
   box.innerHTML = `<p class="eyebrow">ASISTENCIA</p><h2>Entrenamientos de hoy</h2>
     <p style="color:#6f7b75;margin-top:-12px">Marca a quien entrenó. Cada marca cuenta en su cumplimiento y descuenta del paquete si tiene uno activo.</p>
-    <label>Día<input type="date" id="daily-date" value="${date}" max="${new Date().toISOString().slice(0, 10)}" /></label>
+    <label>Día<input type="date" id="daily-date" value="${date}" max="${hoyPanama()}" /></label>
     <div id="daily-list"><p class="empty">Cargando clientes…</p></div>`;
   openModal(box, true);
   document.getElementById('daily-date').onchange = event => dailyTrainingLog(event.target.value);
@@ -3179,7 +3180,7 @@ function routineDetail(routine, soloLectura = false) {
   const box = document.createElement('div');
   box.innerHTML = `<p class="eyebrow">PLAN DE ENTRENAMIENTO</p><h2>${escapeHtml(routine.title)}</h2>
     <p style="color:#6f7b75;margin-top:-12px"><span class="routine-descripcion">${escapeHtml(routine.description || '')}</span><br>${asignados.length ? escapeHtml(asignados.join(', ')) : 'Sin asignar'} · ${routine.sessions} veces por semana</p>
-    ${routine.dueOn ? `<p class="routine-due${dateOnly(routine.dueOn) < new Date().toISOString().slice(0, 10) ? ' overdue' : ''}">Fecha límite: ${fechaCorta(routine.dueOn)}</p>` : ''}
+    ${routine.dueOn ? `<p class="routine-due${dateOnly(routine.dueOn) < hoyPanama() ?' overdue' : ''}">Fecha límite: ${fechaCorta(routine.dueOn)}</p>` : ''}
     <p class="section-note">Versión ${routine.version || 1}${routine.archivedAt ? ' · archivada' : ' · vigente'} · ${routine.exercises.length} ejercicio${routine.exercises.length === 1 ? '' : 's'} · ${conVideo} con video. Esto es lo que ve el cliente en su portal.</p>
     <div class="exercise-preview">${exerciseRows(routine.exercises || [], exerciseCatalog, 'coachvideo')}</div>
     <p class="eyebrow" style="margin-top:20px">VERSIONES</p><div id="routine-version-history"><p class="empty">Cargando versiones…</p></div>
@@ -5299,7 +5300,7 @@ function photosSection(target, client) {
 
 function photoUploader(client) {
   const box = document.createElement('div');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = hoyPanama();
   box.innerHTML = `<form id="photo-form"><p class="eyebrow">SEGUIMIENTO VISUAL</p><h2>Foto de progreso</h2>
     <p style="color:#6f7b75">Se guarda en el expediente privado de ${escapeHtml(client.name)} y se compara contra el InBody más cercano a su fecha.</p>
     <div class="form-row">
