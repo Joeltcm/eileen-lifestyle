@@ -3931,7 +3931,9 @@ const packageSchema = z.object({
     .transform(v => (v === '' || v === undefined ? null : v)),
   clientId: z.string().uuid(), totalSessions: z.coerce.number().int().positive(), amount: z.coerce.number().positive(),
   expiresOn: z.string().date().optional(),
-  kind: z.enum(['package', 'monthly']).default('package')
+  kind: z.enum(['package', 'monthly']).default('package'),
+  // Confirmación explícita cuando ya hay una mensualidad del mismo mes.
+  confirmDuplicate: z.boolean().optional()
 });
 app.get('/api/packages', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
@@ -3962,6 +3964,10 @@ app.post('/api/packages', { preHandler: requireStaff }, async (request, reply) =
   const [client] = await sql`SELECT id, billing_cutoff_day, service_mode FROM clients WHERE id = ${input.clientId} AND owner_id = ${auth.sub}`;
   if (!client) return reply.code(404).send({ error: 'Cliente no encontrado' });
   if (client.service_mode === 'demo') return reply.code(409).send({ error: 'Los clientes demo no admiten saldos ni paquetes de sesiones.' });
+  if (input.kind === 'monthly' && !input.confirmDuplicate) {
+    const conflicts = await mensualidadesDelMes(auth.sub, input.clientId, input.dueOn || diaEnPanama(new Date()));
+    if (conflicts.length) return reply.code(409).send({ error: 'Ya hay una mensualidad de este cliente en ese mes', code: 'duplicate_monthly', conflicts });
+  }
 
   const esCobroMensual = input.kind === 'monthly';
   const concepto = esCobroMensual
@@ -7067,7 +7073,7 @@ app.post('/api/trainings/daily', { preHandler: requireStaff }, async (request, r
   return reply.code(201).send({ date: input.date, registrados: result.created.length, eliminados: result.removed });
 });
 
-const invoiceSchema = z.object({ clientId: z.string().uuid(), packageId: z.string().uuid().optional(), concept: z.string().min(2), amount: z.coerce.number().min(0), dueOn: z.string().date() });
+const invoiceSchema = z.object({ clientId: z.string().uuid(), packageId: z.string().uuid().optional(), concept: z.string().min(2), amount: z.coerce.number().min(0), dueOn: z.string().date(), confirmDuplicate: z.boolean().optional() });
 const statementQuerySchema = z.object({ clientId: z.string().uuid(), from: z.string().date(), to: z.string().date() }).refine(value => value.from <= value.to, { message: 'La fecha inicial debe ser anterior a la fecha final' });
 const receivablesQuerySchema = z.object({ asOf: z.string().date().default(() => fechaDeNegocioPanama()) });
 
@@ -7341,8 +7347,27 @@ async function asentarMensualidad(clientId: string, ownerId: string, amount: num
   });
 }
 
+// Mismo criterio que el generador automático: una mensualidad que ya existe
+// en el mes de vencimiento haría doble cobro si se crea otra a mano.
+async function mensualidadesDelMes(ownerId: string, clientId: string, dueOn: string) {
+  return sql`
+    SELECT i.id, i.concept, i.amount, i.status, i.due_on::text AS due_on
+    FROM invoices i
+    JOIN clients c ON c.id = i.client_id AND c.owner_id = ${ownerId}
+    WHERE COALESCE(i.billed_for_client_id, i.client_id) = ${clientId}::uuid
+      AND i.status <> 'void'
+      AND date_trunc('month', COALESCE(i.billing_period, i.issued_on, i.due_on))::date = date_trunc('month', ${dueOn}::date)::date
+      AND (i.auto_generated = true OR lower(i.concept) LIKE '%mensual%')
+    ORDER BY i.due_on DESC
+    LIMIT 5`;
+}
+
 app.post('/api/invoices', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser; const input = invoiceSchema.parse(request.body);
+  if (esMensualidad(input.concept) && !input.confirmDuplicate) {
+    const conflicts = await mensualidadesDelMes(auth.sub, input.clientId, input.dueOn);
+    if (conflicts.length) return reply.code(409).send({ error: 'Ya hay una mensualidad de este cliente en ese mes', code: 'duplicate_monthly', conflicts });
+  }
   const [invoice] = await sql`INSERT INTO invoices (client_id, package_id, concept, amount, due_on) SELECT c.id, ${input.packageId || null}, ${input.concept}, ${input.amount}, ${input.dueOn} FROM clients c WHERE c.id = ${input.clientId} AND c.owner_id = ${auth.sub} AND c.service_mode <> 'demo' RETURNING *`;
   if (!invoice) return reply.code(404).send({ error: 'Cliente no encontrado' });
   if (esMensualidad(input.concept) && input.amount > 0) await asentarMensualidad(input.clientId, auth.sub, input.amount);

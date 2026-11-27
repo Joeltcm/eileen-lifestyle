@@ -1,4 +1,4 @@
-const APP_VERSION = '362';
+const APP_VERSION = '363';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -319,6 +319,7 @@ async function api(path, options = {}) {
       error.assigned = payload.assigned;
       error.cycleStart = payload.cycleStart;
       error.cycleEnd = payload.cycleEnd;
+      error.conflicts = payload.conflicts;
       throw error;
     }
     return payload;
@@ -364,6 +365,36 @@ function confirmarEnvioRepetido(error) {
     dialogo.showModal();
     dialogo.querySelector('[data-repeat-cancel]').focus();
   });
+}
+// Crear una mensualidad a mano cuando el cliente ya tiene otra del mismo mes:
+// el servidor responde 409 con los cobros que chocan y aquí se decide.
+function confirmarMensualidadDuplicada(error) {
+  return new Promise(resolve => {
+    const dialogo = document.createElement('dialog'); dialogo.className = 'routine-repeat-host';
+    const filas = (error.conflicts || []).map(item => `<li><b>${escapeHtml(item.concept || 'Cobro')}</b> · ${money.format(Number(item.amount) || 0)} · vence ${fechaCorta(item.due_on)}</li>`).join('');
+    dialogo.innerHTML = `<div class="routine-repeat-dialog"><p class="eyebrow">REVISAR COBRO</p><h2>Ya hay una mensualidad este mes</h2>
+      <p>Este cliente ya tiene un cobro de mensualidad que vence en el mismo mes:</p>
+      <ul class="routine-repeat-list">${filas}</ul>
+      <p class="section-note">Si la creas, el cliente pagará dos mensualidades del mismo mes.</p>
+      <div class="routine-repeat-actions"><button type="button" class="secondary" data-duplicate-cancel autofocus>Cancelar</button><button type="button" class="primary" data-duplicate-confirm>Crear de todos modos</button></div>
+    </div>`;
+    document.body.append(dialogo);
+    let confirmada = false;
+    dialogo.addEventListener('close', () => { dialogo.remove(); resolve(confirmada); });
+    dialogo.querySelector('[data-duplicate-cancel]').onclick = () => dialogo.close();
+    dialogo.querySelector('[data-duplicate-confirm]').onclick = () => { confirmada = true; dialogo.close(); };
+    dialogo.addEventListener('cancel', event => { event.preventDefault(); dialogo.close(); });
+    dialogo.showModal(); dialogo.querySelector('[data-duplicate-cancel]').focus();
+  });
+}
+// Devuelve null si la persona cancela en el aviso; si confirma, reenvía con confirmDuplicate.
+async function apiConAvisoDeMensualidad(path, options) {
+  try { return await api(path, options); }
+  catch (error) {
+    if (error.code !== 'duplicate_monthly') throw error;
+    if (!(await confirmarMensualidadDuplicada(error))) return null;
+    return api(path, { ...options, body: { ...options.body, confirmDuplicate: true } });
+  }
 }
 function confirmarCupoDeRutinas(error) {
   return new Promise(resolve => {
@@ -1968,15 +1999,17 @@ function newInvoice() {
       // Con sesiones se crea un saldo que se descuenta y vence; sin ellas, la
       // mensualidad sigue siendo un cobro simple como hasta ahora.
       if (concepto === 'Paquete de sesiones' || (concepto === 'Mensualidad' && sesiones > 0)) {
-        const pack = await api('/api/packages', { method: 'POST', body: { clientId: form.get('client'), totalSessions: sesiones, amount: Number(form.get('amount')), kind: concepto === 'Mensualidad' ? 'monthly' : 'package',
+        const pack = await apiConAvisoDeMensualidad('/api/packages', { method: 'POST', body: { clientId: form.get('client'), totalSessions: sesiones, amount: Number(form.get('amount')), kind: concepto === 'Mensualidad' ? 'monthly' : 'package',
           dueOn: form.get('due') || undefined,
           // En la mensualidad la caducidad es el propio vencimiento; en el
           // paquete, la fecha que se haya puesto aparte.
           expiresOn: (concepto === 'Mensualidad' ? form.get('due') : form.get('expiresOn')) || undefined } });
+        if (!pack) { event.target.classList.remove('loading-state'); return; }
         invoice = { id: pack.invoice_id };
       } else {
-        invoice = await api('/api/invoices', { method: 'POST', body: { clientId: form.get('client'), concept: concepto, amount: Number(form.get('amount')), dueOn: form.get('due') } });
+        invoice = await apiConAvisoDeMensualidad('/api/invoices', { method: 'POST', body: { clientId: form.get('client'), concept: concepto, amount: Number(form.get('amount')), dueOn: form.get('due') } });
       }
+      if (!invoice) { event.target.classList.remove('loading-state'); return; }
       if (invoice && method !== 'pending') await api(`/api/invoices/${invoice.id}/confirm`, { method: 'POST', body: { method, reference: form.get('reference') || undefined, paidOn: form.get('paidOn') || dateKey(today) } });
       // La sesión se crea ya marcada, en una sola llamada: en dos, si la
       // segunda fallaba quedaba una clase programada que nadie pidió.

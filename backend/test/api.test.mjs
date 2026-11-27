@@ -755,8 +755,8 @@ describe('aplicar un cobro a las mensualidades que cubre', () => {
   test('no colapsa dos saldos legítimos del mismo ciclo familiar', async () => {
     const plan = await api.post('/api/plans', { name: 'Dos líneas mismo ciclo', billingModel: 'monthly', price: 175, sessionsIncluded: 4 });
     const c = await api.post('/api/clients', { fullName: 'Beneficiario con dos líneas', planId: plan.datos.id, cutoffDay: partesPanama().d });
-    const primera = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad propia', amount: 175, dueOn: hoyPa() });
-    const segunda = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad familiar', amount: 175, dueOn: hoyPa() });
+    const primera = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad propia', amount: 175, dueOn: hoyPa() , confirmDuplicate: true });
+    const segunda = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad familiar', amount: 175, dueOn: hoyPa() , confirmDuplicate: true });
     await api.post('/api/billing/recurring/generate', {});
     const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
     assert.equal(saldos.length, 2, 'dos cobros del mismo ciclo pueden abrir dos saldos');
@@ -2958,8 +2958,8 @@ describe('fronteras estrictas y excedentes de mensualidad', () => {
   test('la capacidad de líneas familiares se suma antes de marcar excedentes', async () => {
     const plan = await api.post('/api/plans', { name: 'Excedente familiar', billingModel: 'monthly', price: 175, sessionsIncluded: 4 });
     const c = await api.post('/api/clients', { fullName: 'Familia con capacidad conjunta', planId: plan.datos.id, cutoffDay: 1 });
-    const primera = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad propia', amount: 175, dueOn: hoyPa() });
-    const segunda = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad familiar', amount: 175, dueOn: hoyPa() });
+    const primera = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad propia', amount: 175, dueOn: hoyPa() , confirmDuplicate: true });
+    const segunda = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad familiar', amount: 175, dueOn: hoyPa() , confirmDuplicate: true });
     await api.post('/api/billing/recurring/generate', {});
 
     const diaPrueba = desplazarDiasPa(hoyPa(), -1);

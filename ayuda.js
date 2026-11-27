@@ -74,6 +74,12 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-11-27-tope-mensualidad', version: 363, date: '27-11-2026', title: 'Aviso antes de duplicar una mensualidad',
+    items: [
+      { icon: '⚠️', title: 'Te avisa si ya hay una mensualidad este mes', text: 'Si creas una mensualidad a mano y el cliente ya tiene otra con vencimiento en el mismo mes, te muestra el cobro que ya existe y decides si la creas de todos modos.' }
+    ]
+  },
+  {
     id: '2026-11-27-rutinas-reportes', version: 360, date: '27-11-2026', title: 'Rutinas, reportes y fechas de Panamá',
     items: [
       { icon: '📅', title: 'La rutina vence cuando tú lo indiques', text: 'Si pones fecha límite, esa es la que cuenta. Si la dejas vacía, la rutina vence un mes después de su inicio.' },
