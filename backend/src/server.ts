@@ -12,7 +12,6 @@ import type { Fragment, TransactionSql } from 'postgres';
 import { sql } from './db.js';
 import { createDownloadUrl, createUploadUrl, deleteObject, downloadObject, storageReady, uploadObject, verifyUpload } from './storage.js';
 import { extractInBodyDocument, extractInBodyImage, inbodyAnalysisReady, inbodyAnalysisSetup, prepareInBodyImage, validateExtraction, validateInBodyValues } from './inbody-analysis.js';
-import { registerZohoRoutes } from './zoho-routes.js';
 import { cancelSessionInGoogle, registerGoogleCalendarRoutes, removeSessionFromGoogle, syncSessionToGoogle } from './google-calendar.js';
 import { moveSessionInTransaction } from './session-reschedule.js';
 import { complianceCompletionExpression, complianceSessionCondition } from './compliance.js';
@@ -80,7 +79,6 @@ await app.register(helmet, {
   frameguard: false,
 });
 await app.register(jwt, { secret: config.JWT_SECRET });
-await registerZohoRoutes(app);
 await registerGoogleCalendarRoutes(app);
 
 app.setErrorHandler((error, _request, reply) => {
