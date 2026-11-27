@@ -942,64 +942,6 @@ describe('aplicar un cobro a las mensualidades que cubre', () => {
     assert.equal(despues.status, 'confirmed', 'el estado pagado permanece confirmado');
   });
 
-  test('una factura de crédito cerrada sólo cambia con el recálculo explícito y deja bitácora', async () => {
-    const plan = await api.post('/api/plans', { name: 'Crédito recalculable', billingModel: 'monthly', price: 275, sessionsIncluded: 10 });
-    const c = await api.post('/api/clients', {
-      fullName: 'Factura recalculable', planId: plan.datos.id, cutoffDay: 15,
-      paymentMode: 'no_anticipado', creditSessionPrice: 25
-    });
-    const dueOn = ultimoCorte15();
-    const diaClase = desplazarDiasPa(dueOn, -1);
-    const primera = await api.post('/api/sessions', {
-      clientId: c.datos.id, startsAt: instantePa(diaClase, '09:00'), durationMinutes: 60, mode: 'Presencial'
-    });
-    await api.patch(`/api/sessions/${primera.datos.id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    const factura = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Sesiones a crédito', amount: 25, dueOn });
-    await api.post(`/api/invoices/${factura.datos.id}/confirm`, { method: 'Efectivo', paidOn: dueOn });
-    const segunda = await api.post('/api/sessions', {
-      clientId: c.datos.id, startsAt: instantePa(diaClase, '11:00'), durationMinutes: 60, mode: 'Presencial'
-    });
-    await api.patch(`/api/sessions/${segunda.datos.id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-
-    const listadoAntes = await api.get('/api/invoices');
-    assert.equal(listadoAntes.estado, 200, JSON.stringify(listadoAntes.datos));
-    const antes = listadoAntes.datos.find(item => item.id === factura.datos.id);
-    assert.equal(antes.credit_invoice, true, 'la lista identifica una factura de crédito local');
-    assert.equal(Number(antes.amount), 25, 'la reconciliación automática sigue congelada');
-    const preview = await api.post(`/api/invoices/${factura.datos.id}/recalculate`, {});
-    assert.equal(preview.estado, 200);
-    assert.equal(preview.datos.preview, true);
-    assert.equal(Number(preview.datos.previousAmount), 25);
-    assert.equal(Number(preview.datos.newAmount), 50);
-    assert.equal(Number(preview.datos.difference), 25);
-    assert.equal(preview.datos.newStatus, 'pending', 'el aumento deja el saldo pendiente');
-    assert.equal(Number((await api.get('/api/invoices')).datos.find(item => item.id === factura.datos.id).amount), 25,
-      'la vista previa no toca la factura');
-
-    const aplicado = await api.post(`/api/invoices/${factura.datos.id}/recalculate`, { apply: true });
-    assert.equal(aplicado.estado, 200, JSON.stringify(aplicado.datos));
-    assert.equal(aplicado.datos.applied, true);
-    const despues = (await api.get('/api/invoices')).datos.find(item => item.id === factura.datos.id);
-    assert.equal(Number(despues.amount), 50);
-    assert.equal(despues.status, 'pending');
-    const bitacora = (await api.get('/api/audit-log?limit=100')).datos.find(item => item.action === 'RECALCULATE_CREDIT_INVOICE' && item.target_id === factura.datos.id);
-    assert.ok(bitacora, 'la acción queda registrada con el usuario y el importe anterior/nuevo');
-    assert.equal(Number(bitacora.detail.difference), 25);
-
-    const normal = await api.post('/api/clients', { fullName: 'No es crédito', billingModel: 'single', standardPrice: 25, cutoffDay: 1 });
-    const normalInvoice = await api.post('/api/invoices', { clientId: normal.datos.id, concept: 'Clase suelta', amount: 25, dueOn: hoyPa() });
-    assert.equal((await api.post(`/api/invoices/${normalInvoice.datos.id}/recalculate`, {})).estado, 404,
-      'la acción sólo existe para facturas locales de crédito');
-
-    const [otroDueño] = await db`INSERT INTO users (email, password_hash, full_name, role) VALUES ('otro-dueño@prueba.test', 'no-se-usara', 'Otro dueño', 'admin') RETURNING id`;
-    const [clienteAjeno] = await db`INSERT INTO clients (owner_id, full_name, billing_model, standard_price, billing_cutoff_day, payment_mode, credit_session_price)
-      VALUES (${otroDueño.id}, 'Cliente de otro dueño', 'monthly', 25, 15, 'no_anticipado', 25) RETURNING id`;
-    const [facturaAjena] = await db`INSERT INTO invoices (client_id, concept, amount, due_on)
-      VALUES (${clienteAjeno.id}, 'Sesiones a crédito', 25, ${hoyPa()}) RETURNING id`;
-    assert.equal((await api.post(`/api/invoices/${facturaAjena.id}/recalculate`, {})).estado, 404,
-      'una factura de otro dueño no se puede recalcular');
-  });
-
   test('la mensualidad familiar se abre aunque el dependiente ya tenga cobertura de otro cobro (clases extra)', async () => {
     const pagador = await api.post('/api/clients', { fullName: 'Paga por el grupo', billingModel: 'monthly', standardPrice: 900, cutoffDay: 15 });
     const dep = await api.post('/api/clients', { fullName: 'Dependiente con extra', billingModel: 'monthly', standardPrice: 240, cutoffDay: 15 });

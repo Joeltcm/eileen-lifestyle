@@ -18,6 +18,6 @@ test('los marcadores de la PWA publican una sola versión', async () => {
   assert.match(sw, new RegExp(`const VERSION = '${actual}'`));
   assert.equal(JSON.parse(version).version, actual);
   const marcas = [...html.matchAll(/\?v=(\d+)/g)].map(match => match[1]);
-  assert.ok(marcas.length >= 7, 'index.html versiona sus hojas y scripts');
+  assert.ok(marcas.length >= 6, 'index.html versiona sus hojas y scripts');
   assert.ok(marcas.every(value => value === actual), `todas las marcas ?v= valen ${actual}`);
 });

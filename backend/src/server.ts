@@ -771,10 +771,6 @@ app.addHook('onRequest', async (request, reply) => {
   return reply.code(410).send({ error: 'Retirado: los cobros y facturas ahora se manejan en Facturas y Cobros. El sistema anterior es solo de consulta (Archivo).' });
 });
 
-app.get('/api/billing/recurring/status', { preHandler: requireStaff }, async request => {
-  const auth = request.user as AuthUser;
-  return recurringBillingStatus(auth.sub);
-});
 
 // ── Facturas del módulo nuevo (1B-2) ─────────────────────────────────────────
 // Documento por cobrar con número FAC-, de un pagador y un ciclo, con una línea por
@@ -7288,51 +7284,6 @@ app.get('/api/billing/archive', { preHandler: requireStaff }, async request => {
   };
 });
 
-app.get('/api/billing/analytics', { preHandler: requireStaff }, async request => {
-  const auth = request.user as AuthUser;
-  const { year } = z.object({ year: z.coerce.number().int().min(2000).max(2100) }).parse(request.query);
-  const start = `${year}-01-01`; const end = `${year + 1}-01-01`;
-  const [monthlyRows, topClientRows] = await Promise.all([
-    // Cobrado por mes = dinero recibido (pagos por fecha de pago), no facturas
-    // emitidas. Los pagos de Zoho migrados ya están en invoice_payments, así que
-    // basta sumarlos: incluir además las facturas los contaría dos veces.
-    sql`
-      SELECT EXTRACT(month FROM p.paid_on)::integer AS month,
-        count(*)::integer AS invoice_count, COALESCE(sum(p.amount), 0)::numeric AS amount
-      FROM ${incomePaymentsSource(auth.sub)} p
-      WHERE p.paid_on >= ${start}::date AND p.paid_on < ${end}::date
-      GROUP BY 1 ORDER BY 1
-    `,
-    sql`
-      WITH received_payments AS (
-        SELECT p.client_id, p.amount, p.paid_on
-        FROM ${incomePaymentsSource(auth.sub)} p
-        WHERE p.paid_on >= ${start}::date AND p.paid_on < ${end}::date
-        UNION ALL
-        SELECT i.client_id, i.amount, COALESCE(i.confirmed_at::date, i.issued_on, i.due_on) AS paid_on
-        FROM invoices i JOIN clients c ON c.id = i.client_id
-        WHERE c.owner_id = ${auth.sub} AND i.status = 'confirmed' AND i.source_system IS DISTINCT FROM 'zoho_invoice'
-          AND ${billingEngine.state === 'new' ? sql`false` : sql`true`}
-          AND COALESCE(i.confirmed_at::date, i.issued_on, i.due_on) >= ${start}::date
-          AND COALESCE(i.confirmed_at::date, i.issued_on, i.due_on) < ${end}::date
-      )
-      SELECT c.id, c.full_name, count(*)::integer AS payment_count, COALESCE(sum(p.amount), 0)::numeric AS amount
-      FROM received_payments p JOIN clients c ON c.id = p.client_id
-      GROUP BY c.id, c.full_name ORDER BY amount DESC, c.full_name LIMIT 7
-    `
-  ]);
-  const monthMap = new Map(monthlyRows.map(row => [Number(row.month), row]));
-  const months = Array.from({ length: 12 }, (_, index) => {
-    const row = monthMap.get(index + 1);
-    return { month: index + 1, invoiceCount: Number(row?.invoice_count || 0), amount: Number(row?.amount || 0) };
-  });
-  return {
-    year,
-    totalBilled: months.reduce((sum, month) => sum + month.amount, 0),
-    months,
-    topClients: topClientRows.map(row => ({ id: row.id, name: row.full_name, paymentCount: Number(row.payment_count), amount: Number(row.amount) }))
-  };
-});
 app.get('/api/invoices/:id/pdf', { preHandler: requireAuth }, async (request, reply) => {
   const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id);
   const staff = ['admin', 'trainer'].includes(auth.role);
@@ -7400,70 +7351,7 @@ app.post('/api/invoices', { preHandler: requireStaff }, async (request, reply) =
   return reply.code(201).send(invoice);
 });
 const invoiceEditSchema = z.object({ concept: z.string().min(2).max(180), amount: z.coerce.number().min(0), dueOn: z.string().date() });
-const invoiceRecalculateSchema = z.object({ apply: z.boolean().default(false) });
 
-// Las facturas de crédito cerradas se congelan para que la reconciliación
-// automática nunca cambie un importe ya cobrado. Esta ruta es la excepción
-// explícita de Eileen: primero devuelve una vista previa y sólo con apply=true
-// modifica la factura. Si el nuevo importe sube, queda pendiente por el saldo;
-// si baja, permanece confirmada y no genera devoluciones automáticas.
-app.post('/api/invoices/:id/recalculate', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const input = invoiceRecalculateSchema.parse(request.body || {});
-  const [factura] = await sql`
-    SELECT i.id, i.client_id, i.billed_for_client_id, i.due_on, i.status, i.amount,
-      COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id),
-        CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END, 0)::numeric AS paid_amount,
-      c.standard_price, c.credit_session_price, c.billing_cutoff_day,
-      COALESCE(c.monthly_session_target, p.sessions_included, 0)::integer AS target_sessions
-    FROM invoices i
-    JOIN clients owner_client ON owner_client.id = i.client_id
-    JOIN clients c ON c.id = COALESCE(i.billed_for_client_id, i.client_id)
-    LEFT JOIN service_plans p ON p.id = c.plan_id
-    WHERE i.id = ${id} AND owner_client.owner_id = ${auth.sub}
-      AND i.source_system IS NULL AND i.status <> 'void'
-      AND c.payment_mode = 'no_anticipado' AND c.billing_model = 'monthly'
-  ` as unknown as FacturaCredito[];
-  if (!factura) return reply.code(404).send({ error: 'Factura de crédito local no encontrada' });
-  const calculation = await calcularFacturaCredito(factura);
-  if (!calculation) return reply.code(409).send({ error: 'La factura no tiene una tarifa de crédito válida' });
-  const previousAmount = Number(factura.amount || 0);
-  const difference = Number((calculation.amount - previousAmount).toFixed(2));
-  const result = {
-    invoiceId: factura.id,
-    preview: !input.apply,
-    applied: Boolean(input.apply),
-    previousAmount,
-    newAmount: calculation.amount,
-    difference,
-    previousStatus: factura.status,
-    newStatus: calculation.status,
-    paidAmount: calculation.paidAmount,
-    balance: Math.max(0, Number((calculation.amount - calculation.paidAmount).toFixed(2))),
-    cycle: calculation.cycle,
-    lineItems: calculation.lineItems
-  };
-  if (!input.apply) return result;
-
-  await sql.begin(async transaction => {
-      await transaction`
-        UPDATE invoices SET amount = ${calculation.amount}, subtotal = ${calculation.amount},
-          concept = ${calculation.concept}, line_items = ${transaction.json(calculation.lineItems)},
-          balance = ${result.balance}, status = ${calculation.status},
-          confirmed_at = CASE WHEN ${calculation.status} = 'pending' THEN NULL ELSE confirmed_at END
-        WHERE id = ${factura.id} AND status <> 'void'
-      `;
-      await transaction`
-        INSERT INTO audit_log (user_id, user_email, action, route, target_id, detail, ip)
-        VALUES (${auth.sub}, ${auth.email || null}, 'RECALCULATE_CREDIT_INVOICE',
-          ${request.routeOptions?.url || request.url}, ${factura.id},
-          ${transaction.json({ previousAmount, newAmount: calculation.amount, difference, previousStatus: factura.status, newStatus: calculation.status, paidAmount: calculation.paidAmount, cycle: calculation.cycle })},
-          ${request.ip || null})
-      `;
-    });
-  return result;
-});
 
 
 // Corregir uno suelto, cuando el reparto en bloque no acierta.
@@ -7531,16 +7419,6 @@ function corteSiguiente(inicio: Date, diaDeCorte: number): Date {
   let corte = enMes(inicio.getUTCFullYear(), inicio.getUTCMonth());
   if (corte <= inicio) corte = enMes(inicio.getUTCFullYear(), inicio.getUTCMonth() + 1);
   return corte;
-}
-
-// El día en que se cierra el ciclo cubierto: el corte del cliente dentro del
-// mes que cubre. Sin esto el saldo no vencería nunca y las sesiones no dadas
-// se acumularían mes tras mes.
-function cierreDelCiclo(periodo: string, diaDeCorte: number): string {
-  // El corte que viene DESPUÉS de que empiece el período. Antes se tomaba el
-  // corte del mismo mes sin más, y con corte el día 1 un ciclo que empezaba el
-  // 1 de octubre vencía el 1 de octubre: el saldo nacía muerto.
-  return corteSiguiente(mediodiaEnPanama(periodo), diaDeCorte).toISOString().slice(0, 10);
 }
 
 // El corte que cierra el ciclo en curso en `inicio`: el del mismo mes si ya
