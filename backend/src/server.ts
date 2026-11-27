@@ -7333,8 +7333,12 @@ const esMensualidad = (concepto: string) => /mensual/i.test(concepto);
 
 async function asentarMensualidad(clientId: string, ownerId: string, amount: number) {
   await sql.begin(async transaction => {
-    const [client] = await transaction`SELECT id, billing_cutoff_day FROM clients WHERE id = ${clientId} AND owner_id = ${ownerId} FOR UPDATE`;
+    const [client] = await transaction`SELECT id, billing_cutoff_day, standard_price FROM clients WHERE id = ${clientId} AND owner_id = ${ownerId} FOR UPDATE`;
     if (!client) return;
+    // El precio del expediente sólo se fija cuando todavía no tiene uno. Una
+    // mensualidad a mano con otro monto cambia lo que se factura, no la ficha:
+    // para eso están «Cambiar monto» y «Corregir monto» en la línea.
+    if (Number(client.standard_price) > 0) return;
     await transaction`UPDATE clients SET standard_price = ${amount}, billing_model = 'monthly', updated_at = now() WHERE id = ${clientId}`;
     const [membresia] = await transaction`SELECT id FROM memberships WHERE client_id = ${clientId} AND status = 'active' LIMIT 1`;
     if (membresia) await transaction`UPDATE memberships SET amount = ${amount} WHERE id = ${membresia.id}`;
