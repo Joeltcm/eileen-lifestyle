@@ -1589,9 +1589,7 @@ function renderInforme(d) {
     <p class="eyebrow" style="margin-top:18px">COBROS RECIBIDOS · ${d.cobros.length}</p>${cobros}
     <p class="eyebrow" style="margin-top:18px">GASTOS · ${d.gastos.length} · Negocio ${money.format(Number(r.negocio) || 0)} · Personal ${money.format(Number(r.personal) || 0)}</p>${gastos}`;
 }
-async function descargarInforme(formato, box) {
-  const mes = box.querySelector('#informe-mes').value;
-  const cat = box.querySelector('#informe-cat').value;
+async function descargarInforme(formato, mes, cat) {
   if (!mes) return;
   const url = `${API_BASE}/api/finance/monthly.${formato}?month=${mes}${cat ? `&categoryId=${cat}` : ''}`;
   try {
@@ -1601,36 +1599,6 @@ async function descargarInforme(formato, box) {
     const link = document.createElement('a'); link.href = blobUrl; link.download = `informe-${mes}.${formato}`; link.click();
     URL.revokeObjectURL(blobUrl);
   } catch (error) { toast(error.message, true); }
-}
-async function informeMensual() {
-  const box = document.createElement('div');
-  const mesActual = dateKey(today).slice(0, 7);
-  box.innerHTML = `<p class="eyebrow">FINANZAS</p><h2>Informe mensual</h2>
-    <div class="form-row">
-      <label>Mes<input type="month" id="informe-mes" value="${mesActual}" /></label>
-      <label>Categoría de gasto<select id="informe-cat"><option value="">Todas</option></select></label>
-    </div>
-    <div id="informe-body"><p class="empty">Cargando…</p></div>
-    <div class="detail-actions"><button type="button" class="secondary" id="informe-csv">Descargar CSV</button><button type="button" class="secondary" id="informe-pdf">Descargar PDF</button></div>`;
-  openModal(box, true);
-  api('/api/expense-categories').then(cats => {
-    const sel = box.querySelector('#informe-cat');
-    (cats || []).filter(c => !c.archived).forEach(c => sel.add(new Option(c.name, c.id)));
-  }).catch(() => {});
-  const cargar = async () => {
-    const mes = box.querySelector('#informe-mes').value;
-    const cat = box.querySelector('#informe-cat').value;
-    const body = box.querySelector('#informe-body');
-    if (!mes) { body.innerHTML = '<p class="empty">Elige un mes.</p>'; return; }
-    body.innerHTML = '<p class="empty">Cargando…</p>';
-    try { body.innerHTML = renderInforme(await api(`/api/finance/monthly?month=${mes}${cat ? `&categoryId=${cat}` : ''}`)); }
-    catch (error) { body.innerHTML = `<p class="empty">${escapeHtml(error.message)}</p>`; }
-  };
-  box.querySelector('#informe-mes').addEventListener('change', cargar);
-  box.querySelector('#informe-cat').addEventListener('change', cargar);
-  box.querySelector('#informe-csv').onclick = () => descargarInforme('csv', box);
-  box.querySelector('#informe-pdf').onclick = () => descargarInforme('pdf', box);
-  cargar();
 }
 
 function financialReportDialog(kind) {
@@ -6291,8 +6259,8 @@ function horaPanama(value) {
 // ── Reportes del módulo nuevo (1B-5) ─────────────────────────────────────────
 // Estado de cuenta por pagador, cuentas por cobrar con antigüedad, cobrado por mes y método, morosidad con los beneficiarios
 // afectados, pagos sin aplicar y la bitácora. Todo sale de las tablas nuevas; los CSV y el PDF se descargan con la sesión.
-const newReportState = { report: 'receivables', payerId: '', from: '', to: '', year: '', asOf: '' };
-const newReportOptions = [['receivables', 'Cuentas por cobrar'], ['statement', 'Estado de cuenta por pagador'], ['collections', 'Cobrado por mes y método'], ['delinquency', 'Morosidad'], ['unapplied', 'Pagos sin aplicar'], ['audit', 'Bitácora de cambios']];
+const newReportState = { report: 'receivables', payerId: '', from: '', to: '', year: '', asOf: '', month: '', categoryId: '' };
+const newReportOptions = [['receivables', 'Cuentas por cobrar'], ['statement', 'Estado de cuenta por pagador'], ['collections', 'Cobrado por mes y método'], ['delinquency', 'Morosidad'], ['unapplied', 'Pagos sin aplicar'], ['monthly', 'Informe mensual'], ['audit', 'Bitácora de cambios']];
 const newAgingLabels = { al_dia: 'Al día', '1-7': '1 a 7 días', '8-30': '8 a 30 días', '31+': 'Más de 30 días' };
 
 async function newBillingDownload(path, filename) {
@@ -6309,6 +6277,7 @@ async function newBillingReports() {
   if (!root) return;
   const hoy = dateKey(new Date());
   if (!newReportState.to) { newReportState.to = hoy; newReportState.from = dateKey(new Date(Date.now() - 180 * 86_400_000)); newReportState.year = hoy.slice(0, 4); newReportState.asOf = hoy; }
+  if (!newReportState.month) newReportState.month = hoy.slice(0, 7);
   const payers = data.clients.slice().sort((a, b) => a.name.localeCompare(b.name, 'es'));
   if (!newReportState.payerId && payers[0]) newReportState.payerId = payers[0].id;
   root.innerHTML = `<article class="card"><div class="card-head"><div><h3>Reportes</h3><p id="new-report-summary">Cargando…</p></div></div>
@@ -6316,12 +6285,13 @@ async function newBillingReports() {
     <div class="billing-period-bar"><label>Reporte<select id="new-report-kind">${newReportOptions.map(([value, text]) => `<option value="${value}"${value === newReportState.report ? ' selected' : ''}>${text}</option>`).join('')}</select></label>
       ${newReportState.report === 'statement' ? `<label>Pagador<select id="new-report-payer">${payers.map(client => `<option value="${client.id}"${client.id === newReportState.payerId ? ' selected' : ''}>${escapeHtml(client.name)}</option>`).join('')}</select></label><label>Desde<input type="date" id="new-report-from" value="${newReportState.from}" /></label><label>Hasta<input type="date" id="new-report-to" value="${newReportState.to}" /></label>` : ''}
       ${newReportState.report === 'receivables' ? `<label>Al día<input type="date" id="new-report-asof" value="${newReportState.asOf}" /></label>` : ''}
-      ${newReportState.report === 'collections' ? `<label>Año<input type="number" id="new-report-year" min="2020" max="2100" value="${newReportState.year}" /></label>` : ''}</div>
+      ${newReportState.report === 'collections' ? `<label>Año<input type="number" id="new-report-year" min="2020" max="2100" value="${newReportState.year}" /></label>` : ''}
+      ${newReportState.report === 'monthly' ? `<label>Mes<input type="month" id="new-report-month" value="${newReportState.month}" /></label><label>Categoría de gasto<select id="new-report-cat"><option value="">Todas</option></select></label>` : ''}</div>
     <div class="subpanel-toolbar" id="new-report-actions"></div><div id="new-report-body"><p class="empty">Cargando…</p></div></article>`;
   const rerender = () => newBillingReports();
   document.getElementById('new-report-kind').onchange = event => { newReportState.report = event.target.value; rerender(); };
   const bind = (id, key) => { const element = document.getElementById(id); if (element) element.onchange = event => { newReportState[key] = event.target.value; rerender(); }; };
-  bind('new-report-payer', 'payerId'); bind('new-report-from', 'from'); bind('new-report-to', 'to'); bind('new-report-asof', 'asOf'); bind('new-report-year', 'year');
+  bind('new-report-payer', 'payerId'); bind('new-report-from', 'from'); bind('new-report-to', 'to'); bind('new-report-asof', 'asOf'); bind('new-report-year', 'year'); bind('new-report-month', 'month'); bind('new-report-cat', 'categoryId');
   const body = document.getElementById('new-report-body'); const summary = document.getElementById('new-report-summary'); const actions = document.getElementById('new-report-actions');
   const button = (text, onClick) => { const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.textContent = text; element.onclick = onClick; actions.appendChild(element); };
   const table = (head, rows) => rows.length ? `<div class="table-wrap"><table class="stack-mobile"><thead><tr>${head.map(label => `<th>${label}</th>`).join('')}</tr></thead><tbody>${rows.map(cells => `<tr>${cells.map((cell, index) => `<td data-label="${head[index]}">${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="empty">No hay datos para este reporte.</p>';
@@ -6349,6 +6319,16 @@ async function newBillingReports() {
       const r = await api('/api/billing/reports/delinquency');
       summary.textContent = `${r.payers.length} pagador(es) con pago pendiente · ${money.format(r.total)} por cobrar`;
       body.innerHTML = table(['Pagador', 'Pago pendiente', 'Más antigua', 'Facturas', 'Beneficiarios afectados'], r.payers.map(row => [escapeHtml(row.payer), money.format(row.balance), `${row.oldestDays} días`, row.invoices.map(invoice => `${escapeHtml(invoice.code)} (${fechaCorta(invoice.dueOn)})`).join('<br>'), row.beneficiaries.length ? row.beneficiaries.map(escapeHtml).join(', ') : '—']));
+    } else if (newReportState.report === 'monthly') {
+      const { month: mes, categoryId: cat } = newReportState;
+      const sel = document.getElementById('new-report-cat');
+      if (sel) api('/api/expense-categories').then(cats => (cats || []).filter(c => !c.archived).forEach(c => sel.add(new Option(c.name, c.id, false, c.id === cat)))).catch(() => {});
+      if (!mes) { summary.textContent = ''; body.innerHTML = '<p class="empty">Elige un mes.</p>'; return; }
+      const r = await api(`/api/finance/monthly?month=${mes}${cat ? `&categoryId=${cat}` : ''}`);
+      summary.textContent = `Ingresos ${money.format(Number(r.resumen.ingresos) || 0)} · Gastos ${money.format(Number(r.resumen.gastos) || 0)} · Margen ${money.format(Number(r.resumen.margen) || 0)}`;
+      button('Descargar CSV', () => descargarInforme('csv', mes, cat));
+      button('Descargar PDF', () => descargarInforme('pdf', mes, cat));
+      body.innerHTML = renderInforme(r);
     } else if (newReportState.report === 'unapplied') {
       const r = await api('/api/billing/payments?status=available');
       summary.textContent = `${r.payments.length} cobro(s) con saldo a favor · ${money.format(r.summary.available)}`;
@@ -6476,7 +6456,6 @@ document.addEventListener('click', event => {
   if (actionButton?.dataset.action === 'compliance-report') complianceReport();
   if (actionButton?.dataset.action === 'new-plan') planEditor();
   if (actionButton?.dataset.action === 'export-compliance') exportCompliance();
-  if (actionButton?.dataset.action === 'informe-mensual') informeMensual();
   if (actionButton?.dataset.action === 'account-statement') financialReportDialog('account-statement');
   if (actionButton?.dataset.action === 'accounts-receivable') financialReportDialog('accounts-receivable');
   if (actionButton?.dataset.action === 'demo-filter') { navigate('clients'); const filter = document.getElementById('client-status-filter'); if (filter) filter.value = 'demo'; renderClients(); }
