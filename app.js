@@ -1589,17 +1589,6 @@ function renderInforme(d) {
     <p class="eyebrow" style="margin-top:18px">COBROS RECIBIDOS · ${d.cobros.length}</p>${cobros}
     <p class="eyebrow" style="margin-top:18px">GASTOS · ${d.gastos.length} · Negocio ${money.format(Number(r.negocio) || 0)} · Personal ${money.format(Number(r.personal) || 0)}</p>${gastos}`;
 }
-async function descargarInforme(formato, mes, cat) {
-  if (!mes) return;
-  const url = `${API_BASE}/api/finance/monthly.${formato}?month=${mes}${cat ? `&categoryId=${cat}` : ''}`;
-  try {
-    const resp = await fetch(url, { headers: { Authorization: `Bearer ${authToken}` } });
-    if (!resp.ok) throw new Error('No se pudo generar el informe');
-    const blobUrl = URL.createObjectURL(await resp.blob());
-    const link = document.createElement('a'); link.href = blobUrl; link.download = `informe-${mes}.${formato}`; link.click();
-    URL.revokeObjectURL(blobUrl);
-  } catch (error) { toast(error.message, true); }
-}
 
 function financialReportDialog(kind) {
   const isStatement = kind === 'account-statement'; const dates = selectedReportDates(); const box = document.createElement('div');
@@ -6326,8 +6315,8 @@ async function newBillingReports() {
       if (!mes) { summary.textContent = ''; body.innerHTML = '<p class="empty">Elige un mes.</p>'; return; }
       const r = await api(`/api/finance/monthly?month=${mes}${cat ? `&categoryId=${cat}` : ''}`);
       summary.textContent = `Ingresos ${money.format(Number(r.resumen.ingresos) || 0)} · Gastos ${money.format(Number(r.resumen.gastos) || 0)} · Margen ${money.format(Number(r.resumen.margen) || 0)}`;
-      button('Descargar CSV', () => descargarInforme('csv', mes, cat));
-      button('Descargar PDF', () => descargarInforme('pdf', mes, cat));
+      button('Descargar CSV', () => newBillingDownload(`/api/finance/monthly.csv?month=${mes}${cat ? `&categoryId=${cat}` : ''}`, `informe-${mes}.csv`));
+      button('Descargar PDF', () => newBillingDownload(`/api/finance/monthly.pdf?month=${mes}${cat ? `&categoryId=${cat}` : ''}`, `informe-${mes}.pdf`));
       body.innerHTML = renderInforme(r);
     } else if (newReportState.report === 'unapplied') {
       const r = await api('/api/billing/payments?status=available');
