@@ -21,7 +21,7 @@ import { accountStatementPdf, accountsReceivablePdf, billingInvoicePdf, complian
 import { routineComplianceAll, routineComplianceSeries } from './routine-compliance-report.js';
 import { registerQuoteRoutes } from './quotes.js';
 import { type BirthdayItem, registerBirthdayRoutes, upcomingBirthdays, birthdayPayload, birthdayPushCandidates, BIRTHDAY_NOTICE_DAYS } from './birthdays.js';
-import { fechaDeNegocioPanama, fechaPanamaDiasAtras } from './panama-date.js';
+import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama } from './panama-date.js';
 import { resolveBillingEngine } from './billing-engine.js';
 import { planBillingGeneration, runBillingGeneration, shiftCutAfterPause } from './billing-generator.js';
 import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, getBatch, listBatches, reverseBatch, type ImportManifest } from './billing-import.js';
@@ -345,11 +345,6 @@ async function normalizarFechasFacturasAutomaticas(ownerId?: string) {
 function diaEnPanama(fecha: Date | string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Panama', year: 'numeric', month: '2-digit', day: '2-digit' })
     .format(new Date(fecha));
-}
-
-function mediodiaEnPanama(fecha: Date | string): Date {
-  const dia = fecha instanceof Date ? fecha.toISOString().slice(0, 10) : String(fecha).slice(0, 10);
-  return new Date(`${dia}T12:00:00-05:00`);
 }
 
 // Un saldo que se abre tarde tiene que hacerse cargo de las clases que ya se

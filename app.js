@@ -1,4 +1,4 @@
-const APP_VERSION = '363';
+const APP_VERSION = '364';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -4524,8 +4524,8 @@ function routineHistoryCycle(client, offset = 0) {
   const cutoff = Math.max(1, Number(client.cutoffDay || client.billingCutoffDay) || 1);
   const days = (year, month) => new Date(year, month + 1, 0).getDate();
   const cut = (year, month) => `${year}-${String(month + 1).padStart(2, '0')}-${String(Math.min(cutoff, days(year, month))).padStart(2, '0')}`;
-  let year = today.getFullYear(); let month = today.getMonth();
-  if (dateKey(today) < cut(year, month)) month -= 1;
+  const hoy = hoyPanama(); let year = Number(hoy.slice(0, 4)); let month = Number(hoy.slice(5, 7)) - 1;
+  if (hoy < cut(year, month)) month -= 1;
   month += offset;
   while (month > 11) { month -= 12; year += 1; }
   while (month < 0) { month += 12; year -= 1; }
@@ -6253,8 +6253,7 @@ const portalCutoffDate = (year, month, cutoff) => `${year}-${String(month + 1).p
 const PORTAL_MAX_CUT_HISTORY = 12;
 function portalCycle(offset = 0) {
   const cutoff = Math.max(1, Number(portalData?.client?.billing_cutoff_day) || 1);
-  const now = dateKey(today);
-  let year = today.getFullYear(); let month = today.getMonth();
+  const now = hoyPanama(); let year = Number(now.slice(0, 4)); let month = Number(now.slice(5, 7)) - 1;
   if (now < portalCutoffDate(year, month, cutoff)) month -= 1;
   month += offset;
   while (month > 11) { month -= 12; year += 1; }

@@ -32,3 +32,23 @@ export function horaDeNegocioPanama(value = new Date()): number {
   const hora = new Intl.DateTimeFormat('en-US', { timeZone: TIME_ZONE, hour: 'numeric', hour12: false }).format(value);
   return Number(hora) % 24;
 }
+
+/**
+ * Día civil de negocio (aaaa-mm-dd). Postgres entrega las columnas DATE como
+ * medianoche UTC: eso es un día civil y se toma tal cual. Cualquier otro
+ * instante se convierte al día de Panamá.
+ */
+export function diaDeNegocio(value: Date | string): string {
+  if (value instanceof Date) {
+    const medianocheUtc = value.getUTCHours() === 0 && value.getUTCMinutes() === 0 && value.getUTCSeconds() === 0 && value.getUTCMilliseconds() === 0;
+    return medianocheUtc ? value.toISOString().slice(0, 10) : fechaDeNegocioPanama(value);
+  }
+  const texto = String(value);
+  if (!/[T ]\d{2}:\d{2}/.test(texto) || /T00:00(:00(\.000)?)?Z$/.test(texto)) return texto.slice(0, 10);
+  return fechaDeNegocioPanama(new Date(texto));
+}
+
+/** Mediodía de Panamá del día civil de la fecha, como instante. */
+export function mediodiaEnPanama(fecha: Date | string): Date {
+  return new Date(`${diaDeNegocio(fecha)}T12:00:00-05:00`);
+}

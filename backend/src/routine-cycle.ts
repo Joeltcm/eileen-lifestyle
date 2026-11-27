@@ -7,6 +7,7 @@
  * en el expediente.
  */
 import { createHash } from 'node:crypto';
+import { diaDeNegocio } from './panama-date.js';
 
 export type RoutineCycle = {
   cycleStart: string;
@@ -22,10 +23,7 @@ type RoutineCycleInput = {
 };
 
 function noon(value: string | Date) {
-  const day = typeof value === 'string'
-    ? value.slice(0, 10)
-    : new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Panama', year: 'numeric', month: '2-digit', day: '2-digit' }).format(value);
-  return new Date(`${day}T12:00:00Z`);
+  return new Date(`${diaDeNegocio(value)}T12:00:00Z`);
 }
 
 function cutoffInMonth(year: number, month: number, cutoffDay: number) {
