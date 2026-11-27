@@ -112,7 +112,7 @@ test('A4) vencimiento efectivo: una rutina vencida no está en portal ni se pued
   assert.equal(publicLink.estado, 410); assert.match(publicLink.datos.error, /venció/i);
 });
 
-test('A5) las asignaciones heredadas con due_on nulo o más allá del ciclo se cierran al final del ciclo', async () => {
+test('A5) sin fecha límite la asignación heredada se cierra al final del ciclo; con fecha lejana sigue disponible en el portal y en el enlace', async () => {
   const today = panamaToday();
   const clientId = await routineClient('heredada', 1);
   const oldStart = shiftDay(today, -45);
@@ -125,11 +125,17 @@ test('A5) las asignaciones heredadas con due_on nulo o más allá del ciclo se c
   const portal = await clientPortal(clientId);
   const summary = await portal.get('/api/portal/summary');
   assert.equal(summary.estado, 200);
-  assert.equal(summary.datos.routines.some(item => [legacy.datos.id, far.datos.id].includes(item.id)), false, 'ni NULL ni una fecha más allá del ciclo dejan la rutina disponible');
+  const visibles = summary.datos.routines.map(item => item.id);
+  assert.equal(visibles.includes(legacy.datos.id), false, 'sin fecha límite la rutina se cierra al final del ciclo');
+  assert.equal(visibles.includes(far.datos.id), true, 'con fecha límite lejana la rutina sigue disponible');
   const shared = await api.post(`/api/routines/${far.datos.id}/share-links`, { clientId, hours: 24 });
   assert.equal(shared.estado, 201, JSON.stringify(shared.datos));
   const publicLink = await cliente(server.base).get(`/api/public/routine/${linkToken(shared.datos.url)}`);
-  assert.equal(publicLink.estado, 410); assert.match(publicLink.datos.error, /venció/i);
+  assert.equal(publicLink.estado, 200, JSON.stringify(publicLink.datos));
+  const legacyShared = await api.post(`/api/routines/${legacy.datos.id}/share-links`, { clientId, hours: 24 });
+  assert.equal(legacyShared.estado, 201, JSON.stringify(legacyShared.datos));
+  const legacyLink = await cliente(server.base).get(`/api/public/routine/${linkToken(legacyShared.datos.url)}`);
+  assert.equal(legacyLink.estado, 410); assert.match(legacyLink.datos.error, /venció/i);
 });
 
 test('A6) al cerrar un ciclo de rutinas sin completar no se cobra, no abre saldo ni cambia facturas', async () => {

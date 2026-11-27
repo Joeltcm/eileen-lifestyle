@@ -4513,12 +4513,9 @@ async function routineAssignmentDates(transaction: TransactionSql, ownerId: stri
 }
 
 /**
- * Las asignaciones creadas antes del ciclo de rutinas pueden no tener fecha
- * límite, o conservar una fecha que sobrepasa su ciclo. No las reescribimos al
- * leerlas: el límite efectivo siempre es el menor entre la fecha guardada y el
- * fin del ciclo calculado a partir de starts_on. Así la misma regla protege el
- * portal, sus mutaciones y los enlaces públicos mientras se prepara cualquier
- * reparación de datos por separado.
+ * Fecha límite efectiva de una asignación: la que tiene guardada. Solo si una
+ * asignación antigua no tiene fecha límite, se usa el fin del ciclo que empezó
+ * con starts_on. El portal y los enlaces públicos usan esta misma regla.
  */
 function routineAssignmentEffectiveDueOn(assignment: Record<string, unknown>, client: Record<string, unknown> = assignment): string | null {
   const serviceType = String(assignment.service_type ?? client.service_type ?? '');
@@ -4528,12 +4525,13 @@ function routineAssignmentEffectiveDueOn(assignment: Record<string, unknown>, cl
   if (serviceType !== 'rutinas') return dueOn;
   const startsOn = fechaDbTexto(assignment.starts_on ?? assignment.assignment_starts_on);
   if (!startsOn) return null;
+  if (dueOn) return dueOn;
   const cycle = routineCycle({
     cutoffDay: Number(assignment.billing_cutoff_day ?? client.billing_cutoff_day) || 1,
     monthlyTarget: (assignment.monthly_session_target ?? client.monthly_session_target) == null ? null : Number(assignment.monthly_session_target ?? client.monthly_session_target),
     planRoutinesPerMonth: (assignment.routines_per_month ?? client.routines_per_month) == null ? null : Number(assignment.routines_per_month ?? client.routines_per_month)
   }, startsOn);
-  return dueOn && dueOn < cycle.cycleEnd ? dueOn : cycle.cycleEnd;
+  return cycle.cycleEnd;
 }
 
 function routineAssignmentIsAvailable(assignment: Record<string, unknown>, client: Record<string, unknown> = assignment, today = fechaDeNegocioPanama()): boolean {
@@ -11147,7 +11145,7 @@ async function enlaceDeRutina(token: string) {
   const today = fechaDeNegocioPanama();
   const enlaceVencido = new Date(fila.expires_at as string).getTime() <= Date.now();
   if (enlaceVencido) {
-    const dueFecha = fechaDbTexto(fila.assignment_due_on);
+    const dueFecha = routineAssignmentEffectiveDueOn(fila as Record<string, unknown>);
     if (!dueFecha || dueFecha < today) return { estado: 'expirado' as const };
   }
   // El vencimiento de la asignación gobierna los enlaces de planes de rutinas.
@@ -11155,10 +11153,8 @@ async function enlaceDeRutina(token: string) {
   // la asignación original se haya reemplazado por una versión nueva.
   if (isWindowedAssignment(fila as Record<string, unknown>) && !fila.assignment_starts_on) return { estado: 'sin_asignacion' as const };
   if (isWindowedAssignment(fila as Record<string, unknown>) && fechaDbTexto(fila.assignment_starts_on)! > today) return { estado: 'pendiente' as const };
-  // Para enlaces públicos usamos due_on directo, no el effectiveDueOn del ciclo,
-  // porque el ciclo puede capar la fecha si starts_on cayó en el ciclo anterior.
   if (isWindowedAssignment(fila as Record<string, unknown>)) {
-    const dueDirect = fechaDbTexto(fila.assignment_due_on);
+    const dueDirect = routineAssignmentEffectiveDueOn(fila as Record<string, unknown>);
     const endsOn = fechaDbTexto(fila.assignment_ends_on);
     if (!dueDirect || dueDirect < today) return { estado: 'expirado' as const };
     if (endsOn && endsOn < today) return { estado: 'expirado' as const };
