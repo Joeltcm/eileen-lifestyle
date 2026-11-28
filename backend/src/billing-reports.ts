@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { dinero, saldoPendiente } from './dinero.js';
 import type { RoutineComplianceAllRow, RoutineComplianceSeries } from './routine-compliance-report.js';
 
 type PdfRecord = Record<string, any>;
@@ -12,7 +13,6 @@ const brand = {
   ePath: 'M29 33h48v13H44v16h28v12H44v18h35v13H29z',
   lPath: 'M75 59h15v33h22v13H75z'
 };
-const money = (value: unknown) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(Number(value || 0));
 const date = (value: unknown) => {
   if (!value) return '-';
   const text = String(value); const parsed = value instanceof Date
@@ -205,18 +205,18 @@ export function invoicePdf(invoice: PdfRecord, payments: PdfRecord[]) {
       concept: clean(item.name || item.description || invoice.concept), quantity: Number(item.quantity || 1), amount: Number(item.item_total ?? item.amount ?? item.rate ?? invoice.amount)
     })) : [{ concept: clean(invoice.concept), quantity: 1, amount: Number(invoice.amount) }];
     table(document, [
-      { label: 'Concepto', key: 'concept', width: 330 }, { label: 'Cantidad', key: 'quantity', width: 75, align: 'center' }, { label: 'Importe', key: 'amount', width: 123, align: 'right', format: money }
+      { label: 'Concepto', key: 'concept', width: 330 }, { label: 'Cantidad', key: 'quantity', width: 75, align: 'center' }, { label: 'Importe', key: 'amount', width: 123, align: 'right', format: dinero }
     ], items, `Factura ${number}`);
     document.moveDown(1.2);
     const summaryX = 360; const summaryWidth = 195; const row = (label: string, value: string, bold = false) => {
       const y = document.y; document.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 11 : 9).fillColor(colors.ink).text(label, summaryX, y, { width: 95 });
       document.text(value, summaryX + 95, y, { width: 100, align: 'right' }); document.y = y + (bold ? 21 : 17);
     };
-    row('Subtotal', money(invoice.subtotal || invoice.amount));
-    if (Number(invoice.tax_total || 0)) row('Impuesto', money(invoice.tax_total));
-    row('Total', money(invoice.amount), true);
-    row('Pagado', money(invoice.paid_amount));
-    row('Saldo', money(invoice.balance_amount), true);
+    row('Subtotal', dinero(invoice.subtotal || invoice.amount));
+    if (Number(invoice.tax_total || 0)) row('Impuesto', dinero(invoice.tax_total));
+    row('Total', dinero(invoice.amount), true);
+    row('Pagado', dinero(invoice.paid_amount));
+    row('Saldo', dinero(invoice.balance_amount), true);
     document.y += 10;
     ensureSpace(document, 88, `Factura ${number}`);
     document.save().roundedRect(42, document.y, 513, 72, 9).fill(sinCargo ? '#f5f0f2' : isPaid ? '#eef6f1' : '#fff8e9').restore();
@@ -245,7 +245,7 @@ export function billingInvoicePdf(invoice: PdfRecord, lines: PdfRecord[], applic
     const anulada = invoice.status === 'anulada';
     const total = Number(invoice.total || 0);
     const paid = applications.filter(item => !item.reversed_at).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-    const balance = anulada ? 0 : Math.max(0, Math.round((total - paid) * 100) / 100);
+    const balance = anulada ? 0 : saldoPendiente(total, paid);
     const settled = !anulada && balance === 0 && total > 0;
     brandHeader(document, anulada ? 'Factura anulada' : 'Factura', `${number} · Documento interno no fiscal`);
     const metaY = document.y;
@@ -261,7 +261,7 @@ export function billingInvoicePdf(invoice: PdfRecord, lines: PdfRecord[], applic
       { label: 'Beneficiario', key: 'beneficiary_name', width: 150 },
       { label: 'Concepto', key: 'description', width: 190, format: value => lineConceptText(value) },
       { label: 'Cantidad', key: 'quantity', width: 55, align: 'center', format: value => String(Number(value || 1)) },
-      { label: 'Importe', key: 'amount', width: 128, align: 'right', format: money }
+      { label: 'Importe', key: 'amount', width: 128, align: 'right', format: dinero }
     ], lines, `Factura ${number}`);
     document.moveDown(1.2);
     const summaryX = 360;
@@ -270,9 +270,9 @@ export function billingInvoicePdf(invoice: PdfRecord, lines: PdfRecord[], applic
       const y = document.y; document.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 11 : 9).fillColor(colors.ink).text(label, summaryX, y, { width: 95 });
       document.text(value, summaryX + 95, y, { width: 100, align: 'right' }); document.y = y + (bold ? 21 : 17);
     };
-    row('Total', money(total), true);
-    row('Pagado', money(anulada ? 0 : paid));
-    row('Saldo', money(balance), true);
+    row('Total', dinero(total), true);
+    row('Pagado', dinero(anulada ? 0 : paid));
+    row('Saldo', dinero(balance), true);
     const aplicados = applications.filter(item => !item.reversed_at);
     if (aplicados.length) {
       document.y += 6;
@@ -282,7 +282,7 @@ export function billingInvoicePdf(invoice: PdfRecord, lines: PdfRecord[], applic
         { label: 'Fecha', key: 'paid_on', width: 80, format: dmy },
         { label: 'Método', key: 'method', width: 130 },
         { label: 'Referencia', key: 'reference', width: 178 },
-        { label: 'Aplicado', key: 'amount', width: 125, align: 'right', format: money }
+        { label: 'Aplicado', key: 'amount', width: 125, align: 'right', format: dinero }
       ], aplicados, `Factura ${number}`);
     }
     document.y += 10;
@@ -307,11 +307,11 @@ export function accountStatementPdf(client: PdfRecord, rows: PdfRecord[], from: 
     const total = rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
     const paid = rows.reduce((sum, row) => sum + Number(row.paid_amount || 0), 0);
     const balance = rows.reduce((sum, row) => sum + Number(row.balance_amount || 0), 0);
-    summaryBoxes(document, [{ label: 'Facturado', value: money(total) }, { label: 'Pagado', value: money(paid) }, { label: 'Saldo', value: money(balance) }]);
+    summaryBoxes(document, [{ label: 'Facturado', value: dinero(total) }, { label: 'Pagado', value: dinero(paid) }, { label: 'Saldo', value: dinero(balance) }]);
     if (!rows.length) return void document.font('Helvetica').fontSize(10).fillColor(colors.muted).text('No hay movimientos en el período seleccionado.');
     table(document, [
       { label: 'Fecha', key: 'issued_on', width: 65, format: date }, { label: 'Factura', key: 'invoice_number', width: 75 }, { label: 'Concepto', key: 'concept', width: 178 },
-      { label: 'Facturado', key: 'amount', width: 70, align: 'right', format: money }, { label: 'Pagado', key: 'paid_amount', width: 70, align: 'right', format: money }, { label: 'Saldo', key: 'balance_amount', width: 70, align: 'right', format: money }
+      { label: 'Facturado', key: 'amount', width: 70, align: 'right', format: dinero }, { label: 'Pagado', key: 'paid_amount', width: 70, align: 'right', format: dinero }, { label: 'Saldo', key: 'balance_amount', width: 70, align: 'right', format: dinero }
     ], rows, `Estado de cuenta · ${clean(client.full_name)}`);
   });
 }
@@ -322,11 +322,11 @@ export function accountsReceivablePdf(rows: PdfRecord[], asOf: string) {
     const total = rows.reduce((sum, row) => sum + Number(row.balance_amount || 0), 0);
     const overdue = rows.filter(row => Number(row.days_overdue) > 0).reduce((sum, row) => sum + Number(row.balance_amount || 0), 0);
     const clients = new Set(rows.map(row => row.client_id)).size;
-    summaryBoxes(document, [{ label: 'Saldo total', value: money(total) }, { label: 'Pago pendiente (fecha cumplida)', value: money(overdue) }, { label: 'Clientes', value: String(clients) }]);
+    summaryBoxes(document, [{ label: 'Saldo total', value: dinero(total) }, { label: 'Pago pendiente (fecha cumplida)', value: dinero(overdue) }, { label: 'Clientes', value: String(clients) }]);
     if (!rows.length) return void document.font('Helvetica').fontSize(10).fillColor(colors.muted).text('No existen cuentas por cobrar para la fecha seleccionada.');
     table(document, [
       { label: 'Cliente', key: 'full_name', width: 135 }, { label: 'Factura', key: 'invoice_number', width: 76 }, { label: 'Vence', key: 'due_on', width: 68, format: date },
-      { label: 'Antigüedad', key: 'aging', width: 82 }, { label: 'Saldo', key: 'balance_amount', width: 80, align: 'right', format: money }, { label: 'Origen', key: 'source_label', width: 87 }
+      { label: 'Antigüedad', key: 'aging', width: 82 }, { label: 'Saldo', key: 'balance_amount', width: 80, align: 'right', format: dinero }, { label: 'Origen', key: 'source_label', width: 87 }
     ], rows, 'Cuentas por cobrar');
   });
 }
@@ -337,9 +337,9 @@ export function monthlyFinancePdf(data: PdfRecord, categoryName: string | null) 
       .format(new Date(`${data.month}-15T12:00:00Z`));
     brandHeader(document, 'Informe mensual', `${mesLabel.charAt(0).toUpperCase() + mesLabel.slice(1)}${categoryName ? ` · Categoría: ${categoryName}` : ''} · Importes en USD`);
     summaryBoxes(document, [
-      { label: 'Ingresos', value: money(data.resumen.ingresos) },
-      { label: 'Gastos', value: money(data.resumen.gastos) },
-      { label: 'Margen', value: money(data.resumen.margen) }
+      { label: 'Ingresos', value: dinero(data.resumen.ingresos) },
+      { label: 'Gastos', value: dinero(data.resumen.gastos) },
+      { label: 'Margen', value: dinero(data.resumen.margen) }
     ]);
     document.font('Helvetica-Bold').fontSize(11).fillColor(colors.ink).text('Cobros recibidos', 42, document.y);
     document.y += 6;
@@ -349,7 +349,7 @@ export function monthlyFinancePdf(data: PdfRecord, categoryName: string | null) 
         { label: 'Cliente', key: 'cliente', width: 170 },
         { label: 'Concepto', key: 'concepto', width: 150 },
         { label: 'Método', key: 'metodo', width: 70 },
-        { label: 'Monto', key: 'monto', width: 53, align: 'right', format: money }
+        { label: 'Monto', key: 'monto', width: 53, align: 'right', format: dinero }
       ], data.cobros, 'Informe mensual · cobros');
     } else document.font('Helvetica').fontSize(9).fillColor(colors.muted).text('Sin cobros en el mes.', 42, document.y);
     document.moveDown(1.6);
@@ -361,7 +361,7 @@ export function monthlyFinancePdf(data: PdfRecord, categoryName: string | null) 
         { label: 'Descripción', key: 'descripcion', width: 180 },
         { label: 'Categoría', key: 'categoria', width: 130 },
         { label: 'Ámbito', key: 'ambito', width: 80, format: (v: unknown) => v === 'negocio' ? 'Negocio' : 'Personal' },
-        { label: 'Monto', key: 'monto', width: 53, align: 'right', format: money }
+        { label: 'Monto', key: 'monto', width: 53, align: 'right', format: dinero }
       ], data.gastos, 'Informe mensual · gastos');
     } else document.font('Helvetica').fontSize(9).fillColor(colors.muted).text('Sin gastos en el mes.', 42, document.y);
   });
@@ -521,7 +521,7 @@ export function routineCompliancePdf(series: RoutineComplianceSeries, audience: 
         { label: 'Enviadas', key: 'sent', width: 52, align: 'right' }, { label: 'Hechas', key: 'done', width: 48, align: 'right' }, { label: 'Estado', key: 'statusText', width: 62 },
         { label: audience === 'client' ? '' : 'Factura', key: 'invoice', width: 165 }
       ], series.entitlements.map(row => ({ ...row, window: `${dmy(row.from)} al ${dmy(row.until)}`, statusText: routineStatusText[row.status] || row.status,
-        invoice: audience === 'client' || !row.invoiceCode ? '' : `${row.invoiceCode} · ${money(row.invoiceTotal)} · ${clean(row.invoiceStatus)}` })), 'Informe de rutinas');
+        invoice: audience === 'client' || !row.invoiceCode ? '' : `${row.invoiceCode} · ${dinero(row.invoiceTotal)} · ${clean(row.invoiceStatus)}` })), 'Informe de rutinas');
       document.moveDown(1);
     }
 
@@ -595,8 +595,8 @@ export function quotePdf(quote: PdfRecord) {
       const qty = Number(item.quantity); const qtyText = Number.isInteger(qty) ? String(qty) : String(qty).replace('.', ',');
       document.font('Helvetica').fontSize(9).fillColor(colors.ink);
       document.text(qtyText, columns[1].x + 6, y + 8, { width: columns[1].w - 12, align: 'right', lineBreak: false });
-      document.text(money(item.unitAmount), columns[2].x + 6, y + 8, { width: columns[2].w - 12, align: 'right', lineBreak: false });
-      document.font('Helvetica-Bold').text(money(item.amount), columns[3].x + 6, y + 8, { width: columns[3].w - 12, align: 'right', lineBreak: false });
+      document.text(dinero(item.unitAmount), columns[2].x + 6, y + 8, { width: columns[2].w - 12, align: 'right', lineBreak: false });
+      document.font('Helvetica-Bold').text(dinero(item.amount), columns[3].x + 6, y + 8, { width: columns[3].w - 12, align: 'right', lineBreak: false });
       document.moveTo(42, y + height).lineTo(553, y + height).strokeColor(colors.line).lineWidth(.5).stroke();
       document.y = y + height;
     });
@@ -610,11 +610,11 @@ export function quotePdf(quote: PdfRecord) {
       y += bold ? 24 : 17;
     };
     if (quote.discount?.amount > 0) {
-      line('Subtotal', money(quote.subtotal));
-      line(quote.discount.kind === 'percent' ? `Descuento (${quote.discount.value}%)` : 'Descuento', `- ${money(quote.discount.amount)}`);
+      line('Subtotal', dinero(quote.subtotal));
+      line(quote.discount.kind === 'percent' ? `Descuento (${quote.discount.value}%)` : 'Descuento', `- ${dinero(quote.discount.amount)}`);
     }
     document.save().roundedRect(340, y - 4, 213, 30, 8).fill(colors.pale).restore();
-    y += 3; line('Total', money(quote.total), true);
+    y += 3; line('Total', dinero(quote.total), true);
     document.y = y + 6;
 
     if (quote.notes) {

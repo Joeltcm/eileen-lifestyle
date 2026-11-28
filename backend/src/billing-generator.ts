@@ -22,6 +22,7 @@
 // probar con un reloj fijo.
 import type { TransactionSql } from 'postgres';
 import { sql } from './db.js';
+import { centavos, desdeCentavos } from './dinero.js';
 import { fechaDeNegocioPanama, horaDeNegocioPanama } from './panama-date.js';
 
 // Solo el día que toca (Joel, 01-10-2026): sin facturas "de rezago". El bucle corre cada 15 minutos, así que hay ~96 intentos ese día; si aun así no salió, se avisa y se crea a mano.
@@ -34,8 +35,6 @@ export const CREDIT_EMIT_HOUR = 21;
 type Tx = TransactionSql<Record<string, unknown>>;
 type Kind = 'mensual' | 'credito' | 'paquete';
 const KIND_OF: Record<string, Kind> = { monthly: 'mensual', credit: 'credito', package: 'paquete' };
-const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
-const fromCents = (value: number) => value / 100;
 const billingCode = (number: unknown) => `FAC-${String(number).padStart(4, '0')}`;
 
 // ── Fechas (puras) ───────────────────────────────────────────────────────────
@@ -199,7 +198,7 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
           const quantity = status === 'programada' && !enCurso ? 0 : await billableSessions(tx, line.beneficiaryId, cycleStart, cycleEnd);
           if (enCurso) projection = true;
           invoiceLines.push({ subscriptionId: line.id, beneficiaryId: line.beneficiaryId, beneficiaryName: line.beneficiaryName, description: 'Sesiones a crédito',
-            quantity, unitAmount: line.price, amount: fromCents(quantity * cents(line.price)), sessionsReference: quantity || null });
+            quantity, unitAmount: line.price, amount: desdeCentavos(quantity * centavos(line.price)), sessionsReference: quantity || null });
         } else {
           const base = kind === 'paquete' ? 'Paquete' : 'Mensualidad';
           const desc = line.sessionsReference ? `${base} (${line.sessionsReference} clases)` : base;
@@ -207,7 +206,7 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
             description: desc, quantity: 1, unitAmount: line.price, amount: line.price, sessionsReference: line.sessionsReference });
         }
       }
-      const total = fromCents(invoiceLines.reduce((sum, line) => sum + cents(line.amount), 0));
+      const total = desdeCentavos(invoiceLines.reduce((sum, line) => sum + centavos(line.amount), 0));
       if (projection && status === 'programada' && !reason) {
         const clases = invoiceLines.reduce((sum, line) => sum + line.quantity, 0);
         reason = `Proyección con lo marcado hasta hoy: ${clases} ${clases === 1 ? 'clase' : 'clases'}. El importe final se confirma el ${cycleEnd.split('-').reverse().join('-')} desde las ${CREDIT_EMIT_HOUR}:00`;

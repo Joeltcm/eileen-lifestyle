@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto';
 import type { TransactionSql } from 'postgres';
 import { sql } from './db.js';
+import { centavos, desdeCentavos } from './dinero.js';
 
 // ── Tipos del manifiesto ─────────────────────────────────────────────────────
 export type ImportLine = { beneficiary: string; description?: string; amount?: number; sessionsReference?: number };
@@ -95,8 +96,6 @@ export const DEFAULT_IMPORT_MANIFEST: ImportManifest = {
 
 // ── Utilidades ───────────────────────────────────────────────────────────────
 const dates0 = (rows: Record<string, any>[]) => [...new Set(rows.map(row => String(row.paid_on)))];
-const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
-const fromCents = (value: number) => value / 100;
 const METHODS = ['Efectivo', 'Yappy', 'Transferencia bancaria', 'Tarjeta', 'Otro'];
 
 export class ImportConflict extends Error { statusCode = 409; }
@@ -209,7 +208,7 @@ export async function buildImportPreview(tx: Tx, ownerId: string, manifest: Impo
     if (entry.cycleEnd < entry.cycleStart) reasons.push('El fin del ciclo es anterior a su inicio');
     if (new Set(entry.lines.map(line => line.beneficiary.toLowerCase().trim())).size !== entry.lines.length) reasons.push('Una persona aparece más de una vez en la factura');
 
-    let total = cents(entry.lines.reduce((sum, line) => sum + Number(line.amount ?? 0), 0));
+    let total = centavos(entry.lines.reduce((sum, line) => sum + Number(line.amount ?? 0), 0));
     let legacyAmount: number | null = null;
     let alreadyApplied = false;
     let resolvedMethod: string | null = null;
@@ -228,7 +227,7 @@ export async function buildImportPreview(tx: Tx, ownerId: string, manifest: Impo
           if (dates.length === 1) paidOn = dates[0];
           else if (dates.length > 1) reasons.push(`Hay cobros de ${entry.payer} en varias fechas (${dates.sort().join(', ')}): indique cuál es`);
         }
-        const sum = found.reduce((acc, row) => acc + cents(row.amount), 0);
+        const sum = found.reduce((acc, row) => acc + centavos(row.amount), 0);
         sourceIds.payments = found.map(row => row.id as string).sort();
         if (!found.length) {
           reasons.push(declared === 'legacy' ? `No hay un cobro de ${entry.payer} para ese ciclo en el sistema anterior` : `No hay un cobro de ${entry.payer} del ${declared} en el sistema anterior`);
@@ -244,22 +243,22 @@ export async function buildImportPreview(tx: Tx, ownerId: string, manifest: Impo
             if (legacyMethods.length && !legacyMethods.every(candidate => candidate.toLowerCase() === method.toLowerCase())) reasons.push(`El método del cobro no coincide: la lista dice ${method} y el sistema anterior ${legacyMethods.join(', ')}`);
           }
           resolvedMethod = method;
-          if (sum !== cents(entry.payment.amount) && (declared !== 'legacy' || dates0(found).length === 1)) reasons.push(`El cobro del sistema anterior no coincide: hay ${fromCents(sum).toFixed(2)} y se esperaban ${entry.payment.amount.toFixed(2)}`);
+          if (sum !== centavos(entry.payment.amount) && (declared !== 'legacy' || dates0(found).length === 1)) reasons.push(`El cobro del sistema anterior no coincide: hay ${desdeCentavos(sum).toFixed(2)} y se esperaban ${entry.payment.amount.toFixed(2)}`);
         }
         resolvedPaidOn = paidOn;
         sourceIds.invoices = (await legacyAllocatedInvoices(tx, sourceIds.payments)).sort();
-        if (cents(entry.payment.amount) > total && entry.amountFrom !== 'legacy') reasons.push('El cobro supera el total de la factura');
+        if (centavos(entry.payment.amount) > total && entry.amountFrom !== 'legacy') reasons.push('El cobro supera el total de la factura');
       } else {
         const pending = await legacyPendingInvoices(tx, payer.id, entry.cycleStart, entry.cycleEnd);
-        const sum = pending.reduce((acc, row) => acc + cents(row.amount), 0);
+        const sum = pending.reduce((acc, row) => acc + centavos(row.amount), 0);
         sourceIds.invoices = pending.map(row => row.id as string).sort();
-        legacyAmount = fromCents(sum);
+        legacyAmount = desdeCentavos(sum);
         if (!pending.length) {
           if (entry.allowWithoutEvidence) notes.push(entry.allowWithoutEvidence);
           else reasons.push(`No hay una factura pendiente de ${entry.payer} para ese ciclo en el sistema anterior`);
         }
-        else if (entry.amountFrom === 'legacy') { total = sum; if (lines.length === 1) { lines[0].unitAmount = fromCents(sum); lines[0].amount = fromCents(sum); } }
-        else if (sum !== total) reasons.push(`La factura pendiente del sistema anterior no coincide: hay ${fromCents(sum).toFixed(2)} y se esperaban ${fromCents(total).toFixed(2)}`);
+        else if (entry.amountFrom === 'legacy') { total = sum; if (lines.length === 1) { lines[0].unitAmount = desdeCentavos(sum); lines[0].amount = desdeCentavos(sum); } }
+        else if (sum !== total) reasons.push(`La factura pendiente del sistema anterior no coincide: hay ${desdeCentavos(sum).toFixed(2)} y se esperaban ${desdeCentavos(total).toFixed(2)}`);
       }
       // Ya existe una factura nueva de ese pagador y ciclo (que no es este mismo lote)?
       const existing = await tx`SELECT id::text AS id, external_id FROM billing_invoices
@@ -277,9 +276,9 @@ export async function buildImportPreview(tx: Tx, ownerId: string, manifest: Impo
       payer: payer.error === undefined ? { id: payer.id, name: payer.name } : { id: null, name: entry.payer },
       kind: entry.kind, cycleStart: entry.cycleStart, cycleEnd: entry.cycleEnd,
       cutDay: entry.cutDay ?? (payer.error === undefined ? payer.cutDay : null) ?? Number(entry.cycleStart.slice(8, 10)),
-      issuedOn, dueOn: entry.dueOn ?? issuedOn, lines, total: fromCents(total), legacyAmount,
+      issuedOn, dueOn: entry.dueOn ?? issuedOn, lines, total: desdeCentavos(total), legacyAmount,
       payment: entry.payment ? { paidOn: resolvedPaidOn ?? entry.payment.paidOn, method: resolvedMethod ?? entry.payment.method, amount: entry.payment.amount, reference: entry.payment.reference ?? null } : null,
-      status: entry.payment && cents(entry.payment.amount) >= total ? 'pagada' : entry.payment ? 'parcial' : 'pendiente',
+      status: entry.payment && centavos(entry.payment.amount) >= total ? 'pagada' : entry.payment ? 'parcial' : 'pendiente',
       note: notes.length ? notes.join(' ') : null,
       projectedNumber: null
     };
@@ -314,13 +313,13 @@ export async function buildImportPreview(tx: Tx, ownerId: string, manifest: Impo
       seq += 1;
       const reasons: string[] = [];
       const externalId = `import:single:${invoice.id}`;
-      const amount = cents(invoice.amount);
+      const amount = centavos(invoice.amount);
       if (invoice.status !== 'confirmed') reasons.push('La clase suelta está pendiente de cobro en el sistema anterior');
-      const accepted = (single.accept ?? []).some(rule => payments[0] && String(payments[0].paid_on) === rule.date && cents(rule.amount) === amount);
+      const accepted = (single.accept ?? []).some(rule => payments[0] && String(payments[0].paid_on) === rule.date && centavos(rule.amount) === amount);
       if (!accepted && (/mensual|paquete/i.test(String(invoice.concept ?? '')) || invoice.package_id)) reasons.push('No parece una clase suelta (concepto de mensualidad o paquete)');
       if (payments.length !== 1) reasons.push(payments.length === 0 ? 'No tiene un cobro aplicado en el sistema anterior' : `Tiene ${payments.length} cobros aplicados: se revisa a mano`);
       const payment = payments[0];
-      if (payment && cents(payment.amount) !== amount) reasons.push(`El cobro (${fromCents(cents(payment.amount)).toFixed(2)}) no coincide con la factura (${fromCents(amount).toFixed(2)})`);
+      if (payment && centavos(payment.amount) !== amount) reasons.push(`El cobro (${desdeCentavos(centavos(payment.amount)).toFixed(2)}) no coincide con la factura (${desdeCentavos(amount).toFixed(2)})`);
       const method = payment ? METHODS.find(candidate => candidate.toLowerCase() === String(payment.method ?? '').trim().toLowerCase()) : undefined;
       if (payment && !method) reasons.push(payment.method ? `Método de pago no utilizable: ${payment.method}` : 'El cobro del sistema anterior no trae método');
       if (amount <= 0) reasons.push('El importe debe ser mayor que cero');
@@ -330,12 +329,12 @@ export async function buildImportPreview(tx: Tx, ownerId: string, manifest: Impo
       const data: Record<string, any> = paidOn ? {
         payer: { id: person.id, name: person.name }, kind: 'clase_suelta', cycleStart: paidOn, cycleEnd: paidOn, cutDay: Number(paidOn.slice(8, 10)),
         issuedOn: paidOn, dueOn: paidOn,
-        lines: [{ beneficiaryId: person.id, beneficiary: person.name, description: String(invoice.concept ?? 'Sesión individual') || 'Sesión individual', quantity: 1, unitAmount: fromCents(amount), amount: fromCents(amount), sessionsReference: null }],
-        total: fromCents(amount), legacyAmount: null,
-        payment: { paidOn, method: method ?? payment!.method, amount: fromCents(amount), reference: payment!.reference ?? null }, status: 'pagada', projectedNumber: null
-      } : { payer: { id: person.id, name: person.name }, kind: 'clase_suelta', total: fromCents(amount), lines: [], payment: null, status: 'pendiente', projectedNumber: null };
+        lines: [{ beneficiaryId: person.id, beneficiary: person.name, description: String(invoice.concept ?? 'Sesión individual') || 'Sesión individual', quantity: 1, unitAmount: desdeCentavos(amount), amount: desdeCentavos(amount), sessionsReference: null }],
+        total: desdeCentavos(amount), legacyAmount: null,
+        payment: { paidOn, method: method ?? payment!.method, amount: desdeCentavos(amount), reference: payment!.reference ?? null }, status: 'pagada', projectedNumber: null
+      } : { payer: { id: person.id, name: person.name }, kind: 'clase_suelta', total: desdeCentavos(amount), lines: [], payment: null, status: 'pendiente', projectedNumber: null };
       if (decision === 'incluir') { projected += 1; data.projectedNumber = projected; }
-      items.push({ seq, kind: 'invoice', decision, key: `${single.key}:${invoice.id}`, label: `${single.label} · ${paidOn ?? 'sin fecha'} · ${fromCents(amount).toFixed(2)}`, externalId, reasons, data,
+      items.push({ seq, kind: 'invoice', decision, key: `${single.key}:${invoice.id}`, label: `${single.label} · ${paidOn ?? 'sin fecha'} · ${desdeCentavos(amount).toFixed(2)}`, externalId, reasons, data,
         sourceIds: { payments: payments.map(row => row.id as string), invoices: [invoice.id as string] } });
     }
   }
@@ -346,12 +345,12 @@ export async function buildImportPreview(tx: Tx, ownerId: string, manifest: Impo
   }
 
   const included = items.filter(item => item.decision === 'incluir');
-  const invoiceCents = included.reduce((sum, item) => sum + cents(item.data.total), 0);
-  const paymentCents = included.reduce((sum, item) => sum + cents(item.data.payment?.amount ?? 0), 0);
+  const invoiceCents = included.reduce((sum, item) => sum + centavos(item.data.total), 0);
+  const paymentCents = included.reduce((sum, item) => sum + centavos(item.data.payment?.amount ?? 0), 0);
   const totals = {
-    invoices: included.length, invoicesTotal: fromCents(invoiceCents),
-    payments: included.filter(item => item.data.payment).length, paymentsTotal: fromCents(paymentCents),
-    openBalance: fromCents(invoiceCents - paymentCents),
+    invoices: included.length, invoicesTotal: desdeCentavos(invoiceCents),
+    payments: included.filter(item => item.data.payment).length, paymentsTotal: desdeCentavos(paymentCents),
+    openBalance: desdeCentavos(invoiceCents - paymentCents),
     paid: included.filter(item => item.data.status === 'pagada').length, pending: included.filter(item => item.data.status === 'pendiente').length,
     review: items.filter(item => item.decision === 'revisar').length,
     alreadyApplied: items.filter(item => item.decision === 'ya_aplicado').length,
@@ -457,7 +456,7 @@ export async function applyBatch(ownerId: string, userId: string, batchId: strin
         paymentId = payment.id as string;
         await tx`INSERT INTO billing_payment_applications (payment_id, invoice_id, amount, applied_on, created_by)
           VALUES (${paymentId}, ${invoice.id}, ${d.payment.amount}, ${d.payment.paidOn}, ${userId})`;
-        await tx`UPDATE billing_invoices SET status = ${settleStatus(cents(d.total), cents(d.payment.amount))} WHERE id = ${invoice.id}`;
+        await tx`UPDATE billing_invoices SET status = ${settleStatus(centavos(d.total), centavos(d.payment.amount))} WHERE id = ${invoice.id}`;
       }
       await tx`UPDATE billing_import_items SET destination_invoice_id = ${invoice.id}, destination_payment_id = ${paymentId}
         WHERE batch_id = ${batchId} AND seq = ${item.seq}`;
@@ -468,7 +467,7 @@ export async function applyBatch(ownerId: string, userId: string, batchId: strin
     const [check] = await tx`
       SELECT count(*)::int AS invoices, COALESCE(sum(total), 0)::numeric AS total FROM billing_invoices
       WHERE owner_id = ${ownerId} AND source_system = 'legacy_import' AND external_id IN ${tx(created.length ? created.map(row => row.externalId) : [''])}`;
-    if (check.invoices !== fresh.totals.invoices || cents(check.total) !== cents(fresh.totals.invoicesTotal)) {
+    if (check.invoices !== fresh.totals.invoices || centavos(check.total) !== centavos(fresh.totals.invoicesTotal)) {
       throw new ImportConflict('Los totales creados no coinciden con la vista previa: se canceló toda la carga');
     }
     const [after] = await tx`SELECT last_number FROM billing_counters WHERE owner_id = ${ownerId} AND name = 'invoice'`;

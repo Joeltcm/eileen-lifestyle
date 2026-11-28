@@ -22,6 +22,7 @@ import { routineComplianceAll, routineComplianceSeries } from './routine-complia
 import { registerQuoteRoutes } from './quotes.js';
 import { type BirthdayItem, registerBirthdayRoutes, upcomingBirthdays, birthdayPayload, birthdayPushCandidates, BIRTHDAY_NOTICE_DAYS } from './birthdays.js';
 import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama } from './panama-date.js';
+import { centavos, desdeCentavos, dinero, redondearDinero, saldoPendiente } from './dinero.js';
 import { resolveBillingEngine } from './billing-engine.js';
 import { planBillingGeneration, runBillingGeneration, shiftCutAfterPause } from './billing-generator.js';
 import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, getBatch, listBatches, reverseBatch, type ImportManifest } from './billing-import.js';
@@ -801,8 +802,6 @@ const billingInvoiceListQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(200)
 });
 
-const centavos = (value: number) => Math.round(value * 100);
-const desdeCentavos = (value: number) => value / 100;
 const billingCode = (number: unknown) => `FAC-${String(number).padStart(4, '0')}`;
 
 function sumarDias(fecha: string, dias: number): string {
@@ -814,7 +813,7 @@ function sumarDias(fecha: string, dias: number): string {
 function billingInvoiceValue(row: Record<string, any>, hoy: string) {
   const total = Number(row.total);
   const paid = Number(row.paid ?? 0);
-  const balance = row.status === 'anulada' ? 0 : Math.max(0, desdeCentavos(centavos(total) - centavos(paid)));
+  const balance = row.status === 'anulada' ? 0 : saldoPendiente(total, paid);
   const overdue = (row.status === 'pendiente' || row.status === 'parcial') && String(row.due_on) < hoy && balance > 0;
   return {
     id: row.id, number: Number(row.number), code: billingCode(row.number),
@@ -1059,7 +1058,7 @@ app.post('/api/billing/invoices/:id/redistribute', { preHandler: requireStaff },
       if (!['mensual', 'paquete'].includes(old.kind as string)) throw new BillingConflict('Solo se corrige el reparto de mensualidades y paquetes');
       const total = desdeCentavos(input.lines.reduce((sum, line) => sum + centavos(line.amount), 0));
       if (centavos(total) !== centavos(Number(old.total))) {
-        throw Object.assign(new Error(`El reparto debe seguir sumando ${money(Number(old.total))} (suma ${money(total)}); si el total cambia, anula la factura y crea otra`), { statusCode: 400 });
+        throw Object.assign(new Error(`El reparto debe seguir sumando ${dinero(Number(old.total))} (suma ${dinero(total)}); si el total cambia, anula la factura y crea otra`), { statusCode: 400 });
       }
       const beneficiaries = input.lines.map(line => line.beneficiaryClientId);
       if (new Set(beneficiaries).size !== beneficiaries.length) throw Object.assign(new Error('Una persona solo puede aparecer una vez'), { statusCode: 400 });
@@ -1209,8 +1208,8 @@ async function applyBillingPayment(transaction: TransactionSql, ownerId: string,
       SELECT COALESCE(sum(amount), 0) AS paid FROM billing_payment_applications WHERE invoice_id = ${item.invoiceId} AND reversed_at IS NULL`;
     const saldo = centavos(Number(invoice.total)) - centavos(Number(paid));
     const monto = centavos(item.amount);
-    if (monto > saldo) throw new BillingConflict(`La aplicación supera el saldo de ${code} (${money(desdeCentavos(saldo))})`);
-    if (monto > disponible) throw new BillingConflict(`La aplicación supera lo disponible del cobro (${money(desdeCentavos(disponible))})`);
+    if (monto > saldo) throw new BillingConflict(`La aplicación supera el saldo de ${code} (${dinero(desdeCentavos(saldo))})`);
+    if (monto > disponible) throw new BillingConflict(`La aplicación supera lo disponible del cobro (${dinero(desdeCentavos(disponible))})`);
     await transaction`
       INSERT INTO billing_payment_applications (payment_id, invoice_id, amount, applied_on, created_by)
       VALUES (${paymentId}, ${item.invoiceId}, ${desdeCentavos(monto)}, ${appliedOn}, ${userId})`;
@@ -1222,7 +1221,6 @@ async function applyBillingPayment(transaction: TransactionSql, ownerId: string,
   return { applications: aplicadas, available: desdeCentavos(disponible) };
 }
 
-const money = (value: number) => `$${value.toFixed(2)}`;
 
 function billingDbError(error: unknown) {
   const pg = error as { code?: string; message?: string };
@@ -1703,7 +1701,7 @@ app.get('/api/billing/reports/receivables', { preHandler: requireStaff }, async 
     FROM billing_invoices i JOIN clients p ON p.id = i.payer_client_id
     WHERE i.owner_id = ${auth.sub} AND i.status IN ('pendiente', 'parcial') ORDER BY i.due_on, i.number`;
   const detail = rows.map(row => {
-    const balance = desdeCentavos(centavos(Number(row.total)) - centavos(Number(row.paid)));
+    const balance = saldoPendiente(row.total, row.paid);
     const daysOverdue = Math.max(0, Math.round((Date.parse(`${query.asOf}T12:00:00Z`) - Date.parse(`${String(row.due_on)}T12:00:00Z`)) / 86_400_000));
     return { code: billingCode(row.number), payerId: row.payer_id, payer: row.payer, kind: row.kind, cycleStart: row.cycle_start, cycleEnd: row.cycle_end, dueOn: row.due_on,
       total: Number(row.total), paid: Number(row.paid), balance, daysOverdue, bucket: agingBucket(daysOverdue) };
@@ -1754,7 +1752,7 @@ app.get('/api/billing/reports/delinquency', { preHandler: requireStaff }, async 
     WHERE i.owner_id = ${auth.sub} AND i.status IN ('pendiente', 'parcial') AND i.due_on < ${today}::date ORDER BY i.due_on, p.full_name`;
   const payers = new Map<string, { payerId: string; payer: string; balance: number; oldestDays: number; invoices: { code: string; dueOn: string; balance: number; daysOverdue: number }[]; beneficiaries: Set<string> }>();
   for (const row of rows) {
-    const balance = desdeCentavos(centavos(Number(row.total)) - centavos(Number(row.paid)));
+    const balance = saldoPendiente(row.total, row.paid);
     if (balance <= 0) continue;
     const days = Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${String(row.due_on)}T12:00:00Z`)) / 86_400_000);
     const entry = payers.get(row.payer_id as string) ?? { payerId: row.payer_id as string, payer: row.payer as string, balance: 0, oldestDays: 0, invoices: [], beneficiaries: new Set<string>() };
@@ -5927,7 +5925,7 @@ async function aplicarCreditos(invoices: CobroGenerado[]) {
     const usados = [];
     for (const credito of creditos) {
       if (Number(credito.amount) > restante) break;
-      restante = Math.round((restante - Number(credito.amount)) * 100) / 100;
+      restante = redondearDinero(restante - Number(credito.amount));
       usados.push(credito);
     }
     if (!usados.length) continue;
@@ -6478,7 +6476,7 @@ app.patch('/api/sessions/:id/cancellation', { preHandler: requireStaff }, async 
     if (input.cancelledBy === 'trainer' && resolution === 'discount') {
       const [client] = await transaction`SELECT c.standard_price, COALESCE(p.sessions_included, c.monthly_session_target, 0)::int AS included FROM clients c LEFT JOIN service_plans p ON p.id = c.plan_id WHERE c.id = ${session.client_id}`;
       const amount = input.amount || (Number(client?.included) ? Number(client.standard_price) / Number(client.included) : 0);
-      if (amount > 0) await transaction`INSERT INTO billing_credits (client_id, session_id, concept, amount) VALUES (${session.client_id}, ${id}, 'Clase cancelada por la entrenadora', ${Math.round(amount * 100) / 100})`;
+      if (amount > 0) await transaction`INSERT INTO billing_credits (client_id, session_id, concept, amount) VALUES (${session.client_id}, ${id}, 'Clase cancelada por la entrenadora', ${redondearDinero(amount)})`;
     }
     const [updated] = await transaction`UPDATE sessions SET cancellation_kind = ${input.rescheduled ? 'rescheduled' : 'not_rescheduled'}, cancelled_by = ${input.cancelledBy}, cancellation_resolution = ${isCreditClient ? 'none' : resolution}, credit_charge = ${creditCharge}, cancellation_edited_at = now(), updated_at = now() WHERE id = ${id} RETURNING *`;
     await transaction`INSERT INTO session_cancellation_edits (session_id, editor_user_id, previous_cancelled_by, previous_cancellation_kind, previous_resolution, previous_credit_charge, new_cancelled_by, new_cancellation_kind, new_resolution, new_credit_charge) VALUES (${id}, ${auth.sub}, ${session.cancelled_by || null}, ${session.cancellation_kind || null}, ${session.cancellation_resolution || null}, ${Boolean(session.credit_charge)}, ${input.cancelledBy}, ${input.rescheduled ? 'rescheduled' : 'not_rescheduled'}, ${isCreditClient ? 'none' : resolution}, ${creditCharge})`;
@@ -6743,7 +6741,7 @@ app.delete('/api/sessions/:id', { preHandler: requireStaff }, async (request, re
             INSERT INTO billing_credits (client_id, session_id, concept, amount)
             VALUES (${session.client_id}, ${id},
               ${`Clase no dada del ${new Intl.DateTimeFormat('es-PA', { day: 'numeric', month: 'long', timeZone: 'America/Panama' }).format(new Date(session.starts_at as string))}`},
-              ${Math.round(porClase * 100) / 100})
+              ${redondearDinero(porClase)})
           `;
           compensacion = { tipo: 'discount', detalle: `Descuento de ${porClase.toFixed(2)} para el próximo cobro` };
         }
@@ -7168,7 +7166,7 @@ async function newBillingInvoicesAsLegacy(ownerId: string) {
     FROM billing_invoices i JOIN clients p ON p.id = i.payer_client_id
     WHERE i.owner_id = ${ownerId} AND i.status <> 'anulada' ORDER BY i.created_at DESC`;
   return rows.map(row => {
-    const total = Number(row.total); const paid = Number(row.paid); const balance = desdeCentavos(centavos(total) - centavos(paid));
+    const total = Number(row.total); const paid = Number(row.paid); const balance = saldoPendiente(total, paid);
     return {
       id: row.id, client_id: row.client_id, package_id: null, concept: `${billingKindText[row.kind as string] || row.kind} · ${dmy(row.cycle_start)} → ${dmy(row.cycle_end)}`,
       amount: total, currency: 'USD', due_on: row.due_on, status: row.status === 'pagada' ? 'confirmed' : 'pending', payment_method: row.method ?? null, payment_reference: null,
@@ -7262,7 +7260,7 @@ app.get('/api/billing/archive', { preHandler: requireStaff }, async request => {
     const shown = own.length ? own : (row.status === 'confirmed' && row.confirmed_on ? [{ paidOn: row.confirmed_on as string, method: (row.payment_method as string | null) ?? null, amount }] : []);
     return {
       id: row.id as string, number: (row.invoice_number as string | null) ?? null, clientId: row.client_id as string, client: row.client as string, concept: row.concept as string,
-      issuedOn: row.issued_on as string, dueOn: (row.due_on as string | null) ?? null, amount, paid, balance: row.status === 'void' ? 0 : Math.max(0, amount - paid),
+      issuedOn: row.issued_on as string, dueOn: (row.due_on as string | null) ?? null, amount, paid, balance: row.status === 'void' ? 0 : saldoPendiente(amount, paid),
       status: statusLabel[row.status as string] ?? (row.status as string), source: row.source_system === 'zoho_invoice' ? 'zoho' : 'sistema', payments: shown
     };
   });

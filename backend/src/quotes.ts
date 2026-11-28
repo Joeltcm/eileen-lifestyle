@@ -16,6 +16,7 @@ import type { TransactionSql } from 'postgres';
 import { z } from 'zod';
 import { config } from './config.js';
 import { sql } from './db.js';
+import { centavos, desdeCentavos, dinero } from './dinero.js';
 import { fechaDeNegocioPanama } from './panama-date.js';
 import { quotePdf } from './billing-reports.js';
 
@@ -100,10 +101,7 @@ async function ensureDefaultClauses(ownerId: string) {
 }
 
 // ── Cálculo y presentación ───────────────────────────────────────────────────────────────────────────────────────
-const cents = (value: number) => Math.round(value * 100);
-const fromCents = (value: number) => value / 100;
 const dmy = (value: string) => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}`;
-const money = (value: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
 const addDays = (value: string, days: number) => { const d = new Date(`${value}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
 export const quoteCode = (number: unknown) => `COT-${String(number).padStart(4, '0')}`;
 
@@ -117,12 +115,12 @@ const itemInput = z.object({
 type ItemInput = z.infer<typeof itemInput>;
 
 export function computeQuoteTotals(items: Array<{ quantity: number; unitAmount: number }>, discountKind: 'none' | 'percent' | 'amount', discountValue: number) {
-  const lines = items.map(item => cents(item.quantity * item.unitAmount));
+  const lines = items.map(item => centavos(item.quantity * item.unitAmount));
   const subtotal = lines.reduce((sum, line) => sum + line, 0);
   let discount = 0;
   if (discountKind === 'percent') discount = Math.round(subtotal * Math.min(100, discountValue) / 100);
-  else if (discountKind === 'amount') discount = Math.min(subtotal, cents(discountValue));
-  return { lineAmounts: lines.map(fromCents), subtotal: fromCents(subtotal), discountAmount: fromCents(discount), total: fromCents(subtotal - discount) };
+  else if (discountKind === 'amount') discount = Math.min(subtotal, centavos(discountValue));
+  return { lineAmounts: lines.map(desdeCentavos), subtotal: desdeCentavos(subtotal), discountAmount: desdeCentavos(discount), total: desdeCentavos(subtotal - discount) };
 }
 
 /** Resuelve las variables de una cláusula con los datos de la cotización. Una variable desconocida se deja tal cual (así se nota al revisarla). */
@@ -143,7 +141,7 @@ function quoteView(row: Row, today: string) {
   const totals = computeQuoteTotals(items.map(item => ({ quantity: Number(item.quantity) || 0, unitAmount: Number(item.unitAmount) || 0 })), row.discount_kind, Number(row.discount_value) || 0);
   const name = String(row.client_name || row.prospect_name || '');
   const valid = String(row.valid_until_text); const issued = String(row.issued_on_text);
-  const context = { client: name, firstName: firstName(name), valid: dmy(valid), total: money(Number(row.total)), issued: dmy(issued), code: quoteCode(row.number) };
+  const context = { client: name, firstName: firstName(name), valid: dmy(valid), total: dinero(Number(row.total)), issued: dmy(issued), code: quoteCode(row.number) };
   const clauses = ((Array.isArray(row.clauses) ? row.clauses : []) as Array<Record<string, any>>).map(clause => ({
     id: clause.id ?? null, icon: String(clause.icon || '📌'), title: String(clause.title), body: renderClauseText(String(clause.body), context)
   }));
