@@ -1,4 +1,5 @@
-node_modules/
+# Sin barra final: también cubre un enlace simbólico llamado node_modules.
+node_modules
 dist/
 .env
 .env.*
