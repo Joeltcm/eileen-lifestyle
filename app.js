@@ -514,14 +514,7 @@ async function loadData() {
     api('/api/contracts/pending-summary').catch(() => ({ pending: 0, overdue: 0 }))
   ]);
   data.travel = Array.isArray(travel) ? travel : [];
-  exerciseCatalog = catalog ? catalog.map(exercise => ({
-    id: exercise.id, slug: exercise.slug, name: exercise.name, english: exercise.english || '',
-    section: exercise.section, pattern: exercise.pattern || '', level: exercise.level,
-    machine: exercise.machine || 'No aplica', freeWeight: exercise.free_weight || 'No aplica',
-    cues: exercise.cues || '', usesWeight: Boolean(exercise.uses_weight), hasVideo: Boolean(exercise.has_video),
-    videoCount: Number(exercise.video_count || (exercise.has_video ? 1 : 0)),
-    videoDurationSeconds: exercise.video_duration_seconds ? Number(exercise.video_duration_seconds) : null
-  })) : fallbackCatalog;
+  exerciseCatalog = catalog ? catalog.map(ejercicioDelCatalogoApi) : fallbackCatalog;
   const assessmentsByClient = new Map();
   (Array.isArray(allInbody) ? allInbody : []).forEach(item => {
     if (!assessmentsByClient.has(item.client_id)) assessmentsByClient.set(item.client_id, []);
@@ -1377,12 +1370,14 @@ function openSignatureCapture({ title = 'Firma manuscrita', allowUpload = false,
 }
 window.openSignatureCapture = openSignatureCapture;
 function formFromTemplate(id) { return document.getElementById(id).content.cloneNode(true); }
-async function protectedBlob(path) {
+// Descargas con la sesión: un solo sitio que manda el token, trata el 401 como la API (cierra la sesión vencida)
+// y explica el error. downloadBlob guarda el archivo y libera el enlace DESPUÉS del clic (Safari lo necesita vivo).
+async function protectedBlob(path, mensajeSiFalla = 'No fue posible generar el documento') {
   const response = await fetch(`${API_BASE}${path}`, { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     if (response.status === 401) { localStorage.removeItem(authKey); authToken = null; }
-    throw new Error(payload.error || 'No fue posible generar el documento');
+    throw new Error(payload.error || mensajeSiFalla);
   }
   return response.blob();
 }
@@ -1665,9 +1660,8 @@ function portalAccessEditor(client) {
 }
 async function exportCompliance(period = compliancePeriod) {
   try {
-    const response = await fetch(`${API_BASE}/api/compliance/report.csv?period=${period}`, { headers: { Authorization: `Bearer ${authToken}` } });
-    if (!response.ok) { const payload = await response.json().catch(() => ({})); throw new Error(payload.error || 'No fue posible generar el reporte'); }
-    const url = URL.createObjectURL(await response.blob()); const link = document.createElement('a'); link.href = url; link.download = `cumplimiento-${period}.csv`; link.click(); URL.revokeObjectURL(url); toast('Reporte de cumplimiento exportado');
+    downloadBlob(await protectedBlob(`/api/compliance/report.csv?period=${period}`, 'No fue posible generar el reporte'), `cumplimiento-${period}.csv`);
+    toast('Reporte de cumplimiento exportado');
   } catch (error) { toast(error.message, true); }
 }
 async function notificationCenter(isPortal = false) {
@@ -2129,36 +2123,51 @@ const campoEspecificacion = (ejemplo = 'Ej. Rutina de 45 min: espalda, tríceps 
 const textoEspecificacion = formulario => String(new FormData(formulario).get('especificacion') || '').trim();
 const descripcionConEspecificacion = (base, texto) => (texto ? `${base} Indicación de la entrenadora, que manda sobre lo demás: ${texto}` : base).slice(0, 600);
 
-function ofrecerRutinaEnLugarDeClase(sesion, origen = 'trainer') {
-  const cliente = data.clients.find(item => item.id === sesion.clientId);
-  const nombre = cliente?.name?.split(' ')[0] || 'el cliente';
+// Primer nombre para los textos («Rutina para Ana»); sin nombre, un genérico en vez de romperse.
+function primerNombre(nombre, porDefecto = 'el cliente') { return String(nombre || '').trim().split(/\s+/)[0] || porDefecto; }
+
+// Flujo único para generar una rutina con IA desde la agenda (clase cancelada) o un viaje:
+// pide la especificación breve, genera, abre el editor y, si falla, deja reintentar o armarla a mano.
+// `prefijo` nombra los formularios (#<prefijo>-especificaciones, #<prefijo>-sin-ia…).
+function lanzarRutinaConIA({ prefijo, resumen, ejemplo, generando, pedido, alEditor, manual }) {
   const caja = document.createElement('div');
-  const resumen = `<p class="eyebrow">AGENDA</p><h2>Proponer rutina</h2><p class="form-summary"><b>${escapeHtml(sesion.client)}</b><br>${sesion.date} · ${sesion.time} · ${sesion.durationMinutes} min</p>`;
   openModal(caja, true);
-  const enviarAlEditor = propuesta => { modal.close(); newRoutine(null, false, { ...propuesta, clientId: sesion.clientId, ofertaSesionId: sesion.id, ofertaCliente: sesion.client, ofertaOrigen: origen, ofertaDuracion: sesion.durationMinutes }); };
-  const manual = () => enviarAlEditor({ title: `Rutina para ${nombre}`, description: '', sessionsPerWeek: 1, exercises: [], rationale: '', avoided: [], descartados: [] });
   const pedirEspecificacion = () => {
-    caja.innerHTML = `${resumen}<form id="oferta-especificaciones">${campoEspecificacion()}
-      <button class="primary wide-button">Generar con IA</button><button type="button" class="secondary wide-button" id="oferta-sin-ia">Armarla yo, sin IA</button></form>`;
-    caja.querySelector('#oferta-sin-ia').onclick = manual;
-    caja.querySelector('#oferta-especificaciones').addEventListener('submit', evento => { evento.preventDefault(); generar(textoEspecificacion(evento.target)); });
+    caja.innerHTML = `${resumen}<form id="${prefijo}-especificaciones">${campoEspecificacion(ejemplo)}
+      <button class="primary wide-button">Generar con IA</button><button type="button" class="secondary wide-button" id="${prefijo}-sin-ia">Armarla yo, sin IA</button></form>`;
+    caja.querySelector(`#${prefijo}-sin-ia`).onclick = manual;
+    caja.querySelector(`#${prefijo}-especificaciones`).addEventListener('submit', evento => { evento.preventDefault(); generar(textoEspecificacion(evento.target)); });
   };
   const generar = async texto => {
-    caja.innerHTML = `${resumen}<p class="section-note" role="status">Generando la rutina con tu catálogo de ejercicios… puede tardar unos segundos.</p>`;
+    caja.innerHTML = `${resumen}<p class="section-note" role="status">${generando}</p>`;
     try {
-      enviarAlEditor(await api('/api/routines/suggest', { method: 'POST', body: {
-        description: descripcionConEspecificacion(`Rutina para que ${nombre} la haga por su cuenta en lugar de su clase de ${sesion.durationMinutes} min, con lo que tenga a mano.`, texto),
-        clientId: sesion.clientId, forClient: true, durationMinutes: sesion.durationMinutes
-      } }));
+      alEditor(await api('/api/routines/suggest', { method: 'POST', body: pedido(texto) }));
     } catch (error) {
       caja.innerHTML = `${resumen}<p class="conflict-warn">${escapeHtml(error.message)}</p>
-        <button class="primary wide-button" id="rutina-reintentar">Cambiar la especificación y reintentar</button>
-        <button class="secondary wide-button" id="rutina-manual">Armarla yo, sin IA</button>`;
-      caja.querySelector('#rutina-reintentar').onclick = pedirEspecificacion;
-      caja.querySelector('#rutina-manual').onclick = manual;
+        <button class="primary wide-button" id="${prefijo}-reintentar">Cambiar la especificación y reintentar</button>
+        <button class="secondary wide-button" id="${prefijo}-manual">Armarla yo, sin IA</button>`;
+      caja.querySelector(`#${prefijo}-reintentar`).onclick = pedirEspecificacion;
+      caja.querySelector(`#${prefijo}-manual`).onclick = manual;
     }
   };
   pedirEspecificacion();
+}
+
+function ofrecerRutinaEnLugarDeClase(sesion, origen = 'trainer') {
+  const cliente = data.clients.find(item => item.id === sesion.clientId);
+  const nombre = primerNombre(cliente?.name);
+  const alEditor = propuesta => { modal.close(); newRoutine(null, false, { ...propuesta, clientId: sesion.clientId, ofertaSesionId: sesion.id, ofertaCliente: sesion.client, ofertaOrigen: origen, ofertaDuracion: sesion.durationMinutes }); };
+  lanzarRutinaConIA({
+    prefijo: 'oferta',
+    resumen: `<p class="eyebrow">AGENDA</p><h2>Proponer rutina</h2><p class="form-summary"><b>${escapeHtml(sesion.client)}</b><br>${sesion.date} · ${sesion.time} · ${sesion.durationMinutes} min</p>`,
+    generando: 'Generando la rutina con tu catálogo de ejercicios… puede tardar unos segundos.',
+    pedido: texto => ({
+      description: descripcionConEspecificacion(`Rutina para que ${nombre} la haga por su cuenta en lugar de su clase de ${sesion.durationMinutes} min, con lo que tenga a mano.`, texto),
+      clientId: sesion.clientId, forClient: true, durationMinutes: sesion.durationMinutes
+    }),
+    alEditor,
+    manual: () => alEditor({ title: `Rutina para ${nombre}`, description: '', sessionsPerWeek: 1, exercises: [], rationale: '', avoided: [], descartados: [] })
+  });
 }
 
 function cancelSessionDialog(sesion) {
@@ -2983,16 +2992,34 @@ async function previewExerciseVideo(exercise) {
   }
 }
 
-async function reloadCatalog() {
-  const catalog = await api('/api/exercises');
-  exerciseCatalog = catalog.map(exercise => ({
+// Ejercicio del catálogo tal como llega de /api/exercises, en el formato del editor.
+function ejercicioDelCatalogoApi(exercise) {
+  return {
     id: exercise.id, slug: exercise.slug, name: exercise.name, english: exercise.english || '',
     section: exercise.section, pattern: exercise.pattern || '', level: exercise.level,
     machine: exercise.machine || 'No aplica', freeWeight: exercise.free_weight || 'No aplica',
     cues: exercise.cues || '', usesWeight: Boolean(exercise.uses_weight), hasVideo: Boolean(exercise.has_video),
     videoCount: Number(exercise.video_count || (exercise.has_video ? 1 : 0)),
     videoDurationSeconds: exercise.video_duration_seconds ? Number(exercise.video_duration_seconds) : null
-  }));
+  };
+}
+
+// Un ejercicio que propone la IA, completado con su ficha del catálogo (mismo formato que al agregarlo a mano,
+// peso libre incluido). Si no está en el catálogo queda como «Propuesto».
+function ejercicioDesdeCatalogo(sugerido) {
+  const enCatalogo = exerciseCatalog.find(item => item.name.toLowerCase() === String(sugerido.name || '').toLowerCase());
+  return {
+    block: sugerido.block, rounds: sugerido.rounds,
+    catalogId: enCatalogo?.id, name: sugerido.name, english: enCatalogo?.english || '',
+    category: enCatalogo ? exerciseSectionLabels[enCatalogo.section] : 'Propuesto',
+    level: enCatalogo?.level || '', machine: enCatalogo?.machine || '', freeWeight: enCatalogo?.freeWeight || '',
+    sets: sugerido.sets || 3, reps: sugerido.reps || '12', notes: sugerido.notes || ''
+  };
+}
+
+async function reloadCatalog() {
+  const catalog = await api('/api/exercises');
+  exerciseCatalog = catalog.map(ejercicioDelCatalogoApi);
 }
 
 function exerciseEditor(exercise) {
@@ -3286,17 +3313,7 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
   const botonModificar = document.getElementById('routine-modify-ai');
   const actualizarBotonModificar = () => { if (botonModificar) botonModificar.hidden = selectedExercises.length === 0; };
   const aplicarRespuestaIA = generada => {
-    selectedExercises.splice(0, selectedExercises.length);
-    for (const sugerido of generada.exercises) {
-      const enCatalogo = exerciseCatalog.find(item => item.name.toLowerCase() === sugerido.name.toLowerCase());
-      selectedExercises.push({
-        block: sugerido.block, rounds: sugerido.rounds,
-        catalogId: enCatalogo?.id, name: sugerido.name, english: enCatalogo?.english || '',
-        category: enCatalogo ? exerciseSectionLabels[enCatalogo.section] : 'Propuesto',
-        level: enCatalogo?.level || '', machine: enCatalogo?.machine || '',
-        sets: sugerido.sets || 3, reps: sugerido.reps || '12', notes: sugerido.notes || ''
-      });
-    }
+    selectedExercises.splice(0, selectedExercises.length, ...generada.exercises.map(ejercicioDesdeCatalogo));
     renderSelected();
     if (generada.title) formularioRutina.querySelector('[name="title"]').value = generada.title;
     if (generada.description) formularioRutina.querySelector('[name="description"]').value = generada.description;
@@ -3339,17 +3356,7 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
   };
   // Se aplica al final del montaje, cuando renderSelected y la lista ya existen.
   const aplicarPropuesta = () => {
-    selectedExercises.splice(0, selectedExercises.length);
-    for (const sugerido of propuesta.exercises) {
-      const enCatalogo = exerciseCatalog.find(item => item.name.toLowerCase() === sugerido.name.toLowerCase());
-      selectedExercises.push({
-        block: sugerido.block, rounds: sugerido.rounds,
-        catalogId: enCatalogo?.id, name: sugerido.name, english: enCatalogo?.english || '',
-        category: enCatalogo ? exerciseSectionLabels[enCatalogo.section] : 'Propuesto',
-        level: enCatalogo?.level || '', machine: enCatalogo?.machine || '',
-        sets: sugerido.sets || 3, reps: sugerido.reps || '12', notes: sugerido.notes || ''
-      });
-    }
+    selectedExercises.splice(0, selectedExercises.length, ...propuesta.exercises.map(ejercicioDesdeCatalogo));
     renderSelected();
     const avisos = [];
     if (propuesta.rationale) avisos.push(propuesta.rationale);
@@ -4110,7 +4117,7 @@ function clientBillingSection(client) {
     : '<span class="payment-status confirmed">Al día</span>';
   const filas = facturas.length ? facturas.map(invoice => {
     const saldo = Number(invoice.balance || 0);
-    const etiqueta = invoice.status === 'confirmed' ? 'Confirmado' : invoice.status === 'pending' ? (invoice.paidAmount > 0 ? 'Pago parcial' : 'Pendiente') : 'Anulada';
+    const etiqueta = estadoDeFactura(invoice.status, invoice.paidAmount).texto;
     const detalle = invoice.billedForClientId === client.id && invoice.clientId !== client.id
       ? `Pagador: ${invoice.client}`
       : invoice.clientId !== client.id ? `Cubre a ${client.name}` : '';
@@ -4367,9 +4374,7 @@ function exportarInformeCsv() {
     for (const m of c.monthly) lineas.push([c.name, c.from, c.to, m.month, m.activities, m.completed, m.missed, m.compliancePercent ?? '']);
   }
   const csv = '﻿' + lineas.map(f => f.map(esc).join(',')).join('\r\n');
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  const a = document.createElement('a'); a.href = url; a.download = `asistencia-${dateKey(today)}.csv`; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `asistencia-${hoyPanama()}.csv`);
 }
 
 function attendanceSection(target, clientId) {
@@ -4743,7 +4748,7 @@ function viajeDialog(client, viaje = null) {
         : await api(`/api/clients/${client.id}/travel`, { method: 'POST', body: cuerpo });
       await loadData(); renderAll(); modal.close();
       toast(viaje ? 'Viaje actualizado' : 'Viaje marcado');
-      if (!viaje && confirm(`¿Preparar ahora una rutina de viaje para ${client.name.split(' ')[0]}?\n\nSin una rutina que confirmar, sus clases de esos días no tienen cómo contar.`)) prepararRutinaDeViaje(client, guardado);
+      if (!viaje && confirm(`¿Preparar ahora una rutina de viaje para ${primerNombre(client.name)}?\n\nSin una rutina que confirmar, sus clases de esos días no tienen cómo contar.`)) prepararRutinaDeViaje(client, guardado);
       else clientDetail(client.id);
     } catch (error) { toast(error.message, true); evento.target.classList.remove('loading-state'); }
   });
@@ -4784,36 +4789,25 @@ async function viajesSection(target, client) {
 
 // Preparar la rutina de viaje: un clic la genera con IA y el catálogo (sin máquinas ni equipo), se revisa en el editor y al guardarla se ofrece el enlace para enviarla.
 function prepararRutinaDeViaje(client, viaje) {
-  const nombre = client.name.split(' ')[0];
-  const caja = document.createElement('div');
-  const resumen = `<p class="eyebrow">VIAJE</p><h2>Rutina de viaje</h2><p class="form-summary"><b>${escapeHtml(client.name)}</b><br>✈ ${fechaViaje(viaje.starts_on)} → ${viaje.ends_on ? fechaViaje(viaje.ends_on) : 'regreso sin definir'}${viaje.destination ? ` · ${escapeHtml(viaje.destination)}` : ''}</p>`;
-  openModal(caja, true);
+  const nombre = primerNombre(client.name);
   const alEditor = propuesta => { modal.close(); newRoutine(null, false, { ...propuesta, clientId: client.id, enlaceViajeId: viaje.id, enlaceCliente: client.name }); };
-  const manual = () => alEditor({ title: `Rutina de viaje de ${nombre}`, description: '', sessionsPerWeek: 3, exercises: [], rationale: '', avoided: [], descartados: [] });
-  const pedirEspecificacion = () => {
-    caja.innerHTML = `${resumen}<form id="viaje-especificaciones">${campoEspecificacion('Ej. Rutina de 30 min de pierna y core. Tiene gimnasio en el hotel: mancuernas y caminadora')}
-      <button class="primary wide-button">Generar con IA</button><button type="button" class="secondary wide-button" id="viaje-sin-ia">Armarla yo, sin IA</button></form>`;
-    caja.querySelector('#viaje-sin-ia').onclick = manual;
-    caja.querySelector('#viaje-especificaciones').addEventListener('submit', evento => { evento.preventDefault(); generar(textoEspecificacion(evento.target)); });
-  };
-  const generar = async texto => {
-    caja.innerHTML = `${resumen}<p class="section-note" role="status">Generando una rutina que se pueda hacer de viaje, con tu catálogo de ejercicios… puede tardar unos segundos.</p>`;
-    try {
-      alEditor(await api('/api/routines/suggest', { method: 'POST', body: {
-        description: descripcionConEspecificacion(`Rutina de viaje para que ${nombre} entrene por su cuenta mientras está fuera${viaje.destination ? ` (${viaje.destination})` : ''}.`, texto),
-        clientId: client.id, forTravel: true, durationMinutes: 40
-      } }));
-    } catch (error) {
-      caja.innerHTML = `${resumen}<p class="conflict-warn">${escapeHtml(error.message)}</p><button class="primary wide-button" id="viaje-reintentar">Cambiar la especificación y reintentar</button><button class="secondary wide-button" id="viaje-manual">Armarla yo, sin IA</button>`;
-      caja.querySelector('#viaje-reintentar').onclick = pedirEspecificacion; caja.querySelector('#viaje-manual').onclick = manual;
-    }
-  };
-  pedirEspecificacion();
+  lanzarRutinaConIA({
+    prefijo: 'viaje',
+    resumen: `<p class="eyebrow">VIAJE</p><h2>Rutina de viaje</h2><p class="form-summary"><b>${escapeHtml(client.name || '')}</b><br>✈ ${fechaViaje(viaje.starts_on)} → ${viaje.ends_on ? fechaViaje(viaje.ends_on) : 'regreso sin definir'}${viaje.destination ? ` · ${escapeHtml(viaje.destination)}` : ''}</p>`,
+    ejemplo: 'Ej. Rutina de 30 min de pierna y core. Tiene gimnasio en el hotel: mancuernas y caminadora',
+    generando: 'Generando una rutina que se pueda hacer de viaje, con tu catálogo de ejercicios… puede tardar unos segundos.',
+    pedido: texto => ({
+      description: descripcionConEspecificacion(`Rutina de viaje para que ${nombre} entrene por su cuenta mientras está fuera${viaje.destination ? ` (${viaje.destination})` : ''}.`, texto),
+      clientId: client.id, forTravel: true, durationMinutes: 40
+    }),
+    alEditor,
+    manual: () => alEditor({ title: `Rutina de viaje de ${nombre}`, description: '', sessionsPerWeek: 3, exercises: [], rationale: '', avoided: [], descartados: [] })
+  });
 }
 
 // Enviar una rutina por enlace temporal: sin cuenta ni contraseña para el cliente, con la vigencia que elija Eileen.
 function enviarEnlaceRutina(rutina, client, viaje = null) {
-  const nombre = client.name.split(' ')[0];
+  const nombre = primerNombre(client.name);
   const box = document.createElement('div');
   const hastaRegreso = viaje?.ends_on && viaje.ends_on >= dateKey(today);
   box.innerHTML = `<form id="enlace-form"><p class="eyebrow">RUTINA POR ENLACE</p><h2>Enviar a ${escapeHtml(nombre)}</h2>
@@ -4859,11 +4853,7 @@ async function downloadContract(contractId) {
   const result = await api(`/api/contracts/${contractId}/download`);
   if (result.url) { window.open(result.url, '_blank', 'noopener'); return; }
   // En pruebas sin R2, la API devuelve el PDF por la misma sesión autorizada.
-  const response = await fetch(`${API_BASE}/api/contracts/${contractId}/pdf`, { headers: { Authorization: `Bearer ${authToken}` } });
-  if (!response.ok) throw new Error('No se pudo descargar el contrato');
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement('a'); link.href = url; link.download = 'contrato.pdf'; link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  downloadBlob(await protectedBlob(`/api/contracts/${contractId}/pdf`, 'No se pudo descargar el contrato'), 'contrato.pdf');
 }
 // Firma de Eileen en los contratos: aviso cuando falta y acceso directo para guardarla o cambiarla sin ir a los ajustes de la cuenta.
 let ownerSignatureCache = null;
@@ -5251,6 +5241,12 @@ document.querySelectorAll('[data-view-go]').forEach(button => button.addEventLis
 const newBillingKinds = { mensual: 'Mensualidad', credito: 'A crédito', clase_suelta: 'Clase suelta', rutina_suelta: 'Rutina suelta', paquete: 'Paquete', manual: 'Manual' };
 const newBillingStatusLabels = { pendiente: 'Pago pendiente', parcial: 'Pago parcial', pagada: 'Pagada', anulada: 'Anulada' };
 const newBillingStatusClass = { pendiente: 'pago-pendiente', parcial: 'parcial', pagada: 'pagada', anulada: 'anulada' };
+// Estado de una factura con los nombres del módulo nuevo, venga del módulo nuevo (pendiente/parcial/pagada/anulada)
+// o de la forma heredada (pending/confirmed/void). Así la ficha, el portal y Facturación dicen lo mismo.
+function estadoDeFactura(status, pagado = 0) {
+  const clave = { confirmed: 'pagada', void: 'anulada', pending: Number(pagado) > 0 ? 'parcial' : 'pendiente' }[status] || status;
+  return { clave, texto: newBillingStatusLabels[clave] || clave, clase: newBillingStatusClass[clave] || clave };
+}
 const newBillingFilters = { status: 'activa', clientId: '', month: '', cutDay: '' };
 const newBillingMonthNames = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const newBillingMonthText = value => { const [year, month] = value.split('-'); const name = newBillingMonthNames[Number(month) - 1]; return `${name[0].toUpperCase()}${name.slice(1)} ${year}`; };
@@ -5661,10 +5657,7 @@ const newAgingLabels = { al_dia: 'Al día', '1-7': '1 a 7 días', '8-30': '8 a 3
 
 async function newBillingDownload(path, filename) {
   try {
-    const response = await fetch(`${API_BASE}${path}`, { headers: { Authorization: `Bearer ${authToken}` } });
-    if (!response.ok) throw new Error('No se pudo generar el archivo');
-    const blobUrl = URL.createObjectURL(await response.blob());
-    const link = document.createElement('a'); link.href = blobUrl; link.download = filename; link.click(); URL.revokeObjectURL(blobUrl);
+    downloadBlob(await protectedBlob(path, 'No se pudo generar el archivo'), filename);
   } catch (error) { toast(error.message, true); }
 }
 
@@ -6122,39 +6115,47 @@ const portalViewTitles = { 'portal-dashboard': 'Mi progreso', 'portal-routines':
 // Se usa con dos catálogos distintos: el que recibe el cliente en su portal
 // (has_video, tal como llega de la API) y el que tiene la entrenadora en
 // memoria (hasVideo, ya mapeado). Por eso se leen las dos formas.
+// Piezas comunes de la lista de ejercicios: la ven igual la entrenadora (exerciseRows) y el
+// cliente en su portal (portalExerciseRows, con casillas para marcar). Lo que se le explica
+// al cliente —bloque, dosis, indicaciones de ejecución y video— sale de aquí para los dos.
+
+// Encabezado del bloque (J-113): dice cuántas rondas y que los ejercicios se hacen seguidos.
+function encabezadoDeBloque(exercise, bloqueAnterior) {
+  const bloque = exercise.block || null;
+  if (bloque === bloqueAnterior) return { bloque, encabezado: '' };
+  const rondas = exercise.rounds || exercise.sets || 3;
+  if (bloque) return { bloque, encabezado: `<div class="routine-block-title"><b>Bloque ${escapeHtml(String(bloque))}</b> · ${textoRondas(rondas)}<small>Haz estos ejercicios seguidos, en orden, y repite el bloque ${rondas} ${Number(rondas) === 1 ? 'vez' : 'veces'}.</small></div>` };
+  return { bloque, encabezado: bloqueAnterior ? '<div class="routine-block-title"><b>Además</b></div>' : '' };
+}
+// Las rutinas creadas antes de mover el catálogo a la base guardaron el slug del archivo
+// estático como catalogId; las nuevas guardan el uuid. Buscar por ambos hace que las
+// rutinas viejas también muestren video e indicaciones.
+const entradaDeCatalogo = (exercise, catalog) => (catalog || []).find(item => item.id === exercise.catalogId || item.slug === exercise.catalogId);
+const dosisDeEjercicio = (exercise, bloque) => [!bloque && exercise.sets && setsLabel(exercise.sets), exercise.reps, exercise.weight && `Peso: ${exercise.weight}`].filter(Boolean).join(' · ');
+const indicacionesDeEjecucion = catalogEntry => catalogEntry?.cues ? `<small class="exercise-cues">${escapeHtml(catalogEntry.cues)}</small>` : '';
+// Decir "sin video" en vez de no mostrar nada: la ausencia de botón se veía idéntica a que
+// la función estuviera rota. El id lleva la posición: una rutina puede repetir el mismo
+// ejercicio y dos contenedores con el mismo id harían que el segundo botón abriera el primero.
+function videoDeEjercicio(catalogEntry, videoId, textoBoton, textoFueraDeCatalogo) {
+  return Boolean(catalogEntry?.has_video ?? catalogEntry?.hasVideo)
+    ? `<button type="button" class="secondary session-use exercise-video-toggle" data-play-exercise="${catalogEntry.id}" data-video-target="${videoId}">${textoBoton}</button><div class="exercise-video" id="${videoId}" hidden></div>`
+    : `<small class="sin-video">${catalogEntry ? 'Sin video todavía' : textoFueraDeCatalogo}</small>`;
+}
+
+// Se usa con dos catálogos distintos: el que recibe el cliente en su portal (has_video, tal
+// como llega de la API) y el que tiene la entrenadora en memoria (hasVideo, ya mapeado).
 function exerciseRows(exercises, catalog, prefix = 'video') {
   let bloqueActual = null;
   return exercises.map((exercise, position) => {
     if (typeof exercise === 'string') return `<span>${escapeHtml(exercise)}</span>`;
-    // Encabezado del bloque (J-113): dice cuántas rondas y que los ejercicios se hacen seguidos.
-    const bloque = exercise.block || null; let encabezado = '';
-    if (bloque !== bloqueActual) {
-      if (bloque) encabezado = `<div class="routine-block-title"><b>Bloque ${bloque}</b> · ${textoRondas(exercise.rounds || exercise.sets || 3)}<small>Haz estos ejercicios seguidos, en orden, y repite el bloque ${exercise.rounds || exercise.sets || 3} ${Number(exercise.rounds || exercise.sets || 3) === 1 ? 'vez' : 'veces'}.</small></div>`;
-      else if (bloqueActual) encabezado = '<div class="routine-block-title"><b>Además</b></div>';
-      bloqueActual = bloque;
-    }
-    // Las rutinas creadas antes de mover el catálogo a la base guardaron el
-    // slug del archivo estático como catalogId; las nuevas guardan el uuid. La
-    // siembra conservó esos mismos slugs, así que buscar por ambos hace que las
-    // rutinas viejas también muestren video.
-    const catalogEntry = (catalog || []).find(item => item.id === exercise.catalogId || item.slug === exercise.catalogId);
-    const tieneVideo = Boolean(catalogEntry?.has_video ?? catalogEntry?.hasVideo);
-    const dose = [!bloque && exercise.sets && setsLabel(exercise.sets), exercise.reps, exercise.weight && `Peso: ${exercise.weight}`].filter(Boolean).join(' · ');
-    // La posición entra en el id porque una rutina puede repetir el mismo
-    // ejercicio —el mismo movimiento en dos rangos de repeticiones es normal— y
-    // dos contenedores con el mismo id harían que el segundo botón abriera el
-    // video del primero.
-    const videoId = `${prefix}-${catalogEntry?.id}-${position}`;
+    const { bloque, encabezado } = encabezadoDeBloque(exercise, bloqueActual); bloqueActual = bloque;
+    const catalogEntry = entradaDeCatalogo(exercise, catalog);
+    const dose = dosisDeEjercicio(exercise, bloque);
     return `${encabezado}<div class="portal-exercise">
       <b>${escapeHtml(exercise.name)}</b>
       ${dose ? `<small>${escapeHtml(dose)}</small>` : ''}
-      ${catalogEntry?.cues ? `<small>${escapeHtml(catalogEntry.cues)}</small>` : ''}
-      ${tieneVideo
-        ? `<button type="button" class="secondary session-use exercise-video-toggle" data-play-exercise="${catalogEntry.id}" data-video-target="${videoId}">▶ Ver demostraciones</button><div class="exercise-video" id="${videoId}" hidden></div>`
-        // Decir "sin video" en vez de no mostrar nada: la ausencia de botón se
-        // veía idéntica a que la función estuviera rota, y hoy sólo un
-        // ejercicio de 77 tiene video.
-        : `<small class="sin-video">${catalogEntry ? 'Sin video todavía' : 'Ejercicio fuera del catálogo · no admite video'}</small>`}
+      ${indicacionesDeEjecucion(catalogEntry)}
+      ${videoDeEjercicio(catalogEntry, `${prefix}-${catalogEntry?.id}-${position}`, '▶ Ver demostraciones', 'Ejercicio fuera del catálogo · no admite video')}
     </div>`;
   }).join('');
 }
@@ -6171,21 +6172,12 @@ function portalExerciseRows(exercises, routineId = null, runNumber = 1, todayCom
   let bloqueActual = null;
   return exercises.map((exercise, position) => {
     if (typeof exercise === 'string') exercise = { name: exercise };
-    const bloque = exercise.block || null; let encabezado = '';
-    if (bloque !== bloqueActual) {
-      if (bloque) encabezado = `<div class="routine-block-title"><b>Bloque ${escapeHtml(String(bloque))}</b> · ${textoRondas(exercise.rounds || exercise.sets || 3)}<small>Haz estos ejercicios seguidos, en orden, y repite el bloque ${exercise.rounds || exercise.sets || 3} ${Number(exercise.rounds || exercise.sets || 3) === 1 ? 'vez' : 'veces'}.</small></div>`;
-      else if (bloqueActual) encabezado = '<div class="routine-block-title"><b>Además</b></div>';
-      bloqueActual = bloque;
-    }
-    const catalogEntry = (portalData?.exercises || []).find(item => item.id === exercise.catalogId || item.slug === exercise.catalogId);
-    const tieneVideo = Boolean(catalogEntry?.has_video ?? catalogEntry?.hasVideo);
-    const dose = [!bloque && exercise.sets && setsLabel(exercise.sets), exercise.reps, exercise.weight && `Peso: ${exercise.weight}`].filter(Boolean).join(' · ');
+    const { bloque, encabezado } = encabezadoDeBloque(exercise, bloqueActual); bloqueActual = bloque;
+    const catalogEntry = entradaDeCatalogo(exercise, portalData?.exercises);
+    const dose = dosisDeEjercicio(exercise, bloque);
     const checked = portalExerciseCompleted(routineId, runNumber, position, todayCompletion);
-    const videoId = `portal-${routineId}-${catalogEntry?.id || position}-${position}`;
-    const video = tieneVideo
-      ? `<button type="button" class="secondary session-use exercise-video-toggle" data-play-exercise="${catalogEntry.id}" data-video-target="${videoId}">▶ Ver demostración</button><div class="exercise-video" id="${videoId}" hidden></div>`
-      : `<small class="sin-video">${catalogEntry ? 'Sin video todavía' : 'Ejercicio fuera del catálogo'}</small>`;
-    return `${encabezado}<div class="routine-exercise-item"><label class="routine-exercise-check${checked ? ' done' : ''}"><input type="checkbox" data-portal-routine-exercise="${routineId}" data-run-number="${runNumber}" data-exercise-index="${position}" ${checked ? 'checked' : ''}><span><b>${escapeHtml(exercise.name || 'Ejercicio')}</b>${dose ? `<small>${escapeHtml(dose)}</small>` : ''}</span></label>${video}</div>`;
+    const video = videoDeEjercicio(catalogEntry, `portal-${routineId}-${catalogEntry?.id || position}-${position}`, '▶ Ver demostración', 'Ejercicio fuera del catálogo');
+    return `${encabezado}<div class="routine-exercise-item"><label class="routine-exercise-check${checked ? ' done' : ''}"><input type="checkbox" data-portal-routine-exercise="${routineId}" data-run-number="${runNumber}" data-exercise-index="${position}" ${checked ? 'checked' : ''}><span><b>${escapeHtml(exercise.name || 'Ejercicio')}</b>${dose ? `<small>${escapeHtml(dose)}</small>` : ''}${indicacionesDeEjecucion(catalogEntry)}</span></label>${video}</div>`;
   }).join('');
 }
 
@@ -6597,7 +6589,7 @@ function renderPortalReports() {
   informes.querySelectorAll('[data-delete-weight]').forEach(button => button.onclick = async () => { if (!confirm('¿Eliminar este registro de peso?')) return; try { await api(`/api/portal/weight-logs/${button.dataset.deleteWeight}`, { method: 'DELETE' }); await loadPortalData(); toast('Registro eliminado'); } catch (error) { toast(error.message, true); } });
   informes.querySelectorAll('[data-portal-report]').forEach(button => button.onclick = async () => {
     const cual = button.dataset.portalReport; const ruta = cual === 'compliance' ? '/api/portal/reports/compliance.pdf' : '/api/portal/reports/account-statement.pdf'; const texto = button.textContent; button.disabled = true; button.textContent = 'Preparando…';
-    try { const response = await fetch(`${API_BASE}${ruta}`, { headers: { Authorization: `Bearer ${authToken}` } }); if (!response.ok) throw new Error('No se pudo generar el informe'); const url = URL.createObjectURL(await response.blob()); const link = document.createElement('a'); link.href = url; link.download = cual === 'compliance' ? 'mi-cumplimiento.pdf' : 'mi-estado-de-cuenta.pdf'; link.click(); URL.revokeObjectURL(url); } catch (error) { toast(error.message, true); } finally { button.disabled = false; button.textContent = texto; }
+    try { downloadBlob(await protectedBlob(ruta, 'No se pudo generar el informe'), cual === 'compliance' ? 'mi-cumplimiento.pdf' : 'mi-estado-de-cuenta.pdf'); } catch (error) { toast(error.message, true); } finally { button.disabled = false; button.textContent = texto; }
   });
 }
 function clientWeightLogsSection(target, clientId) {
@@ -6922,7 +6914,7 @@ function renderPortal() {
   }
   const invoicesSorted = historyInvoices;
   const invoiceDate = invoice => { const raw = invoice.issued_on || invoice.due_on; return raw ? fechaCorta(raw) : '—'; };
-  document.getElementById('portal-invoices').innerHTML = invoicesSorted.length ? invoicesSorted.map(invoice => { const lines = (invoice.line_items || invoice.lineItems || []).map(line => `${escapeHtml(line.name || 'Sesión')} · ${money.format(Number(line.item_total || line.amount || 0))}`).join('<br>'); const estado = Number(invoice.amount) === 0 ? 'Sin cargo' : invoice.status === 'confirmed' ? 'Pagada' : invoice.status === 'void' ? 'Anulada' : 'Pago pendiente'; return `<tr><td data-label="Concepto"><b>${escapeHtml(invoice.concept)}</b>${lines ? `<br><small class="invoice-line-detail">${lines}</small>` : ''}${invoice.invoice_number ? `<br><small>${escapeHtml(invoice.invoice_number)}</small>` : ''}</td><td data-label="Fecha">${invoiceDate(invoice)}</td><td data-label="Monto">${money.format(Number(invoice.amount))}</td><td data-label="Estado"><span class="estado-chip ${Number(invoice.amount) === 0 ? 'anulada' : invoice.status === 'confirmed' ? 'pagada' : invoice.status === 'void' ? 'anulada' : 'pago-pendiente'}">${estado}</span></td><td data-label="Comprobante"><button class="secondary session-use" data-invoice-pdf="${invoice.id}" data-invoice-number="${escapeHtml(invoice.invoice_number || invoice.id.slice(0, 8))}">Ver PDF</button></td></tr>`; }).join('') : '<tr><td colspan="5" class="empty">No hay facturas registradas.</td></tr>';
+  document.getElementById('portal-invoices').innerHTML = invoicesSorted.length ? invoicesSorted.map(invoice => { const lines = (invoice.line_items || invoice.lineItems || []).map(line => `${escapeHtml(line.name || 'Sesión')} · ${money.format(Number(line.item_total || line.amount || 0))}`).join('<br>'); const estadoFactura = estadoDeFactura(invoice.status, invoice.paid_amount); const estado = Number(invoice.amount) === 0 ? 'Sin cargo' : estadoFactura.texto; return `<tr><td data-label="Concepto"><b>${escapeHtml(invoice.concept)}</b>${lines ? `<br><small class="invoice-line-detail">${lines}</small>` : ''}${invoice.invoice_number ? `<br><small>${escapeHtml(invoice.invoice_number)}</small>` : ''}</td><td data-label="Fecha">${invoiceDate(invoice)}</td><td data-label="Monto">${money.format(Number(invoice.amount))}</td><td data-label="Estado"><span class="estado-chip ${Number(invoice.amount) === 0 ? 'anulada' : estadoFactura.clase}">${estado}</span></td><td data-label="Comprobante"><button class="secondary session-use" data-invoice-pdf="${invoice.id}" data-invoice-number="${escapeHtml(invoice.invoice_number || invoice.id.slice(0, 8))}">Ver PDF</button></td></tr>`; }).join('') : '<tr><td colspan="5" class="empty">No hay facturas registradas.</td></tr>';
   const portalCount = document.getElementById('portal-notification-count'); portalCount.textContent = portalData.notifications.length; portalCount.hidden = !portalData.notifications.length;
 }
 async function loadPortalData() {
