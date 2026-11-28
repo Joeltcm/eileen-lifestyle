@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-11-27-v365-indicaciones', version: 365, date: '27-11-2026', title: 'Indicaciones en el portal y «Modificar con IA»',
+    items: [
+      { icon: '📝', title: 'Tus clientes ven cómo hacer cada ejercicio', text: 'En su portal, cada ejercicio de la rutina muestra ahora las indicaciones de ejecución del catálogo, igual que las ves tú.' },
+      { icon: '✨', title: '«Modificar con IA» vuelve a funcionar en rutinas guardadas', text: 'Al editar una rutina ya guardada, pedirle cambios a la IA daba error. Ya funciona, y si la IA no logra responder no se gasta una de tus 30 consultas del día.' },
+      { icon: '📄', title: 'Fechas correctas en los PDF', text: 'Las facturas y estados de cuenta en PDF muestran la fecha en formato dd-mm-aaaa y ya no salen con un día menos.' }
+    ]
+  },
+  {
     id: '2026-11-27-tope-mensualidad', version: 363, date: '27-11-2026', title: 'Aviso antes de duplicar una mensualidad',
     items: [
       { icon: '⚠️', title: 'Te avisa si ya hay una mensualidad este mes', text: 'Si creas una mensualidad a mano y el cliente ya tiene otra con vencimiento en el mismo mes, te muestra el cobro que ya existe y decides si la creas de todos modos.' }
