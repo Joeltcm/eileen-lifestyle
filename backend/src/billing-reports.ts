@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import { dinero, saldoPendiente } from './dinero.js';
+import { fechaDmy } from './panama-date.js';
 import type { RoutineComplianceAllRow, RoutineComplianceSeries } from './routine-compliance-report.js';
 
 type PdfRecord = Record<string, any>;
@@ -13,26 +14,9 @@ const brand = {
   ePath: 'M29 33h48v13H44v16h28v12H44v18h35v13H29z',
   lPath: 'M75 59h15v33h22v13H75z'
 };
-const date = (value: unknown) => {
-  if (!value) return '-';
-  const text = String(value); const parsed = value instanceof Date
-    ? value
-    : /^\d{4}-\d{2}-\d{2}/.test(text) ? new Date(`${text.slice(0, 10)}T12:00:00-05:00`) : new Date(text);
-  return Number.isNaN(parsed.getTime()) ? text.slice(0, 10) : new Intl.DateTimeFormat('es-PA', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'America/Panama' }).format(parsed);
-};
-// Fecha para MOSTRAR en las facturas nuevas: dd-mm-aaaa, siempre (convención del
-// proyecto). Una cadena aaaa-mm-dd se reordena tal cual (sin pasar por Date, para no
-// correr un día); un instante se lleva a la fecha de Panamá.
-const dmy = (value: unknown) => {
-  if (!value) return '-';
-  const text = value instanceof Date ? '' : String(value);
-  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
-  if (iso) return `${iso[3]}-${iso[2]}-${iso[1]}`;
-  const parsed = value instanceof Date ? value : new Date(text);
-  if (Number.isNaN(parsed.getTime())) return text.slice(0, 10) || '-';
-  const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Panama', year: 'numeric', month: '2-digit', day: '2-digit' }).format(parsed).split('-');
-  return `${d}-${m}-${y}`;
-};
+// Fechas para mostrar: dd-mm-aaaa en todos los PDF (fechaDmy, panama-date.ts). Las columnas de tabla
+// llaman format(valor, fila): fechaCelda ignora la fila.
+const fechaCelda = (value: unknown) => fechaDmy(value);
 const clean = (value: unknown) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 const status = (value: unknown) => value === 'confirmed' ? 'Pagada' : value === 'void' ? 'Anulada' : 'Pendiente';
 
@@ -196,8 +180,8 @@ export function invoicePdf(invoice: PdfRecord, payments: PdfRecord[]) {
     const metaY = document.y;
     infoPair(document, 'Cliente', clean(invoice.full_name), 42, metaY, 210);
     infoPair(document, 'Correo', clean(invoice.email || 'No registrado'), 42, metaY + 38, 210);
-    infoPair(document, 'Fecha de emisión', date(invoice.issued_on || invoice.created_at), 322, metaY, 110);
-    infoPair(document, 'Vencimiento', date(invoice.due_on), 445, metaY, 110);
+    infoPair(document, 'Fecha de emisión', fechaDmy(invoice.issued_on || invoice.created_at), 322, metaY, 110);
+    infoPair(document, 'Vencimiento', fechaDmy(invoice.due_on), 445, metaY, 110);
     infoPair(document, 'Estado', sinCargo ? 'Sin cargo' : status(invoice.status), 322, metaY + 38, 110);
     infoPair(document, 'Origen', invoice.source_system === 'zoho_invoice' ? 'Zoho Invoice' : 'Eileen', 445, metaY + 38, 110);
     document.y = metaY + 91;
@@ -225,14 +209,15 @@ export function invoicePdf(invoice: PdfRecord, payments: PdfRecord[]) {
     const payment = payments[0] || {};
     const paymentDetail = sinCargo
       ? 'No se generó cargo: no hubo sesiones cobrables en este ciclo.'
-      : `Método: ${clean(payment.method || invoice.payment_method || '-')}   ·   Referencia: ${clean(payment.reference || invoice.payment_reference || '-')}   ·   Fecha: ${date(payment.paid_on || invoice.confirmed_at)}`;
+      : `Método: ${clean(payment.method || invoice.payment_method || '-')}   ·   Referencia: ${clean(payment.reference || invoice.payment_reference || '-')}   ·   Fecha: ${fechaDmy(payment.paid_on || invoice.confirmed_at)}`;
     document.font('Helvetica').fontSize(8).fillColor(colors.ink).text(paymentDetail, 55, boxY + 32, { width: 485 });
     document.fontSize(7).fillColor(colors.muted).text('Este comprobante documenta una operación comercial de Eileen Lifestyle y no constituye una factura fiscal.', 55, boxY + 51, { width: 485 });
     document.y = boxY + 88;
   });
 }
 
-const billingKindLabel: Record<string, string> = { mensual: 'Mensualidad', credito: 'A crédito', clase_suelta: 'Clase suelta', rutina_suelta: 'Rutina suelta', paquete: 'Paquete', manual: 'Manual' };
+// Nombre de cada tipo de factura, igual en la API, el PDF y la pantalla (app.js: newBillingKinds).
+export const billingKindLabel: Record<string, string> = { mensual: 'Mensualidad', credito: 'A crédito', clase_suelta: 'Clase suelta', rutina_suelta: 'Rutina suelta', paquete: 'Paquete', manual: 'Manual' };
 // Texto del concepto de una línea en el PDF (J-100): se quita la etiqueta "plan familiar" ("Ernesto, plan familiar (4 clases)" -> "Ernesto (4 clases)"); no cambia lo guardado.
 export const lineConceptText = (value: unknown) => String(value ?? '').replace(/,?\s*plan familiar/gi, '').replace(/\s{2,}/g, ' ').trim();
 const billingStatusLabel: Record<string, string> = { pendiente: 'Pago pendiente', parcial: 'Pago parcial', pagada: 'Pagada', anulada: 'Anulada' };
@@ -250,10 +235,10 @@ export function billingInvoicePdf(invoice: PdfRecord, lines: PdfRecord[], applic
     brandHeader(document, anulada ? 'Factura anulada' : 'Factura', `${number} · Documento interno no fiscal`);
     const metaY = document.y;
     infoPair(document, 'Pagador', clean(invoice.payer_name), 42, metaY, 250);
-    infoPair(document, 'Ciclo', `${dmy(invoice.cycle_start)} al ${dmy(invoice.cycle_end)}`, 322, metaY, 233);
+    infoPair(document, 'Ciclo', `${fechaDmy(invoice.cycle_start)} al ${fechaDmy(invoice.cycle_end)}`, 322, metaY, 233);
     infoPair(document, 'Correo', clean(invoice.payer_email || 'No registrado'), 42, metaY + 38, 250);
-    infoPair(document, 'Fecha de emisión', dmy(invoice.issued_on), 322, metaY + 38, 110);
-    infoPair(document, 'Vencimiento', dmy(invoice.due_on), 445, metaY + 38, 110);
+    infoPair(document, 'Fecha de emisión', fechaDmy(invoice.issued_on), 322, metaY + 38, 110);
+    infoPair(document, 'Vencimiento', fechaDmy(invoice.due_on), 445, metaY + 38, 110);
     infoPair(document, 'Estado', billingStatusLabel[String(invoice.status)] || clean(invoice.status), 42, metaY + 76, 110);
     infoPair(document, 'Tipo', billingKindLabel[String(invoice.kind)] || clean(invoice.kind), 322, metaY + 76, 110);
     document.y = metaY + 129;
@@ -279,7 +264,7 @@ export function billingInvoicePdf(invoice: PdfRecord, lines: PdfRecord[], applic
       ensureSpace(document, 80, `Factura ${number}`);
       document.font('Helvetica-Bold').fontSize(8).fillColor(colors.muted).text('COBROS APLICADOS', 42, document.y); document.y += 14;
       table(document, [
-        { label: 'Fecha', key: 'paid_on', width: 80, format: dmy },
+        { label: 'Fecha', key: 'paid_on', width: 80, format: fechaCelda },
         { label: 'Método', key: 'method', width: 130 },
         { label: 'Referencia', key: 'reference', width: 178 },
         { label: 'Aplicado', key: 'amount', width: 125, align: 'right', format: dinero }
@@ -292,7 +277,7 @@ export function billingInvoicePdf(invoice: PdfRecord, lines: PdfRecord[], applic
     document.font('Helvetica-Bold').fontSize(9).fillColor(anulada ? colors.muted : settled ? colors.green : colors.amber)
       .text(anulada ? 'FACTURA ANULADA' : settled ? 'PAGADA' : 'SALDO PENDIENTE', 55, boxY + 13, { width: 485 });
     document.font('Helvetica').fontSize(8).fillColor(colors.ink).text(
-      anulada ? `Motivo: ${clean(invoice.void_reason)}   ·   Anulada el ${dmy(invoice.voided_at)}` : (clean(invoice.notes) || 'Sin notas.'), 55, boxY + 32, { width: 485 });
+      anulada ? `Motivo: ${clean(invoice.void_reason)}   ·   Anulada el ${fechaDmy(invoice.voided_at)}` : (clean(invoice.notes) || 'Sin notas.'), 55, boxY + 32, { width: 485 });
     document.fontSize(7).fillColor(colors.muted).text('Documento interno de Eileen Lifestyle. No constituye una factura fiscal.', 55, boxY + 51, { width: 485 });
     document.y = boxY + 88;
   });
@@ -300,7 +285,7 @@ export function billingInvoicePdf(invoice: PdfRecord, lines: PdfRecord[], applic
 
 export function accountStatementPdf(client: PdfRecord, rows: PdfRecord[], from: string, to: string) {
   return pdfBuffer(document => {
-    brandHeader(document, 'Estado de cuenta', `${date(from)} al ${date(to)} · Importes en USD`);
+    brandHeader(document, 'Estado de cuenta', `${fechaDmy(from)} al ${fechaDmy(to)} · Importes en USD`);
     infoPair(document, 'Cliente', clean(client.full_name), 42, document.y, 245);
     infoPair(document, 'Correo', clean(client.email || 'No registrado'), 310, document.y, 245);
     document.y += 48;
@@ -310,7 +295,7 @@ export function accountStatementPdf(client: PdfRecord, rows: PdfRecord[], from: 
     summaryBoxes(document, [{ label: 'Facturado', value: dinero(total) }, { label: 'Pagado', value: dinero(paid) }, { label: 'Saldo', value: dinero(balance) }]);
     if (!rows.length) return void document.font('Helvetica').fontSize(10).fillColor(colors.muted).text('No hay movimientos en el período seleccionado.');
     table(document, [
-      { label: 'Fecha', key: 'issued_on', width: 65, format: date }, { label: 'Factura', key: 'invoice_number', width: 75 }, { label: 'Concepto', key: 'concept', width: 178 },
+      { label: 'Fecha', key: 'issued_on', width: 65, format: fechaCelda }, { label: 'Factura', key: 'invoice_number', width: 75 }, { label: 'Concepto', key: 'concept', width: 178 },
       { label: 'Facturado', key: 'amount', width: 70, align: 'right', format: dinero }, { label: 'Pagado', key: 'paid_amount', width: 70, align: 'right', format: dinero }, { label: 'Saldo', key: 'balance_amount', width: 70, align: 'right', format: dinero }
     ], rows, `Estado de cuenta · ${clean(client.full_name)}`);
   });
@@ -318,14 +303,14 @@ export function accountStatementPdf(client: PdfRecord, rows: PdfRecord[], from: 
 
 export function accountsReceivablePdf(rows: PdfRecord[], asOf: string) {
   return pdfBuffer(document => {
-    brandHeader(document, 'Cuentas por cobrar', `Saldos vigentes al ${date(asOf)} · Importes en USD`);
+    brandHeader(document, 'Cuentas por cobrar', `Saldos vigentes al ${fechaDmy(asOf)} · Importes en USD`);
     const total = rows.reduce((sum, row) => sum + Number(row.balance_amount || 0), 0);
     const overdue = rows.filter(row => Number(row.days_overdue) > 0).reduce((sum, row) => sum + Number(row.balance_amount || 0), 0);
     const clients = new Set(rows.map(row => row.client_id)).size;
     summaryBoxes(document, [{ label: 'Saldo total', value: dinero(total) }, { label: 'Pago pendiente (fecha cumplida)', value: dinero(overdue) }, { label: 'Clientes', value: String(clients) }]);
     if (!rows.length) return void document.font('Helvetica').fontSize(10).fillColor(colors.muted).text('No existen cuentas por cobrar para la fecha seleccionada.');
     table(document, [
-      { label: 'Cliente', key: 'full_name', width: 135 }, { label: 'Factura', key: 'invoice_number', width: 76 }, { label: 'Vence', key: 'due_on', width: 68, format: date },
+      { label: 'Cliente', key: 'full_name', width: 135 }, { label: 'Factura', key: 'invoice_number', width: 76 }, { label: 'Vence', key: 'due_on', width: 68, format: fechaCelda },
       { label: 'Antigüedad', key: 'aging', width: 82 }, { label: 'Saldo', key: 'balance_amount', width: 80, align: 'right', format: dinero }, { label: 'Origen', key: 'source_label', width: 87 }
     ], rows, 'Cuentas por cobrar');
   });
@@ -345,7 +330,7 @@ export function monthlyFinancePdf(data: PdfRecord, categoryName: string | null) 
     document.y += 6;
     if (data.cobros.length) {
       table(document, [
-        { label: 'Fecha', key: 'fecha', width: 70, format: date },
+        { label: 'Fecha', key: 'fecha', width: 70, format: fechaCelda },
         { label: 'Cliente', key: 'cliente', width: 170 },
         { label: 'Concepto', key: 'concepto', width: 150 },
         { label: 'Método', key: 'metodo', width: 70 },
@@ -357,7 +342,7 @@ export function monthlyFinancePdf(data: PdfRecord, categoryName: string | null) 
     document.y += 6;
     if (data.gastos.length) {
       table(document, [
-        { label: 'Fecha', key: 'fecha', width: 70, format: date },
+        { label: 'Fecha', key: 'fecha', width: 70, format: fechaCelda },
         { label: 'Descripción', key: 'descripcion', width: 180 },
         { label: 'Categoría', key: 'categoria', width: 130 },
         { label: 'Ámbito', key: 'ambito', width: 80, format: (v: unknown) => v === 'negocio' ? 'Negocio' : 'Personal' },
@@ -430,7 +415,7 @@ export function compliancePdf(client: PdfRecord | null, resumen: PdfRecord, time
     const hasta = timeline[timeline.length - 1]?.month || '';
     brandHeader(document, 'Informe de cumplimiento', `${desde} al ${hasta} · Clases`);
     infoPair(document, 'Cliente', clean(client ? client.full_name : 'Todos los clientes'), 42, document.y, 245);
-    infoPair(document, 'Emitido', date(new Date()), 310, document.y, 245);
+    infoPair(document, 'Emitido', fechaDmy(new Date()), 310, document.y, 245);
     document.y += 48;
 
     summaryBoxes(document, [
@@ -468,11 +453,11 @@ const routineFootnote = 'Hechas = ejecuciones cerradas con más de 0 %, completa
 
 export function routineCompliancePdf(series: RoutineComplianceSeries, audience: 'trainer' | 'client' = 'trainer') {
   return pdfBuffer(document => {
-    const range = series.from && series.to ? `${dmy(series.from)} al ${dmy(series.to)} · ${series.totals.cycles} ciclo${series.totals.cycles === 1 ? '' : 's'}` : 'Rutinas sueltas';
+    const range = series.from && series.to ? `${fechaDmy(series.from)} al ${fechaDmy(series.to)} · ${series.totals.cycles} ciclo${series.totals.cycles === 1 ? '' : 's'}` : 'Rutinas sueltas';
     brandHeader(document, audience === 'client' ? 'Mi informe de rutinas' : 'Informe de rutinas', range);
     const top = document.y;
     infoPair(document, 'Cliente', clean(series.client.name), 42, top, 245);
-    infoPair(document, 'Emitido', dmy(series.generatedOn), 310, top, 245);
+    infoPair(document, 'Emitido', fechaDmy(series.generatedOn), 310, top, 245);
     infoPair(document, 'Plan', clean(series.client.planName || 'Rutinas sueltas'), 42, top + 40, 245);
     infoPair(document, 'Cupo por ciclo', series.client.quota ? `${series.client.quota} rutinas` : '-', 310, top + 40, 245);
     document.y = top + 88;
@@ -492,7 +477,7 @@ export function routineCompliancePdf(series: RoutineComplianceSeries, audience: 
         { label: 'Enviadas', key: 'sent', width: 50, align: 'right' }, { label: 'Hechas', key: 'done', width: 46, align: 'right' }, { label: 'Repet.', key: 'repeats', width: 42, align: 'right' },
         { label: 'Sin hacer', key: 'without', width: 50, align: 'right' }, { label: 'Cumplim.', key: 'compliancePercent', width: 58, align: 'right', format: v => (v == null ? 'Sin enviar' : `${v}%`) },
         { label: 'Compl.', key: 'averagePercent', width: 52, align: 'right', format: v => (v == null ? '-' : `${v}%`) }, { label: 'Tiempo', key: 'totalSeconds', width: 51, align: 'right', format: v => routineMinutes(Number(v)) }
-      ], series.cycles.map(row => ({ ...row, period: `${dmy(row.start)} al ${dmy(row.end)}${row.current ? ' (actual)' : ''}`, without: row.pending + row.expired })), 'Informe de rutinas');
+      ], series.cycles.map(row => ({ ...row, period: `${fechaDmy(row.start)} al ${fechaDmy(row.end)}${row.current ? ' (actual)' : ''}`, without: row.pending + row.expired })), 'Informe de rutinas');
       document.moveDown(0.6);
       document.font('Helvetica').fontSize(8.5).fillColor(colors.ink).text(
         `Calidad: ${t.complete} completa${t.complete === 1 ? '' : 's'} y ${t.partial} parcial${t.partial === 1 ? '' : 'es'} · ${routineMinutes(t.totalSeconds) === '-' ? 'sin tiempo registrado' : `${routineMinutes(t.totalSeconds)} en total`}.${t.expired ? ` ${t.expired} rutina${t.expired === 1 ? '' : 's'} vencida${t.expired === 1 ? '' : 's'} sin hacer.` : ''}`, 42, document.y, { width: 511 });
@@ -505,7 +490,7 @@ export function routineCompliancePdf(series: RoutineComplianceSeries, audience: 
       document.font('Helvetica-Bold').fontSize(11).fillColor(colors.ink).text('Detalle por fecha y hora', 42, document.y);
       document.y += 6;
       table(document, [
-        { label: 'Fecha', key: 'date', width: 58, format: v => dmy(v) }, { label: 'Hora', key: 'time', width: 34 }, { label: 'Evento', key: 'event', width: 48 },
+        { label: 'Fecha', key: 'date', width: 58, format: v => fechaDmy(v) }, { label: 'Hora', key: 'time', width: 34 }, { label: 'Evento', key: 'event', width: 48 },
         { label: 'Rutina', key: 'title', width: 118 }, { label: 'Detalle', key: 'detail', width: 253 }
       ], recent, 'Informe de rutinas');
       if (series.detail.length > recent.length) document.font('Helvetica').fontSize(8).fillColor(colors.muted).text(`Se muestran los ${recent.length} eventos más recientes de ${series.detail.length}.`, 42, document.y + 4, { width: 511 });
@@ -520,7 +505,7 @@ export function routineCompliancePdf(series: RoutineComplianceSeries, audience: 
         { label: 'Venta', key: 'quantity', width: 56, format: v => `${v} rutina${Number(v) === 1 ? '' : 's'}` }, { label: 'Ventana', key: 'window', width: 128 },
         { label: 'Enviadas', key: 'sent', width: 52, align: 'right' }, { label: 'Hechas', key: 'done', width: 48, align: 'right' }, { label: 'Estado', key: 'statusText', width: 62 },
         { label: audience === 'client' ? '' : 'Factura', key: 'invoice', width: 165 }
-      ], series.entitlements.map(row => ({ ...row, window: `${dmy(row.from)} al ${dmy(row.until)}`, statusText: routineStatusText[row.status] || row.status,
+      ], series.entitlements.map(row => ({ ...row, window: `${fechaDmy(row.from)} al ${fechaDmy(row.until)}`, statusText: routineStatusText[row.status] || row.status,
         invoice: audience === 'client' || !row.invoiceCode ? '' : `${row.invoiceCode} · ${dinero(row.invoiceTotal)} · ${clean(row.invoiceStatus)}` })), 'Informe de rutinas');
       document.moveDown(1);
     }
@@ -536,7 +521,7 @@ export function routineCompliancePdf(series: RoutineComplianceSeries, audience: 
 
 export function routineComplianceAllPdf(data: { generatedOn: string; rows: RoutineComplianceAllRow[] }) {
   return pdfBuffer(document => {
-    brandHeader(document, 'Informe de rutinas · todos los clientes', `Ciclo actual de cada cliente con plan de rutinas · ${dmy(data.generatedOn)}`);
+    brandHeader(document, 'Informe de rutinas · todos los clientes', `Ciclo actual de cada cliente con plan de rutinas · ${fechaDmy(data.generatedOn)}`);
     const sent = data.rows.reduce((sum, row) => sum + row.sent, 0); const done = data.rows.reduce((sum, row) => sum + row.done, 0);
     const withQuota = data.rows.filter(row => row.compliancePercent !== null);
     summaryBoxes(document, [
@@ -549,7 +534,7 @@ export function routineComplianceAllPdf(data: { generatedOn: string; rows: Routi
       { label: 'Cliente', key: 'name', width: 120 }, { label: 'Ciclo actual', key: 'period', width: 100 }, { label: 'Cupo', key: 'quota', width: 34, align: 'right', format: v => (v == null ? '-' : String(v)) },
       { label: 'Enviadas', key: 'sent', width: 50, align: 'right' }, { label: 'Hechas', key: 'done', width: 44, align: 'right' }, { label: 'Repet.', key: 'repeats', width: 40, align: 'right' },
       { label: 'Sin hacer', key: 'withoutDone', width: 54, align: 'right' }, { label: 'Cumplim.', key: 'compliancePercent', width: 69, align: 'right', format: v => (v == null ? 'Sin enviar' : `${v}%`) }
-    ], data.rows.map(row => ({ ...row, period: `${dmy(row.cycleStart)} al ${dmy(row.cycleEnd)}` })), 'Informe de rutinas');
+    ], data.rows.map(row => ({ ...row, period: `${fechaDmy(row.cycleStart)} al ${fechaDmy(row.cycleEnd)}` })), 'Informe de rutinas');
     document.moveDown(1);
     ensureSpace(document, 40, 'Informe de rutinas');
     document.font('Helvetica').fontSize(8).fillColor(colors.muted).text(routineFootnote, 42, document.y, { width: 511 });
@@ -561,7 +546,7 @@ export function routineComplianceAllPdf(data: { generatedOn: string; rows: Routi
 export function quotePdf(quote: PdfRecord) {
   return pdfBuffer(document => {
     const rose = colors.rose;
-    brandHeader(document, `Cotización ${quote.code}`, `Emitida el ${dmy(quote.issuedOn)} · Válida hasta el ${dmy(quote.validUntil)}`);
+    brandHeader(document, `Cotización ${quote.code}`, `Emitida el ${fechaDmy(quote.issuedOn)} · Válida hasta el ${fechaDmy(quote.validUntil)}`);
     const top = document.y;
     infoPair(document, 'Para', clean(quote.recipient?.name), 42, top, 245);
     infoPair(document, 'Contacto', clean([quote.recipient?.phone, quote.recipient?.email].filter(Boolean).join(' · ') || '-'), 310, top, 245);

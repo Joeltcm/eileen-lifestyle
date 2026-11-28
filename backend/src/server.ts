@@ -17,11 +17,11 @@ import { moveSessionInTransaction } from './session-reschedule.js';
 import { complianceCompletionExpression, complianceSessionCondition } from './compliance.js';
 import { routineSuggestionsReady, suggestRoutine, modifyRoutine } from './routine-suggestions.js';
 import { normalizeRegisteredVideo } from './video-upload-normalizer.js';
-import { accountStatementPdf, accountsReceivablePdf, billingInvoicePdf, compliancePdf, contractPdf, invoicePdf, monthlyFinancePdf, routineComplianceAllPdf, routineCompliancePdf } from './billing-reports.js';
+import { accountStatementPdf, accountsReceivablePdf, billingInvoicePdf, billingKindLabel, compliancePdf, contractPdf, invoicePdf, monthlyFinancePdf, routineComplianceAllPdf, routineCompliancePdf } from './billing-reports.js';
 import { routineComplianceAll, routineComplianceSeries } from './routine-compliance-report.js';
 import { registerQuoteRoutes } from './quotes.js';
 import { type BirthdayItem, registerBirthdayRoutes, upcomingBirthdays, birthdayPayload, birthdayPushCandidates, BIRTHDAY_NOTICE_DAYS } from './birthdays.js';
-import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama } from './panama-date.js';
+import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama, fechaDmy } from './panama-date.js';
 import { centavos, desdeCentavos, dinero, redondearDinero, saldoPendiente } from './dinero.js';
 import { resolveBillingEngine } from './billing-engine.js';
 import { planBillingGeneration, runBillingGeneration, shiftCutAfterPause } from './billing-generator.js';
@@ -1002,7 +1002,7 @@ app.post('/api/billing/invoices', { preHandler: requireStaff }, async (request, 
   } catch (error) {
     const pg = error as { code?: string; constraint_name?: string; message?: string };
     if (pg.code === '23505' && pg.constraint_name === 'billing_invoices_cycle_idx') {
-      return reply.code(409).send({ error: `Ya existe una factura de este tipo para ese pagador en el ciclo que empieza el ${cycleStart.split('-').reverse().join('-')}` });
+      return reply.code(409).send({ error: `Ya existe una factura de este tipo para ese pagador en el ciclo que empieza el ${fechaDmy(cycleStart)}` });
     }
     if (pg.code === '23505' && pg.constraint_name === 'billing_invoice_lines_plan_idx') {
       return reply.code(400).send({ error: 'Una persona solo puede aparecer una vez por factura; sume sus conceptos en una sola línea' });
@@ -1634,8 +1634,6 @@ function incomePaymentsSource(ownerId: string) {
 // ── Estado de cuenta, reportes y aviso al beneficiario del módulo nuevo (1B-5) ──
 // Leen SOLO las tablas billing_*. El portal y los PDF pasan a leerlas cuando el estado operativo es `new` (tras el corte);
 // antes siguen leyendo el sistema anterior, para no mostrar nada a medias.
-const billingKindText: Record<string, string> = { mensual: 'Mensualidad', credito: 'Sesiones a crédito', paquete: 'Paquete', clase_suelta: 'Clase suelta', rutina_suelta: 'Rutina suelta', manual: 'Factura' };
-const dmy = (iso: unknown) => { const [y, m, d] = String(iso).slice(0, 10).split('-'); return `${d}-${m}-${y}`; };
 const agingBucket = (daysOverdue: number) => daysOverdue <= 0 ? 'al_dia' : daysOverdue <= 7 ? '1-7' : daysOverdue <= 30 ? '8-30' : '31+';
 
 async function newAccountStatementData(ownerId: string, payerId: string, from: string, to: string) {
@@ -1656,7 +1654,7 @@ async function newAccountStatementData(ownerId: string, payerId: string, from: s
     ORDER BY p.paid_on, p.created_at`;
   const rows = invoices.map(row => ({
     id: row.id, issued_on: row.issued_on, due_on: row.due_on, invoice_number: billingCode(row.number),
-    concept: `${billingKindText[row.kind as string] || row.kind} · ${dmy(row.cycle_start)} → ${dmy(row.cycle_end)}`,
+    concept: `${billingKindLabel[row.kind as string] || row.kind} · ${fechaDmy(row.cycle_start)} → ${fechaDmy(row.cycle_end)}`,
     amount: Number(row.total), paid_amount: Number(row.paid), balance_amount: desdeCentavos(centavos(Number(row.total)) - centavos(Number(row.paid))), status: row.status
   }));
   return { client: { id: payer.id, full_name: payer.full_name, email: payer.email }, rows,
@@ -1683,8 +1681,8 @@ app.get('/api/billing/accounts/:payerId/statement', { preHandler: requireStaff }
   if (query.format === 'pdf') return sendPdf(reply, await accountStatementPdf(report.client, report.rows, query.from, query.to), `estado-de-cuenta-${report.client.full_name.replace(/\s+/g, '-')}-${query.from}-${query.to}.pdf`);
   if (query.format === 'csv') {
     const lines = [['Tipo', 'Fecha', 'Documento', 'Concepto', 'Facturado', 'Cobrado/aplicado', 'Saldo'].map(csvCell).join(','),
-      ...report.rows.map(row => ['Factura', dmy(row.issued_on), row.invoice_number, row.concept, row.amount.toFixed(2), row.paid_amount.toFixed(2), row.balance_amount.toFixed(2)].map(csvCell).join(',')),
-      ...report.payments.map(row => ['Cobro', dmy(row.paid_on), row.method, row.reference || '', '', row.amount.toFixed(2), row.available.toFixed(2)].map(csvCell).join(','))];
+      ...report.rows.map(row => ['Factura', fechaDmy(row.issued_on), row.invoice_number, row.concept, row.amount.toFixed(2), row.paid_amount.toFixed(2), row.balance_amount.toFixed(2)].map(csvCell).join(',')),
+      ...report.payments.map(row => ['Cobro', fechaDmy(row.paid_on), row.method, row.reference || '', '', row.amount.toFixed(2), row.available.toFixed(2)].map(csvCell).join(','))];
     reply.header('Content-Type', 'text/csv; charset=utf-8'); reply.header('Content-Disposition', `attachment; filename="estado-de-cuenta-${query.from}-${query.to}.csv"`);
     return `﻿${lines.join('\n')}`;
   }
@@ -1710,7 +1708,7 @@ app.get('/api/billing/reports/receivables', { preHandler: requireStaff }, async 
     balance: desdeCentavos(detail.filter(row => row.bucket === bucket).reduce((sum, row) => sum + centavos(row.balance), 0)) }));
   if (query.format === 'csv') {
     const lines = [['Pagador', 'Factura', 'Modalidad', 'Ciclo', 'Vence', 'Total', 'Pagado', 'Saldo', 'Días con pago pendiente', 'Antigüedad'].map(csvCell).join(','),
-      ...detail.map(row => [row.payer, row.code, row.kind, `${dmy(row.cycleStart)} → ${dmy(row.cycleEnd)}`, dmy(row.dueOn), row.total.toFixed(2), row.paid.toFixed(2), row.balance.toFixed(2), row.daysOverdue, row.bucket].map(csvCell).join(','))];
+      ...detail.map(row => [row.payer, row.code, row.kind, `${fechaDmy(row.cycleStart)} → ${fechaDmy(row.cycleEnd)}`, fechaDmy(row.dueOn), row.total.toFixed(2), row.paid.toFixed(2), row.balance.toFixed(2), row.daysOverdue, row.bucket].map(csvCell).join(','))];
     reply.header('Content-Type', 'text/csv; charset=utf-8'); reply.header('Content-Disposition', `attachment; filename="cuentas-por-cobrar-${query.asOf}.csv"`);
     return `﻿${lines.join('\n')}`;
   }
@@ -2895,8 +2893,8 @@ async function materialContrato(db: any, ownerId: string, clientId: string, inpu
     ROUTINES_PER_MONTH: quantity || '[pendiente: rutinas]', CUTOFF_DAY: cutoffDay || '[pendiente: corte]',
     PAYMENT_MODE: paymentMode === 'no_anticipado' ? 'a crédito' : 'anticipado', PAYMENT_MODE_KEY: paymentMode,
     CREDIT_CLASS_PRICE: key !== 'credito' ? null : creditClassPrice ? '$' + creditClassPrice.toFixed(2) : '[pendiente: precio por clase]', CREDIT_CLASS_PRICE_AMOUNT: key === 'credito' ? creditClassPrice || null : null,
-    START_DATE: dmy(startsOn), STARTS_ON: startsOn, COMMITMENT_MONTHS: input.commitmentMonths,
-    TERM_TEXT: contractTermText(key, dmy(startsOn), input.commitmentMonths),
+    START_DATE: fechaDmy(startsOn), STARTS_ON: startsOn, COMMITMENT_MONTHS: input.commitmentMonths,
+    TERM_TEXT: contractTermText(key, fechaDmy(startsOn), input.commitmentMonths),
     RESCHEDULE_FROM: rescheduleFrom || '[pendiente: hora inicial]', RESCHEDULE_TO: rescheduleTo || '[pendiente: hora final]',
     CANCELLATION_NOTICE_HOURS, RESCHEDULE_CHANGE_NOTICE_HOURS,
     PACKAGE_VALIDITY_DAYS: DIAS_USO_PAQUETE,
@@ -3601,7 +3599,7 @@ app.patch('/api/billing-subscriptions/:id', { preHandler: requireStaff }, async 
     if (nextEnd && nextStart > nextEnd) sessionStateConflict('La fecha final no puede ser anterior a la inicial');
     const amountChanged = input.price !== undefined && Number(input.price) !== Number(current.price);
     if (amountChanged) {
-      if (!input.startsOn || input.startsOn <= dateOnly(current.starts_on)) sessionStateConflict(`Un cambio de monto debe empezar DESPUÉS del inicio de la línea (${dateOnly(current.starts_on).split('-').reverse().join('-')}): elige en "Desde" la fecha desde la que rige el monto nuevo, por ejemplo el próximo corte`);
+      if (!input.startsOn || input.startsOn <= dateOnly(current.starts_on)) sessionStateConflict(`Un cambio de monto debe empezar DESPUÉS del inicio de la línea (${fechaDmy(dateOnly(current.starts_on))}): elige en "Desde" la fecha desde la que rige el monto nuevo, por ejemplo el próximo corte`);
       const oldEnd = dayBefore(input.startsOn);
       await transaction`UPDATE billing_subscriptions SET ends_on = ${oldEnd}, updated_at = now() WHERE id = ${id}`;
       await assertSubscriptionNoOverlap(transaction, auth.sub, { beneficiaryClientId: current.beneficiary_client_id, payerClientId: current.payer_client_id, kind: current.kind, startsOn: input.startsOn, endsOn: nextEnd }, id);
@@ -4482,8 +4480,7 @@ async function routineAssignmentDates(transaction: TransactionSql, ownerId: stri
     const from = String(bono.available_from); const until = String(bono.available_until);
     const wanted = startsOn || fechaDeNegocioPanama();
     const start = wanted > from ? wanted : from;
-    const fmt = (value: string) => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}`;
-    if (start > until) throw new RoutineEntitlementError(`La ventana de este bono terminó el ${fmt(until)}.`);
+    if (start > until) throw new RoutineEntitlementError(`La ventana de este bono terminó el ${fechaDmy(until)}.`);
     if (dueOn && dueOn < start) throw new RoutineEntitlementError('La fecha límite no puede ser anterior al inicio de la rutina.');
     return { startsOn: start, dueOn: dueOn && dueOn <= until ? dueOn : until, cycle: null, entitlement: { id: String(bono.id), quantity: Number(bono.quantity), from, until } };
   }
@@ -7177,7 +7174,7 @@ async function newBillingInvoicesAsLegacy(ownerId: string) {
   return rows.map(row => {
     const total = Number(row.total); const paid = Number(row.paid); const balance = saldoPendiente(total, paid);
     return {
-      id: row.id, client_id: row.client_id, package_id: null, concept: `${billingKindText[row.kind as string] || row.kind} · ${dmy(row.cycle_start)} → ${dmy(row.cycle_end)}`,
+      id: row.id, client_id: row.client_id, package_id: null, concept: `${billingKindLabel[row.kind as string] || row.kind} · ${fechaDmy(row.cycle_start)} → ${fechaDmy(row.cycle_end)}`,
       amount: total, currency: 'USD', due_on: row.due_on, status: row.status === 'pagada' ? 'confirmed' : 'pending', payment_method: row.method ?? null, payment_reference: null,
       confirmed_at: null, created_at: row.created_at, source_system: 'billing_new', external_id: null, invoice_number: billingCode(row.number), issued_on: row.issued_on,
       subtotal: total, tax_total: 0, balance, line_items: [], external_status: null, notes: row.notes ?? null, billing_period: null, auto_generated: row.origin === 'auto',
@@ -8819,7 +8816,7 @@ async function openNewInvoiceNotices(ownerId: string, paymentDays: number, clien
       AND (${clientId ?? null}::uuid IS NULL OR i.payer_client_id = ${clientId ?? null}::uuid)
       AND i.due_on <= current_date + (${paymentDays})::integer ORDER BY i.due_on`;
   return rows.map(row => ({ due_on: row.due_on, amount: row.amount, balance: row.balance, full_name: row.full_name, atrasada: row.atrasada, dias_atraso: row.dias_atraso,
-    concept: `${billingCode(row.number)} · ${billingKindText[row.kind as string] || row.kind} ${dmy(row.cycle_start)} → ${dmy(row.cycle_end)}` }));
+    concept: `${billingCode(row.number)} · ${billingKindLabel[row.kind as string] || row.kind} ${fechaDmy(row.cycle_start)} → ${fechaDmy(row.cycle_end)}` }));
 }
 
 app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply) => {
@@ -9058,9 +9055,8 @@ async function candidatasRutinaPorVencer(ownerId?: string, hora?: number) {
 }
 
 
-const fechaPrepTexto = (value: string) => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}`;
 function routinePrepPayload(prep: RoutinePrepItem) {
-  const cut = fechaPrepTexto(prep.cutoffDate);
+  const cut = fechaDmy(prep.cutoffDate);
   return prep.stage === 'DAY0'
     ? { title: `${prep.clientName} empieza ciclo sin rutinas`, body: `Hoy (${cut}) empieza su nuevo ciclo y no tiene rutinas asignadas (cupo: ${prep.quota}). No verá nada hasta que le envíes las nuevas.`, url: new URL('/#clients', config.APP_URL).toString(), sound: true }
     : { title: `Rutinas por enviar: ${prep.clientName}`, body: `Su nuevo ciclo empieza el ${cut} y tiene ${prep.assigned} de ${prep.quota} rutinas asignadas. Asígnalas con la fecha de inicio ${cut}.`, url: new URL('/#clients', config.APP_URL).toString() };
@@ -9348,7 +9344,7 @@ async function portalBillingFromNewSource(clientId: string, ownerId: string) {
   const asLegacy = invoices.map(row => {
     const total = Number(row.total); const paid = Number(row.paid);
     return {
-      id: row.id, concept: `${billingKindText[row.kind as string] || row.kind} · ${dmy(row.cycle_start)} → ${dmy(row.cycle_end)}`, amount: total, currency: 'USD', due_on: row.due_on,
+      id: row.id, concept: `${billingKindLabel[row.kind as string] || row.kind} · ${fechaDmy(row.cycle_start)} → ${fechaDmy(row.cycle_end)}`, amount: total, currency: 'USD', due_on: row.due_on,
       status: row.status === 'pagada' ? 'confirmed' : 'pending', payment_method: row.method ?? null, invoice_number: billingCode(row.number), issued_on: row.issued_on,
       line_items: lines.filter(line => line.invoice_id === row.id).map(line => ({ name: `${line.full_name} · ${line.description}`, quantity: Number(line.quantity), rate: Number(line.unit_amount), item_total: Number(line.amount) })),
       balance: desdeCentavos(centavos(total) - centavos(paid))
@@ -9736,7 +9732,6 @@ const routineEntitlementInput = z.object({
   payerClientId: z.string().uuid().optional()
 }).refine(value => value.availableUntil >= value.availableFrom, { message: 'La fecha final no puede ser anterior a la inicial' })
   .refine(value => (Date.parse(value.availableUntil) - Date.parse(value.availableFrom)) / 86_400_000 <= 366, { message: 'La ventana máxima es de un año' });
-const fechaCortaServidor = (value: string) => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}`;
 
 async function routineEntitlementList(clientId: string, scope: { ownerId?: string; hideCancelled?: boolean; sinceDays?: number }) {
   const today = fechaDeNegocioPanama();
@@ -9798,7 +9793,7 @@ app.post('/api/clients/:clientId/routine-entitlements', { preHandler: requireSta
         INSERT INTO billing_invoices (owner_id, number, payer_client_id, kind, origin, cycle_start, cycle_end, cut_day, issued_on, due_on, total, notes, created_by)
         VALUES (${auth.sub}, ${n}, ${payerId}, 'rutina_suelta', 'manual', ${today}, ${today}, ${cutDay}, ${today}, ${today}, ${total}, ${input.notes || null}, ${auth.sub})
         RETURNING id::text AS id, number`;
-      const descripcion = `Rutinas sueltas · ${input.quantity} · del ${fechaCortaServidor(input.availableFrom)} al ${fechaCortaServidor(input.availableUntil)}`;
+      const descripcion = `Rutinas sueltas · ${input.quantity} · del ${fechaDmy(input.availableFrom)} al ${fechaDmy(input.availableUntil)}`;
       await transaction`
         INSERT INTO billing_invoice_lines (invoice_id, beneficiary_client_id, plan_id, line_type, description, quantity, unit_amount, amount, sessions_reference)
         VALUES (${factura.id}, ${clientId}, NULL, 'plan', ${descripcion}, ${input.quantity}, ${input.unitAmount}, ${total}, NULL)`;
@@ -9928,23 +9923,22 @@ app.get('/api/reports/routine-compliance.pdf', { preHandler: requireStaff }, asy
 
 app.get('/api/reports/routine-compliance.csv', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser; const query = routineReportQuery.parse(request.query);
-  const fecha = (value: string) => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}`;
   let lines: string[]; let fileName: string;
   if (!query.clientId) {
     const all = await routineComplianceAll(auth.sub);
     lines = [['Cliente', 'Inicio del ciclo', 'Fin del ciclo', 'Cupo', 'Enviadas', 'Hechas', 'Repetidas', 'Sin hacer', 'Cumplimiento %', '% promedio completado'].map(csvCell).join(','),
-      ...all.rows.map(row => [row.name, fecha(row.cycleStart), fecha(row.cycleEnd), row.quota ?? '', row.sent, row.done, row.repeats, row.withoutDone, row.compliancePercent ?? '', row.averagePercent ?? ''].map(csvCell).join(','))];
+      ...all.rows.map(row => [row.name, fechaDmy(row.cycleStart), fechaDmy(row.cycleEnd), row.quota ?? '', row.sent, row.done, row.repeats, row.withoutDone, row.compliancePercent ?? '', row.averagePercent ?? ''].map(csvCell).join(','))];
     fileName = `rutinas-todos-${all.generatedOn}.csv`;
   } else {
     const series = await routineComplianceSeries(query.clientId, query.cycles, { ownerId: auth.sub });
     if (!series) return reply.code(404).send({ error: 'Cliente no encontrado' });
     if (query.detail === '1') {
       lines = [['Cliente', 'Inicio del ciclo', 'Fecha', 'Hora', 'Evento', 'Rutina', 'Detalle'].map(csvCell).join(','),
-        ...series.detail.map(row => [series.client.name, fecha(row.cycleStart), fecha(row.date), row.time, row.event, row.title, row.detail].map(csvCell).join(','))];
+        ...series.detail.map(row => [series.client.name, fechaDmy(row.cycleStart), fechaDmy(row.date), row.time, row.event, row.title, row.detail].map(csvCell).join(','))];
       fileName = `rutinas-detalle-${routineSeriesFileName(series.client.name)}.csv`;
     } else {
       lines = [['Cliente', 'Inicio del ciclo', 'Fin del ciclo', 'Cupo', 'Enviadas', 'Hechas', 'Distintas', 'Repetidas', 'Pendientes', 'Vencidas', 'Cumplimiento %', '% promedio completado', 'Completas', 'Parciales', 'Minutos'].map(csvCell).join(','),
-        ...series.cycles.map(row => [series.client.name, fecha(row.start), fecha(row.end), row.quota ?? '', row.sent, row.done, row.distinctDone, row.repeats, row.pending, row.expired, row.compliancePercent ?? '', row.averagePercent ?? '', row.complete, row.partial, Math.round(row.totalSeconds / 60)].map(csvCell).join(','))];
+        ...series.cycles.map(row => [series.client.name, fechaDmy(row.start), fechaDmy(row.end), row.quota ?? '', row.sent, row.done, row.distinctDone, row.repeats, row.pending, row.expired, row.compliancePercent ?? '', row.averagePercent ?? '', row.complete, row.partial, Math.round(row.totalSeconds / 60)].map(csvCell).join(','))];
       fileName = `rutinas-${routineSeriesFileName(series.client.name)}.csv`;
     }
   }

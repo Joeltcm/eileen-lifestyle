@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { config } from './config.js';
 import { sql } from './db.js';
 import { centavos, desdeCentavos, dinero } from './dinero.js';
-import { fechaDeNegocioPanama } from './panama-date.js';
+import { fechaDeNegocioPanama, fechaDmy } from './panama-date.js';
 import { quotePdf } from './billing-reports.js';
 
 type AuthUser = { sub: string; role: 'admin' | 'trainer' | 'client'; email: string };
@@ -101,7 +101,6 @@ async function ensureDefaultClauses(ownerId: string) {
 }
 
 // ── Cálculo y presentación ───────────────────────────────────────────────────────────────────────────────────────
-const dmy = (value: string) => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}`;
 const addDays = (value: string, days: number) => { const d = new Date(`${value}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
 export const quoteCode = (number: unknown) => `COT-${String(number).padStart(4, '0')}`;
 
@@ -141,7 +140,7 @@ function quoteView(row: Row, today: string) {
   const totals = computeQuoteTotals(items.map(item => ({ quantity: Number(item.quantity) || 0, unitAmount: Number(item.unitAmount) || 0 })), row.discount_kind, Number(row.discount_value) || 0);
   const name = String(row.client_name || row.prospect_name || '');
   const valid = String(row.valid_until_text); const issued = String(row.issued_on_text);
-  const context = { client: name, firstName: firstName(name), valid: dmy(valid), total: dinero(Number(row.total)), issued: dmy(issued), code: quoteCode(row.number) };
+  const context = { client: name, firstName: firstName(name), valid: fechaDmy(valid), total: dinero(Number(row.total)), issued: fechaDmy(issued), code: quoteCode(row.number) };
   const clauses = ((Array.isArray(row.clauses) ? row.clauses : []) as Array<Record<string, any>>).map(clause => ({
     id: clause.id ?? null, icon: String(clause.icon || '📌'), title: String(clause.title), body: renderClauseText(String(clause.body), context)
   }));

@@ -52,3 +52,16 @@ export function diaDeNegocio(value: Date | string): string {
 export function mediodiaEnPanama(fecha: Date | string): Date {
   return new Date(`${diaDeNegocio(fecha)}T12:00:00-05:00`);
 }
+
+/**
+ * Fecha para MOSTRAR: dd-mm-aaaa, siempre (convención del proyecto). Acepta
+ * aaaa-mm-dd, una columna DATE (medianoche UTC = día civil) o un instante (se
+ * lleva al día de Panamá). Vacía o ilegible devuelve `vacio`.
+ */
+export function fechaDmy(value: unknown, vacio = '-'): string {
+  if (value === null || value === undefined || value === '') return vacio;
+  const fecha = value instanceof Date ? value : String(value);
+  if (fecha instanceof Date ? Number.isNaN(fecha.getTime()) : !/^\d{4}-\d{2}-\d{2}/.test(fecha) && Number.isNaN(Date.parse(fecha))) return vacio;
+  const [y, m, d] = diaDeNegocio(fecha).split('-');
+  return `${d}-${m}-${y}`;
+}

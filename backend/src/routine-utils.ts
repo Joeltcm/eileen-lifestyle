@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { fechaDmy } from './panama-date.js';
 
 export type RoutineExerciseForSummary = {
   catalogId?: string;
@@ -50,10 +51,6 @@ export function exercisesHash(exercises: RoutineExerciseForSummary[] = []): stri
   return createHash('sha256').update(JSON.stringify(exerciseSetKey(exercises))).digest('hex');
 }
 
-function fechaPanama(value: string): string {
-  const [year, month, day] = String(value).slice(0, 10).split('-');
-  return year && month && day ? `${day}-${month}-${year}` : String(value);
-}
 
 function textoNumero(value: unknown): string {
   return String(value ?? '').trim();
@@ -80,7 +77,7 @@ export function routineSummaryText(routine: RoutineForSummary): string {
   const sesionesTexto = sesiones === 1 ? '1 sesión por semana' : `${sesiones} sesiones por semana`;
   const encabezado = `${textoNumero(routine.title) || 'Rutina'} (v${version}) · ${exercises.length} ejercicio${exercises.length === 1 ? '' : 's'} · ${sesionesTexto}`;
   const lineas: string[] = [encabezado, ''];
-  if (routine.dueOn) lineas.push(`Fecha límite: ${fechaPanama(routine.dueOn)}`, '');
+  if (routine.dueOn) lineas.push(`Fecha límite: ${fechaDmy(routine.dueOn)}`, '');
 
   const bloques = [...new Set(exercises.map(exercise => Number(exercise.block)).filter(block => Number.isInteger(block) && block > 0))] as number[];
   if (!bloques.length) {

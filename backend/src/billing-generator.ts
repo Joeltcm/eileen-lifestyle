@@ -23,7 +23,7 @@
 import type { TransactionSql } from 'postgres';
 import { sql } from './db.js';
 import { centavos, desdeCentavos } from './dinero.js';
-import { fechaDeNegocioPanama, horaDeNegocioPanama } from './panama-date.js';
+import { fechaDeNegocioPanama, horaDeNegocioPanama, fechaDmy } from './panama-date.js';
 
 // Solo el día que toca (Joel, 01-10-2026): sin facturas "de rezago". El bucle corre cada 15 minutos, así que hay ~96 intentos ese día; si aun así no salió, se avisa y se crea a mano.
 export const RETRO_DAYS = 0;
@@ -209,7 +209,7 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
       const total = desdeCentavos(invoiceLines.reduce((sum, line) => sum + centavos(line.amount), 0));
       if (projection && status === 'programada' && !reason) {
         const clases = invoiceLines.reduce((sum, line) => sum + line.quantity, 0);
-        reason = `Proyección con lo marcado hasta hoy: ${clases} ${clases === 1 ? 'clase' : 'clases'}. El importe final se confirma el ${cycleEnd.split('-').reverse().join('-')} desde las ${CREDIT_EMIT_HOUR}:00`;
+        reason = `Proyección con lo marcado hasta hoy: ${clases} ${clases === 1 ? 'clase' : 'clases'}. El importe final se confirma el ${fechaDmy(cycleEnd)} desde las ${CREDIT_EMIT_HOUR}:00`;
       }
       if (kind === 'credito' && status === 'emitir' && total === 0) { status = 'sin_cargo'; reason = 'Sin clases cobrables en el ciclo: no hay nada que facturar'; }
       planned.push({ ...base, cycleStart, cycleEnd, issuedOn, dueOn: addDays(issuedOn, DUE_AFTER_DAYS), lines: invoiceLines.filter(line => kind !== 'credito' || line.quantity > 0 || status === 'programada'), total,

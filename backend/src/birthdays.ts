@@ -12,7 +12,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from './db.js';
-import { fechaDeNegocioPanama, horaDeNegocioPanama } from './panama-date.js';
+import { fechaDeNegocioPanama, horaDeNegocioPanama, fechaDmy } from './panama-date.js';
 
 type AuthUser = { sub: string; role: 'admin' | 'trainer' | 'client'; email: string };
 
@@ -22,7 +22,6 @@ export const BIRTHDAY_NOTICE_DAYS = 2;
 const pad = (n: number) => String(n).padStart(2, '0');
 const isLeap = (year: number) => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 const dayNumber = (date: string) => Math.round(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10))) / 86_400_000);
-const dmy = (date: string) => `${date.slice(8, 10)}-${date.slice(5, 7)}-${date.slice(0, 4)}`;
 
 export type BirthdayItem = {
   clientId: string; name: string; phone: string | null;
@@ -53,7 +52,7 @@ export function birthdayPayload(item: BirthdayItem) {
   const first = item.name.trim().split(/\s+/)[0] || item.name;
   return {
     title: `🎂 Cumpleaños de ${item.name}`,
-    body: `${item.turns ? `Cumple ${item.turns} años` : 'Cumple años'} ${whenText(item.daysUntil)} (${dmy(item.date)}). ¿Le escribes un saludo a ${first}?`
+    body: `${item.turns ? `Cumple ${item.turns} años` : 'Cumple años'} ${whenText(item.daysUntil)} (${fechaDmy(item.date)}). ¿Le escribes un saludo a ${first}?`
   };
 }
 

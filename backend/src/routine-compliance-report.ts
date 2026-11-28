@@ -7,10 +7,9 @@
  * cada ciclo sale de `routineCycleReport`, así el informe y la pantalla nunca se contradicen.
  */
 import { sql } from './db.js';
-import { fechaDeNegocioPanama } from './panama-date.js';
+import { fechaDeNegocioPanama, fechaDmy } from './panama-date.js';
 import { routineCycleReport } from './routine-cycle-report.js';
 
-const dmy = (value: string) => `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(0, 4)}`;
 const hora = (value: string | null) => (value ? new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Panama', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value)) : '');
 const minutes = (seconds: number) => `${Math.max(1, Math.round(seconds / 60))} min`;
 const feelingText: Record<string, string> = { muy_dificil: 'Muy difícil', dificil: 'Difícil', bien: 'Bien', excelente: 'Excelente' };
@@ -52,7 +51,7 @@ export async function routineComplianceSeries(clientId: string, cycles: number, 
   }));
 
   const detail: RoutineComplianceDetailRow[] = reports.flatMap(report => report.timeline.map(event => {
-    if (event.type === 'sent') return { cycleStart: report.cycle.start, date: event.date, time: hora(event.at), event: 'Enviada' as const, title: event.title, detail: `disponible hasta ${dmy(String(event.dueOn))}` };
+    if (event.type === 'sent') return { cycleStart: report.cycle.start, date: event.date, time: hora(event.at), event: 'Enviada' as const, title: event.title, detail: `disponible hasta ${fechaDmy(String(event.dueOn))}` };
     if (event.type === 'expired') return { cycleStart: report.cycle.start, date: event.date, time: '', event: 'Vencida' as const, title: event.title, detail: 'no se hizo dentro del ciclo' };
     const parts = [event.partial ? `parcial (${event.percent} %)` : 'completa', (event.repetition ?? 1) > 1 ? `repetición n.º ${event.repetition}` : '', event.seconds ? minutes(event.seconds) : '',
       event.feeling ? feelingText[event.feeling] || '' : '', event.difficulty ? `dificultad: ${difficultyText[event.difficulty] || ''}` : ''].filter(Boolean);
