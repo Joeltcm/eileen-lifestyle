@@ -4916,98 +4916,119 @@ app.get('/api/clients/:clientId/exercise-weights', { preHandler: requireStaff },
   return ultimos;
 });
 
+// ── Cupo diario de IA ───────────────────────────────────────────────────────
+// Cada llamada a DeepSeek cuesta. El cupo se cuenta por usuaria y día de Panamá
+// en audit_log; se reserva ANTES de llamar al modelo y se libera si la llamada no
+// llega a entregar nada (cliente inexistente, catálogo vacío, error del modelo).
+const CUPOS_IA = {
+  routine_ai_suggestion: { limite: 30, mensaje: 'Límite de 30 sugerencias con IA por día alcanzado. Intenta mañana.' },
+  inbody_ai_analysis: { limite: 20, mensaje: 'Límite de 20 análisis InBody con IA por día alcanzado. Intenta mañana.' }
+} as const;
+type AccionIA = keyof typeof CUPOS_IA;
+
+async function reservarCupoIA(auth: AuthUser, accion: AccionIA, ruta: string, detalle: Record<string, unknown>): Promise<string | null> {
+  const row = await sql.begin(async tx => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${'ai_limit_' + accion + '_' + auth.sub}))`;
+    const [{ count }] = await tx`SELECT count(*)::int AS count FROM audit_log
+      WHERE user_id = ${auth.sub} AND action = ${accion}
+        AND created_at::date = (now() AT TIME ZONE 'America/Panama')::date`;
+    if (count >= CUPOS_IA[accion].limite) return null;
+    const [inserted] = await tx`INSERT INTO audit_log (user_id, user_email, action, route, detail)
+      VALUES (${auth.sub}, ${auth.email || null}, ${accion}, ${ruta}, ${JSON.stringify(detalle)})
+      RETURNING id`;
+    return inserted;
+  });
+  return row ? String(row.id) : null;
+}
+
+const liberarCupoIA = (reservaId: string) => sql`DELETE FROM audit_log WHERE id = ${reservaId}`.then(() => undefined, () => undefined);
+
+// Catálogo y condiciones del cliente que reciben las propuestas con IA.
+async function catalogoParaIA(ownerId: string) {
+  const filas = await sql`SELECT name, section, level, machine, free_weight FROM exercises WHERE owner_id = ${ownerId} AND NOT archived ORDER BY section, name`;
+  return filas.map(e => ({ name: String(e.name), section: String(e.section), level: e.level as string, machine: e.machine as string, freeWeight: e.free_weight as string }));
+}
+
+// 'recovered' es el estado de superada; las activas y las que siguen en
+// observación sí condicionan qué se le puede mandar.
+async function condicionesParaIA(clientId: string): Promise<string[]> {
+  const lesiones = await sql`SELECT title, body_area, severity FROM client_conditions WHERE client_id = ${clientId} AND status IN ('active', 'monitoring')`;
+  const gravedad: Record<string, string> = { mild: 'leve', moderate: 'moderada', severe: 'grave' };
+  return lesiones.map(fila => `${fila.title}${fila.body_area ? ` en ${fila.body_area}` : ''} (${gravedad[String(fila.severity)] || fila.severity})`);
+}
+
 app.post('/api/routines/suggest', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
   if (!routineSuggestionsReady) return reply.code(503).send({ error: 'La propuesta con IA todavía no está configurada' });
   const input = routineSuggestionSchema.parse(request.body);
 
-  const reserved = await sql.begin(async tx => {
-    await tx`SELECT pg_advisory_xact_lock(hashtext('ai_limit_' || ${auth.sub}))`;
-    const [{ count }] = await tx`SELECT count(*)::int AS count FROM audit_log
-      WHERE user_id = ${auth.sub} AND action = 'routine_ai_suggestion'
-        AND created_at::date = (now() AT TIME ZONE 'America/Panama')::date`;
-    if (count >= 30) return null;
-    const [row] = await tx`INSERT INTO audit_log (user_id, user_email, action, route, detail)
-      VALUES (${auth.sub}, ${auth.email || null}, 'routine_ai_suggestion', '/api/routines/suggest',
-        ${JSON.stringify({ mode: input.existingExercises?.length ? 'modify' : 'suggest', clientId: input.clientId || null })})
-      RETURNING id`;
-    return row;
-  });
-  if (!reserved) return reply.code(429).send({ error: 'Límite de 30 sugerencias con IA por día alcanzado. Intenta mañana.' });
-  const aiAuditId = String(reserved.id);
-
-  const catalogo = await sql`
-    SELECT name, section, level, machine, free_weight FROM exercises
-    WHERE owner_id = ${auth.sub} AND NOT archived ORDER BY section, name
-  `;
-  if (!catalogo.length) { await sql`DELETE FROM audit_log WHERE id = ${aiAuditId}`; return reply.code(409).send({ error: 'No hay ejercicios en el catálogo para proponer una rutina' }); }
-
-  let historial: Array<{ title: string; assignedOn: string | null; sections: string[] }> = [];
-  let condiciones: string[] = [];
-  let clienteNombre: string | undefined;
-
-  if (input.clientId) {
-    const [cliente] = await sql`SELECT full_name FROM clients WHERE id = ${input.clientId} AND owner_id = ${auth.sub}`;
-    if (!cliente) return reply.code(404).send({ error: 'Cliente no encontrado' });
-    clienteNombre = String(cliente.full_name);
-
-    // Las últimas rutinas del cliente, con los grupos musculares que tocaron.
-    // La sección sale del catálogo: los ejercicios de la rutina se guardan como
-    // JSON y no traen la sección consigo.
-    const previas = await sql`
-      SELECT r.title, ra.starts_on, r.exercises
-      FROM routine_assignments ra JOIN routines r ON r.id = ra.routine_id
-      WHERE ra.client_id = ${input.clientId}
-      ORDER BY ra.starts_on DESC NULLS LAST LIMIT 4
-    `;
-    const secciones = new Map(catalogo.map(e => [String(e.name).toLowerCase(), String(e.section)]));
-    historial = previas.map(fila => {
-      const lista = Array.isArray(fila.exercises) ? fila.exercises as Array<{ name?: string }> : [];
-      const suyas = [...new Set(lista.map(e => secciones.get(String(e?.name ?? '').toLowerCase())).filter(Boolean))];
-      return { title: String(fila.title), assignedOn: fila.starts_on ? String(fila.starts_on).slice(0, 10) : null, sections: suyas as string[] };
-    });
-
-    // 'recovered' es el estado de superada; las activas y las que siguen en
-    // observación sí condicionan qué se le puede mandar.
-    const lesiones = await sql`
-      SELECT title, body_area, severity FROM client_conditions
-      WHERE client_id = ${input.clientId} AND status IN ('active', 'monitoring')
-    `;
-    const gravedad: Record<string, string> = { mild: 'leve', moderate: 'moderada', severe: 'grave' };
-    condiciones = lesiones.map(fila =>
-      `${fila.title}${fila.body_area ? ` en ${fila.body_area}` : ''} (${gravedad[String(fila.severity)] || fila.severity})`);
-  }
-
+  const aiAuditId = await reservarCupoIA(auth, 'routine_ai_suggestion', '/api/routines/suggest', { mode: input.existingExercises?.length ? 'modify' : 'suggest', clientId: input.clientId || null });
+  if (!aiAuditId) return reply.code(429).send({ error: CUPOS_IA.routine_ai_suggestion.mensaje });
+  let entregada = false;
   try {
-    const catalogoMapeado = catalogo.map(e => ({ name: String(e.name), section: String(e.section), level: e.level as string, machine: e.machine as string, freeWeight: e.free_weight as string }));
-    let propuesta;
-    if (input.existingExercises?.length) {
-      propuesta = await modifyRoutine({
-        ejerciciosActuales: input.existingExercises as Array<{ name: string; sets?: number; reps?: string; notes?: string; block?: number; rounds?: number }>,
-        tituloActual: input.existingTitle || 'Rutina',
-        descripcionActual: input.existingDescription || undefined,
-        sessionsPerWeekActual: input.existingSessionsPerWeek,
-        instruccion: input.description,
-        catalogo: catalogoMapeado,
-        condiciones
+    const catalogo = await catalogoParaIA(auth.sub);
+    if (!catalogo.length) return reply.code(409).send({ error: 'No hay ejercicios en el catálogo para proponer una rutina' });
+
+    let historial: Array<{ title: string; assignedOn: string | null; sections: string[] }> = [];
+    let condiciones: string[] = [];
+    let clienteNombre: string | undefined;
+
+    if (input.clientId) {
+      const [cliente] = await sql`SELECT full_name FROM clients WHERE id = ${input.clientId} AND owner_id = ${auth.sub}`;
+      if (!cliente) return reply.code(404).send({ error: 'Cliente no encontrado' });
+      clienteNombre = String(cliente.full_name);
+
+      // Las últimas rutinas del cliente, con los grupos musculares que tocaron.
+      // La sección sale del catálogo: los ejercicios de la rutina se guardan como
+      // JSON y no traen la sección consigo.
+      const previas = await sql`
+        SELECT r.title, ra.starts_on, r.exercises
+        FROM routine_assignments ra JOIN routines r ON r.id = ra.routine_id
+        WHERE ra.client_id = ${input.clientId}
+        ORDER BY ra.starts_on DESC NULLS LAST LIMIT 4
+      `;
+      const secciones = new Map(catalogo.map(e => [String(e.name).toLowerCase(), String(e.section)]));
+      historial = previas.map(fila => {
+        const lista = Array.isArray(fila.exercises) ? fila.exercises as Array<{ name?: string }> : [];
+        const suyas = [...new Set(lista.map(e => secciones.get(String(e?.name ?? '').toLowerCase())).filter(Boolean))];
+        return { title: String(fila.title), assignedOn: fila.starts_on ? String(fila.starts_on).slice(0, 10) : null, sections: suyas as string[] };
       });
-    } else {
-      propuesta = await suggestRoutine({
-        descripcion: input.description,
-        catalogo: catalogoMapeado,
-        historial, condiciones,
-        repetirGrupos: input.repeatMuscleGroups,
-        clienteNombre,
-        paraCliente: input.forClient || input.forTravel,
-        paraViaje: input.forTravel,
-        duracionMinutos: input.durationMinutes
-      });
+
+      condiciones = await condicionesParaIA(input.clientId);
     }
-    return propuesta;
-  } catch (error) {
-    await sql`DELETE FROM audit_log WHERE id = ${aiAuditId}`.catch(() => {});
-    app.log.warn({ err: error, ownerId: auth.sub }, 'No se pudo proponer una rutina');
-    return reply.code(502).send({ error: (error as Error).message });
+
+    try {
+      let propuesta;
+      if (input.existingExercises?.length) {
+        propuesta = await modifyRoutine({
+          ejerciciosActuales: input.existingExercises as Array<{ name: string; sets?: number; reps?: string; notes?: string; block?: number; rounds?: number }>,
+          tituloActual: input.existingTitle || 'Rutina',
+          descripcionActual: input.existingDescription || undefined,
+          sessionsPerWeekActual: input.existingSessionsPerWeek,
+          instruccion: input.description,
+          catalogo,
+          condiciones
+        });
+      } else {
+        propuesta = await suggestRoutine({
+          descripcion: input.description,
+          catalogo,
+          historial, condiciones,
+          repetirGrupos: input.repeatMuscleGroups,
+          clienteNombre,
+          paraCliente: input.forClient || input.forTravel,
+          paraViaje: input.forTravel,
+          duracionMinutos: input.durationMinutes
+        });
+      }
+      entregada = true;
+      return propuesta;
+    } catch (error) {
+      app.log.warn({ err: error, ownerId: auth.sub }, 'No se pudo proponer una rutina');
+      return reply.code(502).send({ error: (error as Error).message });
+    }
+  } finally {
+    if (!entregada) await liberarCupoIA(aiAuditId);
   }
 });
 
@@ -5030,54 +5051,42 @@ app.post('/api/routines/:id/modify', { preHandler: requireStaff }, async (reques
   const id = z.string().uuid().parse((request.params as { id: string }).id);
   const input = routineModifySchema.parse(request.body);
 
-  const reserved2 = await sql.begin(async tx => {
-    await tx`SELECT pg_advisory_xact_lock(hashtext('ai_limit_' || ${auth.sub}))`;
-    const [{ count }] = await tx`SELECT count(*)::int AS count FROM audit_log
-      WHERE user_id = ${auth.sub} AND action = 'routine_ai_suggestion'
-        AND created_at::date = (now() AT TIME ZONE 'America/Panama')::date`;
-    if (count >= 30) return null;
-    const [row] = await tx`INSERT INTO audit_log (user_id, user_email, action, route, detail)
-      VALUES (${auth.sub}, ${auth.email || null}, 'routine_ai_suggestion', ${'/api/routines/' + id + '/modify'},
-        ${JSON.stringify({ mode: 'modify-existing', routineId: id })})
-      RETURNING id`;
-    return row;
-  });
-  if (!reserved2) return reply.code(429).send({ error: 'Límite de 30 sugerencias con IA por día alcanzado. Intenta mañana.' });
-  const aiAuditId2 = String(reserved2.id);
-
-  const [rutina] = await sql`SELECT id, title, description, sessions_per_week, exercises FROM routines WHERE id = ${id} AND owner_id = ${auth.sub} AND NOT archived`;
-  if (!rutina) { await sql`DELETE FROM audit_log WHERE id = ${aiAuditId2}`; return reply.code(404).send({ error: 'Rutina no encontrada' }); }
-
-  const catalogo = await sql`SELECT name, section, level, machine, free_weight FROM exercises WHERE owner_id = ${auth.sub} AND NOT archived ORDER BY section, name`;
-  if (!catalogo.length) { await sql`DELETE FROM audit_log WHERE id = ${aiAuditId2}`; return reply.code(409).send({ error: 'No hay ejercicios en el catálogo' }); }
-
-  // El editor manda: si la entrenadora cambió la rutina sin guardar, la IA parte de esos ejercicios, no de los de la base.
-  const ejerciciosActuales = input.existingExercises ?? (Array.isArray(rutina.exercises) ? rutina.exercises as Array<{ name: string; sets?: number; reps?: string; notes?: string; block?: number; rounds?: number }> : []);
-
-  // Condiciones del cliente asignado, si lo hay.
-  let condiciones: string[] = [];
-  const [asignacion] = await sql`SELECT client_id FROM routine_assignments WHERE routine_id = ${id} AND active = true LIMIT 1`;
-  if (asignacion) {
-    const lesiones = await sql`SELECT title, body_area, severity FROM client_conditions WHERE client_id = ${asignacion.client_id} AND status IN ('active', 'monitoring')`;
-    const gravedad: Record<string, string> = { mild: 'leve', moderate: 'moderada', severe: 'grave' };
-    condiciones = lesiones.map(fila => `${fila.title}${fila.body_area ? ` en ${fila.body_area}` : ''} (${gravedad[String(fila.severity)] || fila.severity})`);
-  }
-
+  const aiAuditId2 = await reservarCupoIA(auth, 'routine_ai_suggestion', '/api/routines/' + id + '/modify', { mode: 'modify-existing', routineId: id });
+  if (!aiAuditId2) return reply.code(429).send({ error: CUPOS_IA.routine_ai_suggestion.mensaje });
+  let entregada = false;
   try {
-    const propuesta = await modifyRoutine({
-      ejerciciosActuales,
-      tituloActual: input.existingTitle ?? String(rutina.title),
-      descripcionActual: input.existingDescription ?? (rutina.description ? String(rutina.description) : undefined),
-      sessionsPerWeekActual: input.existingSessionsPerWeek ?? (Number(rutina.sessions_per_week) || undefined),
-      instruccion: input.instruction,
-      catalogo: catalogo.map(e => ({ name: String(e.name), section: String(e.section), level: e.level as string, machine: e.machine as string, freeWeight: e.free_weight as string })),
-      condiciones
-    });
-    return propuesta;
-  } catch (error) {
-    await sql`DELETE FROM audit_log WHERE id = ${aiAuditId2}`.catch(() => {});
-    app.log.warn({ err: error, ownerId: auth.sub }, 'No se pudo modificar la rutina con IA');
-    return reply.code(502).send({ error: (error as Error).message });
+    const [rutina] = await sql`SELECT id, title, description, sessions_per_week, exercises FROM routines WHERE id = ${id} AND owner_id = ${auth.sub} AND archived_at IS NULL`;
+    if (!rutina) return reply.code(404).send({ error: 'Rutina no encontrada' });
+
+    const catalogo = await catalogoParaIA(auth.sub);
+    if (!catalogo.length) return reply.code(409).send({ error: 'No hay ejercicios en el catálogo' });
+
+    // El editor manda: si la entrenadora cambió la rutina sin guardar, la IA parte de esos ejercicios, no de los de la base.
+    const ejerciciosActuales = input.existingExercises ?? (Array.isArray(rutina.exercises) ? rutina.exercises as Array<{ name: string; sets?: number; reps?: string; notes?: string; block?: number; rounds?: number }> : []);
+
+    // Condiciones del cliente asignado, si lo hay.
+    let condiciones: string[] = [];
+    const [asignacion] = await sql`SELECT client_id FROM routine_assignments WHERE routine_id = ${id} AND active = true LIMIT 1`;
+    if (asignacion) condiciones = await condicionesParaIA(String(asignacion.client_id));
+
+    try {
+      const propuesta = await modifyRoutine({
+        ejerciciosActuales,
+        tituloActual: input.existingTitle ?? String(rutina.title),
+        descripcionActual: input.existingDescription ?? (rutina.description ? String(rutina.description) : undefined),
+        sessionsPerWeekActual: input.existingSessionsPerWeek ?? (Number(rutina.sessions_per_week) || undefined),
+        instruccion: input.instruction,
+        catalogo,
+        condiciones
+      });
+      entregada = true;
+      return propuesta;
+    } catch (error) {
+      app.log.warn({ err: error, ownerId: auth.sub }, 'No se pudo modificar la rutina con IA');
+      return reply.code(502).send({ error: (error as Error).message });
+    }
+  } finally {
+    if (!entregada) await liberarCupoIA(aiAuditId2);
   }
 });
 
@@ -10489,6 +10498,8 @@ app.post('/api/inbody/analyze', { preHandler: requireStaff }, async (request, re
   const analysisDocuments = documents.filter(document => inbodyPageNeedsAi(document.original_name, document.content_type));
   const skippedPages = documents.filter(document => !inbodyPageNeedsAi(document.original_name, document.content_type)).map(document => document.original_name);
   if (!analysisDocuments.length) return reply.code(422).send({ error: 'Selecciona la hoja principal o una página BodyHistory 0/1 para analizar' });
+  const cupoInBody = await reservarCupoIA(auth, 'inbody_ai_analysis', '/api/inbody/analyze', { clientId: input.clientId, pages: analysisDocuments.length });
+  if (!cupoInBody) return reply.code(429).send({ error: CUPOS_IA.inbody_ai_analysis.mensaje });
 
   const merged = new Map<string, { documentId: string; deviceModel: string | null; values: Record<string, number>; confidence: Record<string, number>; warnings: string[] }>();
   const pageErrors: string[] = [];
@@ -10513,7 +10524,7 @@ app.post('/api/inbody/analyze', { preHandler: requireStaff }, async (request, re
       pageErrors.push(`${document.original_name}: ${(error as Error).message}`);
     }
   }
-  if (!merged.size) return reply.code(422).send({ error: pageErrors[0] || 'No se encontraron métricas InBody en los archivos' });
+  if (!merged.size) { await liberarCupoIA(cupoInBody); return reply.code(422).send({ error: pageErrors[0] || 'No se encontraron métricas InBody en los archivos' }); }
   for (const measurement of merged.values()) {
     measurement.warnings = [...new Set([...measurement.warnings, ...validateInBodyValues(measurement.values)])];
   }
