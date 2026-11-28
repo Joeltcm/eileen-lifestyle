@@ -7,9 +7,9 @@
 //
 // Nunca se guarda sola: devuelve un borrador que la entrenadora revisa, edita y
 // aprueba. Es su criterio el que asigna una rutina a una persona, no el modelo.
-import { config } from './config.js';
+import { deepseekChat, deepseekReady, jsonFromModel } from './deepseek.js';
 
-export const routineSuggestionsReady = Boolean(config.DEEPSEEK_API_KEY);
+export const routineSuggestionsReady = deepseekReady;
 
 export type CatalogEntry = { name: string; section: string; level?: string | null; machine?: string | null; freeWeight?: string | null };
 export type HistoryEntry = { title: string; assignedOn: string | null; sections: string[] };
@@ -60,9 +60,50 @@ const SECCIONES: Record<string, string> = {
   hit: 'HIT'
 };
 
-function apiError(payload: unknown, status: number) {
-  const cuerpo = payload as { error?: { message?: string } };
-  return new Error(cuerpo?.error?.message || `DeepSeek respondió ${status}`);
+// Catálogo en el formato que lee el modelo: nombre, grupo y equipo.
+function catalogoComoTexto(catalogo: CatalogEntry[]) {
+  return catalogo
+    .map(e => {
+      const libre = e.freeWeight && !/^no aplica/i.test(e.freeWeight) ? `peso libre: ${e.freeWeight}` : '';
+      const maquina = e.machine && !/^no aplica/i.test(e.machine) ? `máquina: ${e.machine}` : '';
+      return `- ${e.name} [${SECCIONES[e.section] || e.section}] (${[maquina, libre].filter(Boolean).join('; ') || 'peso corporal'})`;
+    })
+    .join('\n');
+}
+
+// Pide la rutina al modelo y devuelve su JSON (tolera respuestas envueltas en bloques de código).
+async function pedirRutina(sistema: string, usuario: string) {
+  const contenido = await deepseekChat({
+    model: 'deepseek-chat',
+    temperature: 0.4,
+    response_format: { type: 'json_object' },
+    max_tokens: 2000,
+    messages: [{ role: 'system', content: sistema }, { role: 'user', content: usuario }]
+  });
+  return jsonFromModel(contenido, 'El modelo no devolvió una rutina legible');
+}
+
+// Se filtra contra el catálogo: lo que el modelo se haya inventado no entra.
+function ejerciciosDelCatalogo(cruda: Record<string, unknown>, catalogo: CatalogEntry[]) {
+  const porNombre = new Map(catalogo.map(e => [e.name.toLowerCase(), e]));
+  const propuestos = Array.isArray(cruda.exercises) ? cruda.exercises : [];
+  const descartados: string[] = [];
+  const ejercicios = propuestos.flatMap((item: Record<string, unknown>) => {
+    const nombre = String(item?.name ?? '').trim();
+    const encontrado = porNombre.get(nombre.toLowerCase());
+    if (!encontrado) { if (nombre) descartados.push(nombre); return []; }
+    const series = Number(item?.sets);
+    const bloque = Number(item?.block); const rondas = Number(item?.rounds);
+    return [{
+      name: encontrado.name,
+      sets: Number.isFinite(series) && series >= 1 && series <= 20 ? Math.round(series) : 3,
+      reps: String(item?.reps ?? '').slice(0, 40) || '12',
+      notes: String(item?.notes ?? '').slice(0, 300) || undefined,
+      block: Number.isFinite(bloque) && bloque >= 1 && bloque <= 20 ? Math.round(bloque) : undefined,
+      rounds: Number.isFinite(rondas) && rondas >= 1 && rondas <= 10 ? Math.round(rondas) : undefined
+    }];
+  });
+  return { ejercicios, descartados };
 }
 
 export async function suggestRoutine(entrada: {
@@ -143,75 +184,24 @@ export async function suggestRoutine(entrada: {
     instrucciones.push('La entrenadora pidió repetir los mismos grupos musculares aunque se hayan trabajado hace poco.');
   }
 
-  const catalogoTexto = entrada.catalogo
-    .map(e => {
-      const libre = e.freeWeight && !/^no aplica/i.test(e.freeWeight) ? `peso libre: ${e.freeWeight}` : '';
-      const maquina = e.machine && !/^no aplica/i.test(e.machine) ? `máquina: ${e.machine}` : '';
-      return `- ${e.name} [${SECCIONES[e.section] || e.section}] (${[maquina, libre].filter(Boolean).join('; ') || 'peso corporal'})`;
-    })
-    .join('\n');
+  const catalogoTexto = catalogoComoTexto(entrada.catalogo);
   const historialTexto = entrada.historial.length
     ? entrada.historial.map(h => `- ${h.assignedOn || 'sin fecha'}: ${h.title} → ${h.sections.map(s => SECCIONES[s] || s).join(', ') || 'sin clasificar'}`).join('\n')
     : 'Sin rutinas previas registradas.';
 
-  const respuesta = await fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${config.DEEPSEEK_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: 'deepseek-chat',
-      temperature: 0.4,
-      response_format: { type: 'json_object' },
-      max_tokens: 2000,
-      messages: [
-        { role: 'system', content: instrucciones.join('\n') },
-        {
-          role: 'user',
-          content: [
-            entrada.clienteNombre ? 'Rutina para un cliente.' : 'Rutina sin cliente asignado todavía.',
-            `Lo que pide la entrenadora: ${entrada.descripcion}`,
-            '',
-            'Rutinas recientes de este cliente:',
-            historialTexto,
-            '',
-            'Catálogo disponible (usa estos nombres exactos):',
-            catalogoTexto
-          ].join('\n')
-        }
-      ]
-    }),
-    signal: AbortSignal.timeout(90000)
-  });
+  const cruda = await pedirRutina(instrucciones.join('\n'), [
+    entrada.clienteNombre ? 'Rutina para un cliente.' : 'Rutina sin cliente asignado todavía.',
+    `Lo que pide la entrenadora: ${entrada.descripcion}`,
+    '',
+    'Rutinas recientes de este cliente:',
+    historialTexto,
+    '',
+    'Catálogo disponible (usa estos nombres exactos):',
+    catalogoTexto
+  ].join('\n'));
+  const { ejercicios, descartados } = ejerciciosDelCatalogo(cruda, entrada.catalogo);
 
-  const payload = await respuesta.json().catch(() => ({}));
-  if (!respuesta.ok) throw apiError(payload, respuesta.status);
 
-  const eleccion = (payload as { choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }> }).choices?.[0];
-  if (!eleccion?.message?.content && eleccion?.finish_reason === 'length') {
-    throw new Error('El modelo agotó el presupuesto de tokens antes de escribir la respuesta');
-  }
-  let cruda: Record<string, unknown>;
-  try { cruda = JSON.parse(String(eleccion?.message?.content ?? '')); }
-  catch { throw new Error('El modelo no devolvió una rutina legible'); }
-
-  // Se filtra contra el catálogo: lo que el modelo se haya inventado no entra.
-  const porNombre = new Map(entrada.catalogo.map(e => [e.name.toLowerCase(), e]));
-  const propuestos = Array.isArray(cruda.exercises) ? cruda.exercises : [];
-  const descartados: string[] = [];
-  const ejercicios = propuestos.flatMap((item: Record<string, unknown>) => {
-    const nombre = String(item?.name ?? '').trim();
-    const encontrado = porNombre.get(nombre.toLowerCase());
-    if (!encontrado) { if (nombre) descartados.push(nombre); return []; }
-    const series = Number(item?.sets);
-    const bloque = Number(item?.block); const rondas = Number(item?.rounds);
-    return [{
-      name: encontrado.name,
-      sets: Number.isFinite(series) && series >= 1 && series <= 20 ? Math.round(series) : 3,
-      reps: String(item?.reps ?? '').slice(0, 40) || '12',
-      notes: String(item?.notes ?? '').slice(0, 300) || undefined,
-      block: Number.isFinite(bloque) && bloque >= 1 && bloque <= 20 ? Math.round(bloque) : undefined,
-      rounds: Number.isFinite(rondas) && rondas >= 1 && rondas <= 10 ? Math.round(rondas) : undefined
-    }];
-  });
 
   if (!ejercicios.length) throw new Error('La propuesta no incluyó ningún ejercicio del catálogo. Prueba a describirla de otra forma.');
   normalizarBloques(ejercicios);
@@ -369,13 +359,7 @@ export async function modifyRoutine(entrada: {
 }) {
   if (!routineSuggestionsReady) throw new Error('Falta configurar la clave de DeepSeek');
 
-  const catalogoTexto = entrada.catalogo
-    .map(e => {
-      const libre = e.freeWeight && !/^no aplica/i.test(e.freeWeight) ? `peso libre: ${e.freeWeight}` : '';
-      const maquina = e.machine && !/^no aplica/i.test(e.machine) ? `máquina: ${e.machine}` : '';
-      return `- ${e.name} [${SECCIONES[e.section] || e.section}] (${[maquina, libre].filter(Boolean).join('; ') || 'peso corporal'})`;
-    })
-    .join('\n');
+  const catalogoTexto = catalogoComoTexto(entrada.catalogo);
 
   const instrucciones = [
     'Eres asistente de una entrenadora personal en Panamá. Te da una rutina YA ARMADA y te pide cambios específicos.',
@@ -404,62 +388,18 @@ export async function modifyRoutine(entrada: {
   if (entrada.descripcionActual) rutinaActualObj.description = entrada.descripcionActual;
   const rutinaActualTexto = JSON.stringify(rutinaActualObj);
 
-  const respuesta = await fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${config.DEEPSEEK_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: 'deepseek-chat',
-      temperature: 0.4,
-      response_format: { type: 'json_object' },
-      max_tokens: 2000,
-      messages: [
-        { role: 'system', content: instrucciones.join('\n') },
-        {
-          role: 'user',
-          content: [
-            'Rutina actual:',
-            rutinaActualTexto,
-            '',
-            `Cambios que pide la entrenadora: ${entrada.instruccion}`,
-            '',
-            'Catálogo disponible (usa estos nombres exactos):',
-            catalogoTexto
-          ].join('\n')
-        }
-      ]
-    }),
-    signal: AbortSignal.timeout(90000)
-  });
+  const cruda = await pedirRutina(instrucciones.join('\n'), [
+    'Rutina actual:',
+    rutinaActualTexto,
+    '',
+    `Cambios que pide la entrenadora: ${entrada.instruccion}`,
+    '',
+    'Catálogo disponible (usa estos nombres exactos):',
+    catalogoTexto
+  ].join('\n'));
+  const { ejercicios, descartados } = ejerciciosDelCatalogo(cruda, entrada.catalogo);
 
-  const payload = await respuesta.json().catch(() => ({}));
-  if (!respuesta.ok) throw apiError(payload, respuesta.status);
 
-  const eleccion = (payload as { choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }> }).choices?.[0];
-  if (!eleccion?.message?.content && eleccion?.finish_reason === 'length') {
-    throw new Error('El modelo agotó el presupuesto de tokens antes de escribir la respuesta');
-  }
-  let cruda: Record<string, unknown>;
-  try { cruda = JSON.parse(String(eleccion?.message?.content ?? '')); }
-  catch { throw new Error('El modelo no devolvió una rutina legible'); }
-
-  const porNombre = new Map(entrada.catalogo.map(e => [e.name.toLowerCase(), e]));
-  const propuestos = Array.isArray(cruda.exercises) ? cruda.exercises : [];
-  const descartados: string[] = [];
-  const ejercicios = propuestos.flatMap((item: Record<string, unknown>) => {
-    const nombre = String(item?.name ?? '').trim();
-    const encontrado = porNombre.get(nombre.toLowerCase());
-    if (!encontrado) { if (nombre) descartados.push(nombre); return []; }
-    const series = Number(item?.sets);
-    const bloque = Number(item?.block); const rondas = Number(item?.rounds);
-    return [{
-      name: encontrado.name,
-      sets: Number.isFinite(series) && series >= 1 && series <= 20 ? Math.round(series) : 3,
-      reps: String(item?.reps ?? '').slice(0, 40) || '12',
-      notes: String(item?.notes ?? '').slice(0, 300) || undefined,
-      block: Number.isFinite(bloque) && bloque >= 1 && bloque <= 20 ? Math.round(bloque) : undefined,
-      rounds: Number.isFinite(rondas) && rondas >= 1 && rondas <= 10 ? Math.round(rondas) : undefined
-    }];
-  });
 
   if (!ejercicios.length) throw new Error('La propuesta modificada no incluyó ningún ejercicio del catálogo. Prueba a describirlo de otra forma.');
   normalizarBloques(ejercicios);

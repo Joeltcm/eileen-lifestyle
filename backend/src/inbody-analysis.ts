@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import sharp from 'sharp';
 import { config } from './config.js';
+import { deepseekChat, deepseekReady, jsonFromModel } from './deepseek.js';
 
 const cloudflareReady = Boolean(config.CLOUDFLARE_ACCOUNT_ID && config.CLOUDFLARE_API_TOKEN);
-const deepseekReady = Boolean(config.DEEPSEEK_API_KEY);
 
 export const inbodyAnalysisProvider = config.INBODY_ANALYSIS_PROVIDER;
 export const inbodyAnalysisReady = inbodyAnalysisProvider === 'deepseek' ? deepseekReady : cloudflareReady;
@@ -97,23 +97,15 @@ General rules:
 - For segmental lean analysis, use the matching segment LeanKg plus PercentIdeal and PercentCurrent when both bars are visible. For segmental fat use FatKg and FatPercent. For segmental ECW use the ratio fields.
 - Never return patient name, ID, birth date, diagnosis, recommendations, or medical interpretation.`;
 
-function apiError(payload: unknown, status: number, provider = 'Cloudflare') {
+// Errores de Cloudflare Workers AI (los de DeepSeek los traduce deepseek.ts).
+function apiError(payload: unknown, status: number) {
   const body = payload as { errors?: Array<{ message?: string }>; error?: string | { message?: string } };
   const errorMessage = typeof body?.error === 'string' ? body.error : body?.error?.message;
   const detail = body?.errors?.map(error => error.message).filter(Boolean).join('; ') || errorMessage;
-  if (status === 401 || status === 403) return new Error(provider === 'DeepSeek'
-    ? 'La clave de DeepSeek no es válida o no tiene acceso al modelo de visión'
-    : 'El token de Cloudflare no tiene permiso para Workers AI');
-  return new Error(detail || `${provider} respondió con estado ${status}`);
+  if (status === 401 || status === 403) return new Error('El token de Cloudflare no tiene permiso para Workers AI');
+  return new Error(detail || `Cloudflare respondió con estado ${status}`);
 }
 
-function jsonFromModel(value: unknown) {
-  if (typeof value === 'object' && value !== null) return value;
-  const text = String(value || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-  const start = text.indexOf('{'); const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) throw new Error('El lector no devolvió resultados estructurados');
-  return JSON.parse(text.slice(start, end + 1));
-}
 
 async function cloudflareRequest(path: string, init: RequestInit) {
   if (!cloudflareReady) throw new Error('El análisis de documentos PDF requiere configurar Cloudflare como proveedor alternativo');
@@ -142,27 +134,12 @@ async function extractWithCloudflare(imageUrl: string, fileName = '') {
   });
   const outer = payload.result as { result?: unknown } | undefined;
   const result = (outer?.result ?? outer) as { answer?: unknown; response?: unknown; choices?: Array<{ message?: { content?: unknown } }> } | undefined;
-  return extractionSchema.parse(jsonFromModel(result?.choices?.[0]?.message?.content ?? result?.answer ?? result?.response ?? result));
+  return extractionSchema.parse(jsonFromModel(result?.choices?.[0]?.message?.content ?? result?.answer ?? result?.response ?? result, 'El lector no devolvió resultados estructurados'));
 }
 
-async function deepseekRequest(body: unknown) {
-  if (!deepseekReady) throw new Error('Falta configurar la clave de DeepSeek');
-  const response = await fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${config.DEEPSEEK_API_KEY}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(90000)
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw apiError(payload, response.status, 'DeepSeek');
-  return payload as { choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }> };
-}
 
 async function extractWithDeepSeek(imageUrl: string, fileName = '') {
-  const payload = await deepseekRequest({
+  const contenido = await deepseekChat({
     model: config.DEEPSEEK_VISION_MODEL,
     temperature: 0,
     response_format: { type: 'json_object' },
@@ -182,11 +159,7 @@ async function extractWithDeepSeek(imageUrl: string, fileName = '') {
       }
     ]
   });
-  const choice = payload.choices?.[0];
-  if (!choice?.message?.content && choice?.finish_reason === 'length') {
-    throw new Error('El modelo agotó el presupuesto de tokens antes de escribir la respuesta');
-  }
-  return extractionSchema.parse(jsonFromModel(choice?.message?.content));
+  return extractionSchema.parse(jsonFromModel(contenido, 'El lector no devolvió resultados estructurados'));
 }
 
 export async function extractInBodyImage(imageUrl: string, fileName = '') {
@@ -230,7 +203,7 @@ export async function extractInBodyDocument(body: Buffer, fileName: string, cont
   });
   const outer = payload.result as { result?: unknown } | undefined;
   const result = (outer?.result ?? outer) as { response?: unknown; answer?: unknown; choices?: Array<{ message?: { content?: unknown } }> } | undefined;
-  return extractionSchema.parse(jsonFromModel(result?.choices?.[0]?.message?.content ?? result?.response ?? result?.answer ?? result));
+  return extractionSchema.parse(jsonFromModel(result?.choices?.[0]?.message?.content ?? result?.response ?? result?.answer ?? result, 'El lector no devolvió resultados estructurados'));
 }
 
 function numberValue(value: unknown) {
