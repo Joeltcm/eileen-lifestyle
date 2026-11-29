@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-11-29-v366-clases-del-ciclo', version: 366, date: '29-11-2026', title: 'Clases del ciclo y pausas',
+    items: [
+      { icon: '📅', title: 'Las clases se cuentan del calendario', text: 'La ficha, la lista de clientes y el registro rápido ya no dicen «sesiones disponibles». Ahora muestran cuántas clases dio cada cliente en su ciclo actual (y cuántas tiene agendadas) frente a las de referencia. Las que pasan de la referencia también cuentan.' },
+      { icon: '⏸️', title: 'Pausar un cliente vuelve a funcionar', text: 'Pausar pedía un paquete con clases pendientes y daba error. Ya funciona para cualquier cliente: congela sus clases agendadas y, al reanudar, corre su próximo corte los días que duró la pausa.' }
+    ]
+  },
+  {
     id: '2026-11-27-v365-indicaciones', version: 365, date: '27-11-2026', title: 'Indicaciones en el portal y «Modificar con IA»',
     items: [
       { icon: '📝', title: 'Tus clientes ven cómo hacer cada ejercicio', text: 'En su portal, cada ejercicio de la rutina muestra ahora las indicaciones de ejecución del catálogo, igual que las ves tú.' },

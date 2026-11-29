@@ -1,4 +1,4 @@
-const APP_VERSION = '365';
+const APP_VERSION = '366';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -545,7 +545,7 @@ async function loadData() {
     const latest = history.at(-1);
     const inbodyReviews = clientAssessments.filter(item => item.extraction_status === 'review');
     const serviceMode = client.service_mode || 'standard';
-    return { id: client.id, name: client.full_name, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), creditoPendiente: Number(client.credito_pendiente || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
+    return { id: client.id, name: client.full_name, cicloClases: client.ciclo_clases || null, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), creditoPendiente: Number(client.credito_pendiente || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
   });
   data.invoices = invoices.map(item => ({ id: item.id, clientId: item.client_id, client: item.full_name, billedForSpecified: Boolean(item.auto_generated && item.billed_for_client_id != null), billedForClientId: item.billed_for_client_id || item.client_id, billedFor: item.billed_for_name || item.full_name, packageId: item.package_id || null, coverageApplied: Number(item.coverage_applied || 0), lineItems: Array.isArray(item.line_items) ? item.line_items : [], concept: item.concept, amount: Number(item.amount), paidAmount: Number(item.paid_amount || 0), balance: Number(item.balance_amount ?? (item.source_system ? item.balance : item.status === 'pending' ? item.amount : 0)), due: dateOnly(item.due_on), issued: dateOnly(item.issued_on || item.due_on), billingPeriod: item.billing_period ? dateOnly(item.billing_period) : dateOnly(item.due_on), paidOn: item.confirmed_at ? String(item.confirmed_at).slice(0, 10) : '', method: item.payment_method || 'pending', reference: item.payment_reference, status: item.status, source: item.source_system || 'eileen', invoiceNumber: item.invoice_number || '', externalStatus: item.external_status || '', autoGenerated: item.auto_generated || false, creditInvoice: Boolean(item.credit_invoice), coverageStart: item.coverage_start ? dateOnly(item.coverage_start) : '' }));
   data.packages = packages.map(item => ({ id: item.id, clientId: item.client_id, client: item.full_name, label: item.label, kind: item.kind, total: item.total_sessions, used: item.used_sessions, amount: Number(item.amount), expiresOn: item.expires_on || '', status: item.status === 'active' ? 'confirmed' : item.status === 'pending' ? 'pending' : 'expired', originInvoiceId: item.origin_invoice_id || null, originNumber: item.origin_invoice_number || '', originConcept: item.origin_concept || '', originSource: item.origin_source || '', originStatus: item.origin_status || '', originDate: item.origin_date ? dateOnly(item.origin_date) : '', renovacionPendiente: item.renovacion_pendiente || false, vencidoConSaldo: item.vencido_con_saldo || false, pagoPendiente: item.pago_pendiente || false, purchasedOn: item.purchased_on ? dateOnly(item.purchased_on) : '' }));
@@ -666,25 +666,15 @@ async function colocarReposicion(client) {
 const formatoDiaLargo = fecha => new Intl.DateTimeFormat('es-PA', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Panama' })
   .format(new Date(`${String(fecha).slice(0, 10)}T12:00:00-05:00`));
 
-const saldoDelMes = client => {
-  const pack = data.packages.find(item => item.clientId === client.id && item.status === 'confirmed' && item.kind === 'monthly' && !item.vencidoConSaldo);
-  // La reposición se nombra aparte: son clases que el cliente ya pagó el mes
-  // pasado y que sólo valen esta semana. Sumarlas al total las escondería justo
-  // cuando hay que darles prioridad.
-  const reposicion = data.packages.find(item => item.clientId === client.id && item.status === 'confirmed' && item.kind === 'makeup' && remainingSessions(item) > 0);
-  const extra = reposicion
-    ? `${remainingSessions(reposicion)} por reponer${reposicion.expiresOn ? ` hasta el ${formatoDiaCorto(reposicion.expiresOn)}` : ''} · `
-    : '';
-  if (!pack) return extra;
-  const vence = pack.expiresOn ? ` · vence ${formatoDiaCorto(pack.expiresOn)}` : '';
-  // El saldo se renueva pague o no —no se le cierra la puerta a nadie por un
-  // pago que entra tarde—, pero queda dicho junto a las clases, que es donde
-  // se mira, y no sólo enterrado en cuentas por cobrar.
-  const sinPagar = client.deudaPendiente > 0 ? ' · pago pendiente' : '';
-  return `${extra}${remainingSessions(pack)} de ${pack.total} sesiones${vence}${sinPagar} · `;
-};
+// Clases del ciclo vigente contadas del calendario: no hay bolsa de clases y las que pasan de la referencia también
+// cuentan («5 de 8 clases dadas en este ciclo · 2 agendadas»). Sin factura que cubra hoy no se dice nada.
+function textoClasesDelCiclo(ciclo) {
+  if (!ciclo) return '';
+  const dadas = Number(ciclo.dadas) || 0; const agendadas = Number(ciclo.agendadas) || 0; const referencia = Number(ciclo.referencia) || 0;
+  const base = referencia ? `${dadas} de ${referencia} clases dadas en este ciclo` : `${dadas} ${dadas === 1 ? 'clase dada' : 'clases dadas'} en este ciclo`;
+  return agendadas ? `${base} · ${agendadas} ${agendadas === 1 ? 'agendada' : 'agendadas'}` : base;
+}
 const formatoDiaCorto = fecha => new Intl.DateTimeFormat('es-PA', { day: 'numeric', month: 'short', timeZone: 'America/Panama' }).format(new Date(`${String(fecha).slice(0, 10)}T12:00:00-05:00`));
-const clientPackage = name => data.packages.find(pack => pack.client === name && pack.status === 'confirmed' && remainingSessions(pack) > 0) || data.packages.find(pack => pack.client === name && pack.status === 'pending') || data.packages.find(pack => pack.client === name && pack.status !== 'expired');
 const mondayFor = date => { const monday = new Date(date); monday.setDate(date.getDate() - ((date.getDay() + 6) % 7)); monday.setHours(0, 0, 0, 0); return monday; };
 const addDays = (date, amount) => { const next = new Date(date); next.setDate(next.getDate() + amount); return next; };
 const sessionsBetween = (start, end) => data.sessions.filter(session => session.date >= dateKey(start) && session.date < dateKey(end)).sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
@@ -835,7 +825,6 @@ function renderClients(filter = '') {
     && (!estadoElegido || client.statusRaw === estadoElegido));
 
   const tarjeta = client => {
-    const pack = clientPackage(client.name);
     // Modalidad "no anticipado": entrena a crédito. El saldo se abre igual, pero
     // mientras su cobro no esté pagado se avisa para no confundir clases dadas a
     // crédito con clases ya cobradas. Es la única diferencia frente a anticipado.
@@ -847,10 +836,10 @@ function renderClients(filter = '') {
       : client.serviceMode === 'demo'
       ? `<span class="commercial-label demo-label">DEMO · GRATIS</span><b>${client.demoRoutineLimit == null ? `${client.demoRoutinesUsed} rutinas usadas` : `${client.demoRoutinesUsed} de ${client.demoRoutineLimit} rutinas usadas`}</b><small>${client.demoEndsOn ? `Termina el ${fechaCorta(client.demoEndsOn)}` : 'Sin fecha de término'}</small>`
       : client.billingModel === 'package'
-      ? `<span class="commercial-label package-label">Paquete</span><b>${pack?.status === 'pending' ? 'Pago pendiente' : `${pack ? remainingSessions(pack) : client.sessionsIncluded || 0} sesiones disponibles`}</b><small>${escapeHtml(client.planName || 'Plan por sesiones')} · ${money.format(client.plan)}</small>`
+      ? `<span class="commercial-label package-label">Paquete</span><b>${textoClasesDelCiclo(client.cicloClases) || `Paquete de ${client.sessionsIncluded || 0} clases`}</b><small>${escapeHtml(client.planName || 'Plan por sesiones')} · ${money.format(client.plan)}</small>`
       : client.billingModel === 'single'
       ? `<span class="commercial-label single-label">Sesión suelta</span><b>${escapeHtml(client.planName || 'Sesiones individuales')} · ${money.format(client.plan)}</b><small>Por sesión, sin corte mensual</small>`
-      : `<span class="commercial-label">Mensualidad</span><b>${escapeHtml(client.planName || 'Mensualidad')} · ${money.format(client.plan)}</b><small>${client.catalogPlan != null && Math.abs(client.plan - client.catalogPlan) > 0.009 ? `Precio propio · catálogo ${money.format(client.catalogPlan)} · ` : ''}${saldoDelMes(client)}Corte día ${client.cutoffDay}</small>`;
+      : `<span class="commercial-label">Mensualidad</span><b>${escapeHtml(client.planName || 'Mensualidad')} · ${money.format(client.plan)}</b><small>${client.catalogPlan != null && Math.abs(client.plan - client.catalogPlan) > 0.009 ? `Precio propio · catálogo ${money.format(client.catalogPlan)} · ` : ''}${client.cicloClases ? `${textoClasesDelCiclo(client.cicloClases)} · ` : ''}Corte día ${client.cutoffDay}</small>`;
     return `<article class="client-card"><header><span class="initials">${escapeHtml(initials(client.name))}</span><div><h3>${escapeHtml(client.name)}</h3><small>${escapeHtml(client.goal)}</small></div><span class="status estado-${client.statusRaw}">${client.status}</span></header><p>${client.inbody ? `Último InBody: ${client.inbody.date}` : 'Aún no se ha cargado un InBody.'}${client.portalActive ? ' · Portal activo' : ''}</p>${etiquetaViaje(client.id)}<div class="commercial-summary">${commercial}</div>${alertaCredito}${client.serviceMode !== 'demo' ? movimientosDelCiclo(client) : ''}${client.serviceMode !== 'demo' && data.packages.some(item => item.clientId === client.id && item.status === 'confirmed' && item.kind === 'makeup' && remainingSessions(item) > 0) ? `<button class="secondary wide-button" data-colocar-reposicion="${client.id}" style="margin-top:9px">Colocar reposición</button>` : ''}<div class="mini-data">${client.inbody ? `<div><b>${client.inbody.weight} kg</b><span>Peso</span></div><div><b>${client.inbody.smm} kg</b><span>Músculo</span></div><div><b>${client.inbody.pbf}%</b><span>Grasa</span></div>` : `<div><b>—</b><span>Evaluación pendiente</span></div>`}</div><div class="client-actions"><button class="secondary" data-client="${client.id}">Ver expediente</button><button class="secondary" data-edit-client="${client.id}">Editar</button><button class="secondary" data-inbody="${client.id}">+ InBody</button></div></article>`;
   };
 
@@ -2814,7 +2803,7 @@ async function renderDailyLog(date) {
         const cumplida = Boolean(row.session_id) && Number(row.completion_percent) > 0;
         return `<label class="daily-item${agendada ? ' locked' : ''}">
           <input type="checkbox" data-daily-client="${row.client_id}" ${cumplida ? 'checked' : ''} ${agendada ? 'disabled' : ''} />
-          <span class="daily-name"><b>${escapeHtml(row.full_name)}</b><small>${agendada ? `Sesión agendada${row.routine_title ? `: ${escapeHtml(row.routine_title)}` : ''} · se marca desde la agenda` : row.billing_model === 'package' ? `${row.available_sessions} sesiones disponibles` : row.billing_model === 'monthly' && Number(row.available_sessions) ? `Mensualidad · ${row.available_sessions} sesiones disponibles` : 'Mensualidad'}</small></span>
+          <span class="daily-name"><b>${escapeHtml(row.full_name)}</b><small>${agendada ? `Sesión agendada${row.routine_title ? `: ${escapeHtml(row.routine_title)}` : ''} · se marca desde la agenda` : textoClasesDelCiclo(row.ciclo_clases) || (row.billing_model === 'package' ? 'Paquete' : 'Mensualidad')}</small></span>
         </label>`;
       }).join('')}</div>
       <button class="primary wide-button" id="daily-save">Guardar entrenamientos</button>`;
@@ -4705,11 +4694,11 @@ function photoUploader(client) {
 
 function pausePackageDialog(client) {
   const box = document.createElement('div');
-  box.innerHTML = `<form id="pause-package-form"><p class="eyebrow">PAUSA DE PAQUETE</p><h2>Pausar paquete</h2><p class="form-summary">${escapeHtml(client.name)} · El saldo y el vencimiento quedarán congelados.</p><label>Fecha inicial<input name="startsOn" type="date" value="${dateKey(new Date())}" required /><small>No puede ser una fecha futura.</small></label><label>Fecha prevista de fin <span style="color:#8c6f7d">(opcional)</span><input name="endsOn" type="date" /><small>Recibirás un recordatorio dos días antes. Déjala vacía para una pausa indefinida.</small></label><label>Justificación<textarea name="reason" rows="3" maxlength="300" placeholder="Ej. viaje, lesión o acuerdo con la entrenadora"></textarea></label><button class="primary wide-button">Confirmar pausa</button></form>`;
+  box.innerHTML = `<form id="pause-package-form"><p class="eyebrow">PAUSA</p><h2>Pausar cliente</h2><p class="form-summary">${escapeHtml(client.name)} · Sus clases agendadas quedan en pausa y, al reanudar, su próximo corte se corre los días que dure la pausa.</p><label>Fecha inicial<input name="startsOn" type="date" value="${dateKey(new Date())}" required /><small>No puede ser una fecha futura.</small></label><label>Fecha prevista de fin <span style="color:#8c6f7d">(opcional)</span><input name="endsOn" type="date" /><small>Recibirás un recordatorio dos días antes. Déjala vacía para una pausa indefinida.</small></label><label>Justificación<textarea name="reason" rows="3" maxlength="300" placeholder="Ej. viaje, lesión o acuerdo con la entrenadora"></textarea></label><button class="primary wide-button">Confirmar pausa</button></form>`;
   openModal(box, true);
   box.querySelector('form').addEventListener('submit', async event => {
     event.preventDefault(); const form = event.currentTarget; const button = form.querySelector('button'); button.disabled = true;
-    try { await api(`/api/clients/${client.id}/package-pause`, { method: 'POST', body: { startsOn: form.elements.startsOn.value, endsOn: form.elements.endsOn.value || undefined, reason: form.elements.reason.value || undefined } }); modal.close(); await loadData(); renderAll(); toast('Paquete pausado: clases y vencimiento congelados'); clientDetail(client.id); }
+    try { await api(`/api/clients/${client.id}/package-pause`, { method: 'POST', body: { startsOn: form.elements.startsOn.value, endsOn: form.elements.endsOn.value || undefined, reason: form.elements.reason.value || undefined } }); modal.close(); await loadData(); renderAll(); toast('Cliente en pausa: sus clases agendadas quedan congeladas'); clientDetail(client.id); }
     catch (error) { toast(error.message, true); button.disabled = false; }
   });
 }
@@ -5021,7 +5010,6 @@ function contractEditor(client, existing = null) {
 function clientDetail(id) {
   const client = data.clients.find(item => item.id === id); const inbody = client.inbody;
   const esDemo = client.serviceMode === 'demo';
-  const pack = clientPackage(client.name);
   const pagador = client.paysForMeId ? data.clients.find(item => item.id === client.paysForMeId) : null;
   const dependientes = data.clients.filter(item => item.paysForMeId === client.id);
   const notaPago = pagador ? `<br><span class="pago-nota">Paga ${escapeHtml(pagador.name)}</span>`
@@ -5031,7 +5019,7 @@ function clientDetail(id) {
     : esDemo
     ? `DEMO · gratis · ${client.demoRoutinesUsed || 0}${client.demoRoutineLimit == null ? '' : ` de ${client.demoRoutineLimit}`} rutinas usadas`
     : client.billingModel === 'package'
-    ? `${client.planName || pack?.label || `Paquete ${client.sessionsIncluded || 0} sesiones`} · ${pack ? remainingSessions(pack) : client.sessionsIncluded || 0} disponibles · ${money.format(client.plan)}`
+    ? `${client.planName || `Paquete ${client.sessionsIncluded || 0} sesiones`} · ${textoClasesDelCiclo(client.cicloClases) || `${client.sessionsIncluded || 0} clases de referencia`} · ${money.format(client.plan)}`
     : client.billingModel === 'single'
     ? `${client.planName || 'Sesiones individuales'} · ${money.format(client.plan)} por sesión`
     : client.paymentMode === 'no_anticipado'
@@ -5053,9 +5041,9 @@ function clientDetail(id) {
     box.querySelectorAll('.declarative-billing, #client-travel').forEach(node => { node.previousElementSibling?.remove(); node.remove(); });
     detailActions?.querySelectorAll('#edit-client-plan, #client-report').forEach(button => button.remove());
   }
-  const pauseButton = document.createElement('button'); pauseButton.className = 'secondary wide-button'; pauseButton.textContent = client.pauseId ? 'Reanudar paquete' : 'Pausar paquete';
+  const pauseButton = document.createElement('button'); pauseButton.className = 'secondary wide-button'; pauseButton.textContent = client.pauseId ? 'Reanudar cliente' : 'Pausar cliente';
   if (!esDemo) detailActions?.appendChild(pauseButton);
-  pauseButton.onclick = async () => { try { if (client.pauseId) { await api(`/api/client-pauses/${client.pauseId}/resume`, { method: 'POST' }); toast('Paquete reactivado y vencimiento extendido'); await loadData(); renderAll(); modal.close(); clientDetail(client.id); } else pausePackageDialog(client); } catch (error) { toast(error.message, true); } };
+  pauseButton.onclick = async () => { try { if (client.pauseId) { await api(`/api/client-pauses/${client.pauseId}/resume`, { method: 'POST' }); toast('Pausa terminada: su próximo corte se corrió los días de la pausa'); await loadData(); renderAll(); modal.close(); clientDetail(client.id); } else pausePackageDialog(client); } catch (error) { toast(error.message, true); } };
   const action = id => box.querySelector(`#${id}`);
   action('open-scan')?.addEventListener('click', () => inbodyImport(client));
   action('edit-client-contact')?.addEventListener('click', () => editClient(client));

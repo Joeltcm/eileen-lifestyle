@@ -2293,6 +2293,7 @@ app.get('/api/clients', { preHandler: requireStaff }, async request => {
   return sql`
     SELECT c.*, p.name AS plan_name, p.price AS plan_catalog_price, p.sessions_included, p.validity_days, p.service_type, p.routines_per_month,
       COALESCE((SELECT sum(total_sessions - used_sessions) FROM session_packages sp WHERE sp.client_id = c.id AND sp.status = 'active' AND (sp.expires_on IS NULL OR sp.expires_on >= current_date)), 0)::integer AS available_sessions,
+      ${clasesDelCicloSql('c')} AS ciclo_clases,
       COALESCE((SELECT count(*) FROM (
         SELECT COALESCE(r.root_routine_id, r.id) AS root_id
         FROM routine_deliveries d JOIN routines r ON r.id = d.routine_id WHERE d.client_id = c.id
@@ -2382,7 +2383,9 @@ app.post('/api/clients', { preHandler: requireStaff }, async (request, reply) =>
           await transaction`UPDATE clients SET monthly_session_target = ${selectedPlan.sessions_included} WHERE id = ${client.id}`;
         }
         await transaction`INSERT INTO memberships (client_id, amount, renewal_day) VALUES (${client.id}, ${standardPrice}, ${input.cutoffDay})`;
-      } else if (packageSessions) {
+      } else if (packageSessions && billingEngine.legacyWrites) {
+        // Sistema anterior: el paquete abría una bolsa de clases. Con la facturación nueva no hay bolsa (D-14):
+        // las clases se cuentan del calendario dentro del ciclo de su factura.
         const expiresOn = vencePaqueteDesde(new Date());
         const [pack] = await transaction`INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on) VALUES (${client.id}, ${selectedPlan?.name || `Paquete ${packageSessions} sesiones`}, ${packageSessions}, ${standardPrice}, ${expiresOn}) RETURNING id`;
         if (billingEngine.legacyWrites) await transaction`INSERT INTO invoices (client_id, package_id, concept, amount, due_on) VALUES (${client.id}, ${pack.id}, 'Paquete de sesiones', ${standardPrice}, current_date)`;
@@ -3724,7 +3727,7 @@ app.patch('/api/clients/:id/plan', { preHandler: requireStaff }, async (request,
       // sólo adelanta el saldo para poder descontar clases desde ya. Nace activo
       // igual que en la generación (la mensualidad se paga por adelantado), y se
       // descuentan las clases ya dadas del ciclo.
-      if (plan.sessions_included) {
+      if (billingEngine.legacyWrites && plan.sessions_included) {
         const [ciclo] = await transaction`SELECT inicio_ciclo(${input.cutoffDay})::text AS inicio`;
         const inicio = String(ciclo.inicio).slice(0, 10);
         const vence = corteSiguiente(mediodiaEnPanama(inicio), input.cutoffDay).toISOString().slice(0, 10);
@@ -3754,6 +3757,11 @@ app.patch('/api/clients/:id/plan', { preHandler: requireStaff }, async (request,
       // anterior seguiría midiendo el cumplimiento contra algo ya no pactado.
       if (plan.billing_model === 'single') {
         await transaction`UPDATE clients SET monthly_session_target = NULL WHERE id = ${id}`;
+        await actualizarFacturasFuturasPorCorte(transaction, id, input.cutoffDay);
+        return client;
+      }
+      // Sin bolsa de clases fuera del sistema anterior (D-14): el paquete se factura desde su línea del plan de facturación.
+      if (!billingEngine.legacyWrites) {
         await actualizarFacturasFuturasPorCorte(transaction, id, input.cutoffDay);
         return client;
       }
@@ -6406,17 +6414,17 @@ app.post('/api/clients/:id/package-pause', { preHandler: requireStaff }, async (
       WHERE client_id = ${clientId} AND status = 'active' AND used_sessions < total_sessions
         AND (${input.packageId || null}::uuid IS NULL OR id = ${input.packageId || null})
       ORDER BY expires_on ASC NULLS LAST, purchased_on DESC LIMIT 1 FOR UPDATE`;
-    if (!pack) return { error: 'No hay un paquete activo con clases pendientes para pausar', code: 409 };
+    // Con la facturación nueva no hay saldo de clases (D-14) y exigirlo dejaba a todos sin poder pausar.
     const [recurrence] = input.recurrenceId
       ? await transaction`SELECT id FROM session_recurrences WHERE id = ${input.recurrenceId} AND client_id = ${clientId} AND active FOR UPDATE`
       : await transaction`SELECT id FROM session_recurrences WHERE client_id = ${clientId} AND active ORDER BY created_at DESC LIMIT 1 FOR UPDATE`;
     const [pause] = await transaction`INSERT INTO client_package_pauses (client_id, package_id, recurrence_id, starts_on, ends_on, carried_sessions, reason, created_by)
-      VALUES (${clientId}, ${pack.id}, ${recurrence?.id || null}, ${startsOn}::date, ${input.endsOn || null}::date, ${Number(pack.total_sessions) - Number(pack.used_sessions)}, ${input.reason || null}, ${auth.sub}) RETURNING *`;
+      VALUES (${clientId}, ${pack?.id ?? null}, ${recurrence?.id || null}, ${startsOn}::date, ${input.endsOn || null}::date, ${pack ? Number(pack.total_sessions) - Number(pack.used_sessions) : 0}, ${input.reason || null}, ${auth.sub}) RETURNING *`;
     await transaction`UPDATE clients SET status = 'paused', updated_at = now() WHERE id = ${clientId}`;
     await transaction`UPDATE memberships SET status = 'paused' WHERE client_id = ${clientId} AND status = 'active'`;
     await transaction`UPDATE sessions SET paused_hold = true, updated_at = now()
       WHERE client_id = ${clientId} AND status = 'scheduled' AND starts_at >= now()`;
-    return { pause, package: pack };
+    return { pause, package: pack ?? null };
   });
   if ('error' in result) return reply.code(result.code || 400).send({ error: result.error });
   return reply.code(201).send(result);
@@ -6994,6 +7002,7 @@ app.get('/api/trainings/daily', { preHandler: requireStaff }, async request => {
   return sql`
     SELECT c.id AS client_id, c.full_name, c.status, c.billing_model,
       COALESCE((SELECT sum(total_sessions - used_sessions) FROM session_packages sp WHERE sp.client_id = c.id AND sp.status = 'active' AND (sp.expires_on IS NULL OR sp.expires_on >= current_date)), 0)::integer AS available_sessions,
+      ${clasesDelCicloSql('c')} AS ciclo_clases,
       s.id AS session_id, s.status AS session_status, s.completion_percent, s.quick_logged,
       COALESCE(r.title, '') AS routine_title
     FROM clients c
@@ -7459,6 +7468,24 @@ function corteAnterior(inicio: Date, diaDeCorte: number): Date {
 // el ciclo 15→15, no 17→17. El corte manda —está en la configuración del
 // cliente— y el pago sólo lo salda. Devuelve inicio (corte anterior) y vence
 // (corte siguiente).
+// Clases del ciclo vigente contadas del CALENDARIO: no hay bolsa de clases (D-14) y las que pasan de la referencia
+// también cuentan. El ciclo es el de la última factura de mensualidad o paquete (no anulada) con una línea para esa
+// persona; el día de inicio es del ciclo anterior y el de fin de este, igual que en Asistencia por corte. Sin factura
+// que cubra hoy devuelve null. La referencia (clases estimadas) es solo orientativa.
+function clasesDelCicloSql(clientAlias: string) {
+  const c = sql(clientAlias);
+  const dia = sql`(s.starts_at AT TIME ZONE 'America/Panama')::date`;
+  const hoy = sql`(now() AT TIME ZONE 'America/Panama')::date`;
+  return sql`(SELECT json_build_object('inicio', ci.cycle_start::text, 'fin', ci.cycle_end::text, 'referencia', ci.referencia,
+      'dadas', (SELECT count(*)::int FROM sessions s WHERE s.client_id = ${c}.id AND s.status = 'completed' AND ${dia} > ci.cycle_start AND ${dia} <= ci.cycle_end),
+      'agendadas', (SELECT count(*)::int FROM sessions s WHERE s.client_id = ${c}.id AND s.status = 'scheduled' AND ${dia} > ci.cycle_start AND ${dia} <= ci.cycle_end))
+    FROM (SELECT bi.cycle_start, bi.cycle_end, COALESCE(bl.sessions_reference, ${c}.monthly_session_target) AS referencia
+      FROM billing_invoices bi JOIN billing_invoice_lines bl ON bl.invoice_id = bi.id AND bl.line_type = 'plan'
+      WHERE bl.beneficiary_client_id = ${c}.id AND bi.status <> 'anulada' AND bi.kind IN ('mensual', 'paquete')
+        AND bi.cycle_start < ${hoy} AND bi.cycle_end >= ${hoy}
+      ORDER BY bi.cycle_start DESC, bi.number DESC LIMIT 1) ci)`;
+}
+
 function cicloDelCorte(referencia: string | Date, diaDeCorte: number): { inicio: string; vence: string } {
   const ref = mediodiaEnPanama(referencia);
   const inicio = corteAnterior(ref, diaDeCorte);
@@ -9252,7 +9279,7 @@ async function portalDemoSummary(client: Record<string, any>) {
     WITH deliveries AS (
       SELECT d.*, lead(d.sent_at) OVER (PARTITION BY d.client_id, COALESCE(r.root_routine_id, r.id) ORDER BY d.sent_at) AS next_sent_at,
         COALESCE(ra.due_on, d.due_on) AS effective_due_on,
-        o.status AS offer_status, o.origin AS offer_origin, s.credit_charge, s.package_debited
+        o.status AS offer_status, o.origin AS offer_origin, s.credit_charge, s.cancellation_resolution
       FROM routine_deliveries d JOIN routines r ON r.id = d.routine_id
       LEFT JOIN session_routine_offers o ON o.id = d.offer_id
       LEFT JOIN sessions s ON s.id = o.session_id
@@ -9278,7 +9305,7 @@ async function portalDemoSummary(client: Record<string, any>) {
         WHEN d.offer_status = 'expired' OR (d.effective_due_on IS NOT NULL AND d.effective_due_on < ${hoy}::date) THEN 'expired' ELSE 'active' END AS delivery_status,
       CASE WHEN d.effective_due_on IS NULL THEN NULL ELSE GREATEST(0, d.effective_due_on - ${hoy}::date)::int END AS days_remaining,
       CASE WHEN d.offer_status = 'expired' AND d.credit_charge THEN 'credit'
-        WHEN d.offer_status = 'expired' AND d.package_debited THEN 'monthly' ELSE NULL END AS expiration_billing
+        WHEN d.offer_status = 'expired' AND d.cancellation_resolution = 'debit' THEN 'monthly' ELSE NULL END AS expiration_billing
     FROM deliveries d
     LEFT JOIN LATERAL (
       SELECT rc.completed_on, rc.completion_percent FROM routine_completions rc
@@ -9446,7 +9473,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
       WITH deliveries AS (
         SELECT d.*, lead(d.sent_at) OVER (PARTITION BY d.client_id, d.routine_id ORDER BY d.sent_at) AS next_sent_at,
           o.status AS offer_status, o.origin AS offer_origin, o.session_id,
-          s.starts_at AS class_starts_at, s.credit_charge, s.package_debited,
+          s.starts_at AS class_starts_at, s.credit_charge, s.cancellation_resolution,
           CASE WHEN d.offer_id IS NOT NULL THEN (s.starts_at AT TIME ZONE 'America/Panama')::date ELSE COALESCE(actual.due_on, d.due_on) END AS effective_due_on
         FROM routine_deliveries d
         LEFT JOIN session_routine_offers o ON o.id = d.offer_id
@@ -9490,7 +9517,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
         END::int AS days_remaining,
         CASE
           WHEN d.offer_status = 'expired' AND d.credit_charge THEN 'credit'
-          WHEN d.offer_status = 'expired' AND d.package_debited THEN 'monthly'
+          WHEN d.offer_status = 'expired' AND d.cancellation_resolution = 'debit' THEN 'monthly'
           ELSE NULL
         END AS expiration_billing
       FROM deliveries d
