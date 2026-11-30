@@ -74,6 +74,15 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-11-29-v367-sin-saldos', version: 367, date: '29-11-2026', title: 'Adiós a los saldos de clases',
+    items: [
+      { icon: '✅', title: 'Marcar una clase ya no habla de saldos', text: 'Al marcar una clase como realizada o no cumplida ya no sale el aviso de que no había saldo que descontar. Las clases se cuentan del calendario en su ciclo.' },
+      { icon: '🗂️', title: 'Un expediente más limpio', text: 'Se quitó del expediente la sección de saldo de sesiones, junto con renovar o reprogramar paquetes y colocar reposiciones: eran del sistema anterior y ya no se usaban.' },
+      { icon: '▶️', title: 'Reactivar a alguien en pausa, de una vez', text: 'Pasar a un cliente a «Activo» desde Editar ahora termina su pausa igual que «Reanudar cliente». Y al reanudar, sus clases de ese mismo día también dejan de verse «Reservado (En Pausa)».' },
+      { icon: '🔔', title: 'Vuelve el aviso de fin de pausa', text: 'Dos días antes de que termine la pausa de un cliente te llega otra vez el recordatorio. Se había dejado de enviar sin que nadie lo notara.' }
+    ]
+  },
+  {
     id: '2026-11-29-v366-clases-del-ciclo', version: 366, date: '29-11-2026', title: 'Clases del ciclo y pausas',
     items: [
       { icon: '📅', title: 'Las clases se cuentan del calendario', text: 'La ficha, la lista de clientes y el registro rápido ya no dicen «sesiones disponibles». Ahora muestran cuántas clases dio cada cliente en su ciclo actual (y cuántas tiene agendadas) frente a las de referencia. Las que pasan de la referencia también cuentan.' },
@@ -343,7 +352,7 @@ const helpTopics = [
         { text: 'Guarda. La clase aparece en el calendario; te avisamos si choca con otra.' }
       ]),
       helpSteps('Marcar quién entrenó', [
-        { text: 'Abre la clase en la agenda y toca «Cumplió» cuando se dé. Cada marca cuenta en su cumplimiento y descuenta una clase de su plan.' },
+        { text: 'Abre la clase en la agenda y toca «Cumplió» cuando se dé. Cada marca cuenta en su cumplimiento y en las clases de su ciclo.' },
         { text: 'Si no vino, usa «Cancelar clase» y elige qué pasó (se reprograma, rutina, o se cancela). Más abajo está el resumen.' },
         { text: '«Entrenamientos de hoy» te deja marcar a varias personas de una sola vez.' },
         { text: 'Una clase sin marcar sigue pendiente: la campanita te lo recuerda cuando ya terminó.' }
@@ -354,10 +363,10 @@ const helpTopics = [
       ]),
       helpP('**Horarios fijos** lista los horarios que se repiten y te deja detenerlos cuando alguien ya no entrena. **Mi horario** es donde dices en qué turnos trabajas, para que la agenda no ofrezca huecos que no tienes.'),
       helpTable(['Si el cliente cancela…', 'Qué pasa'], [
-        ['Se reprogramará a otro día', 'No afecta su cumplimiento. La clase nueva descuenta cuando se dé.'],
+        ['Se reprogramará a otro día', 'No afecta su cumplimiento. La clase nueva cuenta cuando se dé.'],
         ['Propones una rutina en lugar de la clase', 'Si la cumple ese mismo día, cuenta como clase dada. Si no, la clase se da por perdida.'],
-        ['Cancela sin reprogramar ni rutina', 'Cuenta como incumplida y se le descuenta una clase de su plan.'],
-        ['Cancelas tú', 'No toca su cumplimiento ni su saldo. Puedes reponerla.']
+        ['Cancela sin reprogramar ni rutina', 'Cuenta como incumplida y la clase se da por perdida en su ciclo.'],
+        ['Cancelas tú', 'No toca su cumplimiento. Puedes reponerla.']
       ]),
       helpNote('La guía completa, con los casos de crédito y de viaje, está en el botón «ⓘ Cómo funcionan las cancelaciones» de la agenda.'),
       helpSteps('Ver el cumplimiento', [

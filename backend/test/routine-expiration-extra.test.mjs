@@ -1,4 +1,4 @@
-// Expiración de la rutina ofrecida por cancelación de la clienta: descuento del plan mensual o cargo a crédito, sin duplicar, y lo que ve la clienta en su historial.
+// Expiración de la rutina ofrecida por cancelación de la clienta: la clase se pierde (o se carga a crédito), sin duplicar, y lo que ve la clienta en su historial.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -19,39 +19,32 @@ before(async () => {
 }, { timeout: 90_000 });
 after(async () => { await db?.end({ timeout: 1 }).catch(() => {}); await servidor?.parar(); });
 
-async function escenario(nombre, { credito = false, origen = 'client', conPaquete = !credito } = {}) {
+async function escenario(nombre, { credito = false, origen = 'client' } = {}) {
   const alta = await api.post('/api/clients', credito ? { fullName: nombre, cutoffDay: 1, email: `${nombre.toLowerCase().replace(/\W+/g, '')}@prueba.test`, paymentMode: 'no_anticipado', creditSessionPrice: 25 } : { fullName: nombre, cutoffDay: 1, email: `${nombre.toLowerCase().replace(/\W+/g, '')}@prueba.test` });
   assert.equal(alta.estado, 201, JSON.stringify(alta.datos));
   const c = alta.datos.id;
-  let paquete = null;
-  if (conPaquete) {
-    paquete = (await api.post('/api/packages', { clientId: c, totalSessions: 12, amount: 300, dueOn: dia(0), kind: 'monthly' })).datos;
-    await db`UPDATE session_packages SET status = 'active' WHERE id = ${paquete.id}`;
-  }
   const r = (await api.post('/api/routines', { title: `Rutina ${nombre}`, sessionsPerWeek: 2, clientId: c, dueOn: dia(5), exercises: [E('Sentadilla'), E('Plancha')] })).datos;
   const sesion = (await api.post('/api/sessions', { clientId: c, startsAt: aHora(dia(0), '23:00'), durationMinutes: 45, mode: 'Presencial' })).datos.id;
   const oferta = await api.post(`/api/sessions/${sesion}/routine-offer`, { routineId: r.id, origin: origen });
   assert.equal(oferta.estado, 201, JSON.stringify(oferta.datos));
   const acceso = await api.post(`/api/auth/access-link/${String((await api.post(`/api/clients/${c}/access-link`, {})).datos.url).split('acceso=')[1]}`, { password: 'clave-del-portal-larga' });
   const portal = cliente(servidor.base); portal.usarToken(acceso.datos.token);
-  return { c, r, sesion, paquete, portal };
+  return { c, r, sesion, portal };
 }
 const pasarElDia = sesion => db`UPDATE sessions SET starts_at = starts_at - interval '2 days' WHERE id = ${sesion}`;
 const vencer = async () => api.post('/api/maintenance/vencer-ofertas-rutina', {});
 
-test('A) plan mensual: al vencer la oferta de la clienta se descuenta UNA sesión, la clase queda cancelada por la clienta, y repetir no descuenta de nuevo', async () => {
-  const { sesion, paquete, portal } = await escenario('Mensual');
-  const antes = (await db`SELECT used_sessions FROM session_packages WHERE id = ${paquete.id}`)[0].used_sessions;
+test('A) plan mensual: al vencer la oferta de la clienta la clase queda perdida por la clienta (sin bolsa de clases), una sola vez', async () => {
+  const { c, sesion, portal } = await escenario('Mensual');
   await pasarElDia(sesion);
   const v1 = await vencer(); assert.ok(v1.estado < 300, JSON.stringify(v1.datos));
-  const [s] = await db`SELECT status, cancelled_by, cancellation_kind, package_debited, credit_charge FROM sessions WHERE id = ${sesion}`;
-  assert.deepEqual([s.status, s.cancelled_by, s.cancellation_kind, s.package_debited, s.credit_charge], ['cancelled', 'client', 'not_rescheduled', true, false]);
-  assert.equal((await db`SELECT used_sessions FROM session_packages WHERE id = ${paquete.id}`)[0].used_sessions, antes + 1);
+  const [s] = await db`SELECT status, cancelled_by, cancellation_kind, cancellation_resolution, package_debited, credit_charge FROM sessions WHERE id = ${sesion}`;
+  assert.deepEqual([s.status, s.cancelled_by, s.cancellation_kind, s.cancellation_resolution, s.package_debited, s.credit_charge], ['cancelled', 'client', 'not_rescheduled', 'debit', false, false]);
   await vencer(); await portal.get('/api/portal/summary'); await api.get('/api/notifications'); await vencer();
-  assert.equal((await db`SELECT used_sessions FROM session_packages WHERE id = ${paquete.id}`)[0].used_sessions, antes + 1, 'no se descuenta dos veces');
+  assert.equal((await db`SELECT count(*)::int AS n FROM session_packages WHERE client_id = ${c}`)[0].n, 0, 'no se abre ni descuenta ninguna bolsa');
   const avisos = (await api.get('/api/notifications')).datos.filter(a => /expirada/i.test(a.title));
   assert.equal(avisos.length, 1, `un solo aviso de expiración en la campanita (hay ${avisos.length})`);
-  assert.match(avisos[0].body, /no cumplida/); assert.match(avisos[0].body, /plan mensual/);
+  assert.match(avisos[0].body, /no cumplida/); assert.doesNotMatch(avisos[0].body, /saldo/);
 });
 
 test('B) a crédito: al vencer se registra el cargo de UNA clase en la factura de crédito, una sola vez', async () => {
@@ -78,7 +71,7 @@ test('C) la oferta de EILEEN no se penaliza al vencer; la cumplida a tiempo tamp
 });
 
 test('D) el historial de la clienta: lo que ve (sin versiones ni traslados), y el vencimiento sigue la fecha límite ACTUAL, no la de cuando se envió', async () => {
-  const { c, r, portal } = await escenario('Historial', { conPaquete: false });
+  const { c, r, portal } = await escenario('Historial');
   // 1) la fecha límite se alarga después del envío: no debe aparecer expirada
   await db`UPDATE routine_assignments SET due_on = ${dia(-2)}::date WHERE routine_id = ${r.id}`;
   await db`UPDATE routine_deliveries SET due_on = ${dia(-2)}::date WHERE routine_id = ${r.id}`;           // como estaba al enviarse (ya vencida)
@@ -94,27 +87,24 @@ test('D) el historial de la clienta: lo que ve (sin versiones ni traslados), y e
   assert.ok(historial.every(x => x.routine_version == null), 'la clienta no ve números de versión');
 });
 
-test('F) viaje sin rutina confirmada: a crédito la clase queda cobrable (una vez); con plan mensual sigue descontando y no es cobrable', async () => {
+test('F) viaje sin rutina confirmada: a crédito la clase queda cobrable (una vez); con plan mensual se pierde y no es cobrable', async () => {
   const hace2 = dia(-2);
   const caso = async nombre => {
     const credito = nombre === 'Viaje credito';
     const alta = await api.post('/api/clients', credito ? { fullName: nombre, cutoffDay: 1, email: 'viajecredito@prueba.test', paymentMode: 'no_anticipado', creditSessionPrice: 25 } : { fullName: nombre, cutoffDay: 1, email: 'viajemensual@prueba.test' });
     assert.equal(alta.estado, 201, JSON.stringify(alta.datos));
     const c = alta.datos.id;
-    let paquete = null;
-    if (!credito) { paquete = (await api.post('/api/packages', { clientId: c, totalSessions: 12, amount: 300, dueOn: dia(0), kind: 'monthly' })).datos; await db`UPDATE session_packages SET status = 'active' WHERE id = ${paquete.id}`; }
     const viaje = (await api.post(`/api/clients/${c}/travel`, { startsOn: dia(-3), endsOn: dia(5), destination: 'Lisboa' })).datos.id;
     const sesion = (await api.post('/api/sessions', { clientId: c, startsAt: aHora(hace2, '09:00'), durationMinutes: 45, mode: 'Presencial' })).datos.id;
     await db`UPDATE client_travel SET created_at = now() - interval '3 days' WHERE id = ${viaje}`;
-    return { c, sesion, paquete };
+    return { c, sesion };
   };
   const cred = await caso('Viaje credito'); const mens = await caso('Viaje mensual');
   assert.equal((await vencer()).datos.porViaje, 2);
   const [sc] = await db`SELECT status, cancelled_by, credit_charge, package_debited FROM sessions WHERE id = ${cred.sesion}`;
   assert.deepEqual([sc.status, sc.cancelled_by, sc.credit_charge, sc.package_debited], ['cancelled', 'client', true, false]);
-  const [sm] = await db`SELECT status, credit_charge, package_debited FROM sessions WHERE id = ${mens.sesion}`;
-  assert.deepEqual([sm.status, sm.credit_charge, sm.package_debited], ['cancelled', false, true]);
-  assert.equal((await db`SELECT used_sessions FROM session_packages WHERE id = ${mens.paquete.id}`)[0].used_sessions, 1);
+  const [sm] = await db`SELECT status, cancellation_resolution, credit_charge, package_debited FROM sessions WHERE id = ${mens.sesion}`;
+  assert.deepEqual([sm.status, sm.cancellation_resolution, sm.credit_charge, sm.package_debited], ['cancelled', 'debit', false, false]);
   await vencer(); await vencer();
   assert.equal((await db`SELECT count(*)::int AS n FROM sessions WHERE client_id = ${cred.c} AND credit_charge = true`)[0].n, 1, 'una sola clase cobrable');
 });
@@ -142,7 +132,7 @@ test('G) aviso previo a la clienta: solo ofertas de ELLA, de HOY, desde las 19:0
 });
 
 test('H) historial de la clienta: asignación y enlace de la MISMA rutina el mismo día con la misma fecha límite son UN solo envío; otro día sí cuenta aparte; la hora reconstruida no se muestra', async () => {
-  const { c, r, portal } = await escenario('Doble envio', { conPaquete: false });
+  const { c, r, portal } = await escenario('Doble envio');
   // escenario() deja una oferta; aquí interesan los envíos ordinarios de la rutina: se parte de cero.
   await db`DELETE FROM routine_deliveries WHERE client_id = ${c}`;
   const envio = (tipo, cuando, extra = {}) => db`

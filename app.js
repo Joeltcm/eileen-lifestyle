@@ -1,4 +1,4 @@
-const APP_VERSION = '366';
+const APP_VERSION = '367';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -57,7 +57,7 @@ if (authToken && !localStorage.getItem(authKey)) {
   localStorage.removeItem(legacyAuthKey);
 }
 let currentUser = null;
-let data = { travel: [], clients: [], invoices: [], packages: [], sessions: [], routines: [], plans: [], compliance: { compliancePercent: 0, activities: 0, clients: [] }, demoSummary: null, contractSummary: { pending: 0, overdue: 0 }, notifications: [], googleCalendar: { configured: false, connected: false, sessions: { synced: 0, pending: 0, failed: 0 } } };
+let data = { travel: [], clients: [], invoices: [], sessions: [], routines: [], plans: [], compliance: { compliancePercent: 0, activities: 0, clients: [] }, demoSummary: null, contractSummary: { pending: 0, overdue: 0 }, notifications: [], googleCalendar: { configured: false, connected: false, sessions: { synced: 0, pending: 0, failed: 0 } } };
 let portalData = null;
 let portalPeriodMode = 'month';
 let portalPeriodMonth = dateKey(today).slice(0, 7);
@@ -366,36 +366,6 @@ function confirmarEnvioRepetido(error) {
     dialogo.querySelector('[data-repeat-cancel]').focus();
   });
 }
-// Crear una mensualidad a mano cuando el cliente ya tiene otra del mismo mes:
-// el servidor responde 409 con los cobros que chocan y aquí se decide.
-function confirmarMensualidadDuplicada(error) {
-  return new Promise(resolve => {
-    const dialogo = document.createElement('dialog'); dialogo.className = 'routine-repeat-host';
-    const filas = (error.conflicts || []).map(item => `<li><b>${escapeHtml(item.concept || 'Cobro')}</b> · ${money.format(Number(item.amount) || 0)} · vence ${fechaCorta(item.due_on)}</li>`).join('');
-    dialogo.innerHTML = `<div class="routine-repeat-dialog"><p class="eyebrow">REVISAR COBRO</p><h2>Ya hay una mensualidad este mes</h2>
-      <p>Este cliente ya tiene un cobro de mensualidad que vence en el mismo mes:</p>
-      <ul class="routine-repeat-list">${filas}</ul>
-      <p class="section-note">Si la creas, el cliente pagará dos mensualidades del mismo mes.</p>
-      <div class="routine-repeat-actions"><button type="button" class="secondary" data-duplicate-cancel autofocus>Cancelar</button><button type="button" class="primary" data-duplicate-confirm>Crear de todos modos</button></div>
-    </div>`;
-    document.body.append(dialogo);
-    let confirmada = false;
-    dialogo.addEventListener('close', () => { dialogo.remove(); resolve(confirmada); });
-    dialogo.querySelector('[data-duplicate-cancel]').onclick = () => dialogo.close();
-    dialogo.querySelector('[data-duplicate-confirm]').onclick = () => { confirmada = true; dialogo.close(); };
-    dialogo.addEventListener('cancel', event => { event.preventDefault(); dialogo.close(); });
-    dialogo.showModal(); dialogo.querySelector('[data-duplicate-cancel]').focus();
-  });
-}
-// Devuelve null si la persona cancela en el aviso; si confirma, reenvía con confirmDuplicate.
-async function apiConAvisoDeMensualidad(path, options) {
-  try { return await api(path, options); }
-  catch (error) {
-    if (error.code !== 'duplicate_monthly') throw error;
-    if (!(await confirmarMensualidadDuplicada(error))) return null;
-    return api(path, { ...options, body: { ...options.body, confirmDuplicate: true } });
-  }
-}
 function confirmarCupoDeRutinas(error) {
   return new Promise(resolve => {
     const period = error.cycleStart && error.cycleEnd ? `${fechaCorta(error.cycleStart)} al ${fechaCorta(error.cycleEnd)}` : 'este ciclo';
@@ -483,9 +453,6 @@ const sessionFromApi = item => {
     date: starts.date, time: starts.time, durationMinutes: Number(item.duration_minutes || 60),
     routine: item.routine_title || 'Evaluación / seguimiento', mode: item.mode, status: item.status,
     completionPercent: Number(item.completion_percent || 0), notes: item.notes || '',
-    packageId: item.package_id || '', packageLabel: item.charged_package_label || '',
-    packageUsed: item.charged_package_used == null ? null : Number(item.charged_package_used),
-    packageTotal: item.charged_package_total == null ? null : Number(item.charged_package_total),
     cancelledBy: item.cancelled_by || '', cancellationKind: item.cancellation_kind || '', cancellationResolution: item.cancellation_resolution || '', creditCharge: Boolean(item.credit_charge), pausedHold: Boolean(item.paused_hold),
     googleSynced: Boolean(item.google_event_id), googleEventLink: item.google_event_link || '',
     googleSyncError: item.google_sync_error || '',
@@ -499,8 +466,8 @@ async function refreshGoogleCalendarState() {
   data.googleCalendar = await api('/api/integrations/google-calendar/status').catch(() => ({ configured: false, connected: false, sessions: { synced: 0, pending: 0, failed: 0 } }));
 }
 async function loadData() {
-  const [clients, invoices, packages, sessions, routines, plans, compliance, notifications, googleCalendar, catalog, allInbody, travel, demoSummary, contractSummary] = await Promise.all([
-    api('/api/clients'), api('/api/invoices'), api('/api/packages'), api('/api/sessions'), api('/api/routines'),
+  const [clients, invoices, sessions, routines, plans, compliance, notifications, googleCalendar, catalog, allInbody, travel, demoSummary, contractSummary] = await Promise.all([
+    api('/api/clients'), api('/api/invoices'), api('/api/sessions'), api('/api/routines'),
     api('/api/plans'),
     api(`/api/compliance/summary?period=${compliancePeriod}`).catch(() => ({ compliancePercent: 0, activities: 0, clients: [] })),
     api('/api/notifications').catch(() => []),
@@ -545,10 +512,9 @@ async function loadData() {
     const latest = history.at(-1);
     const inbodyReviews = clientAssessments.filter(item => item.extraction_status === 'review');
     const serviceMode = client.service_mode || 'standard';
-    return { id: client.id, name: client.full_name, cicloClases: client.ciclo_clases || null, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), creditoPendiente: Number(client.credito_pendiente || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
+    return { id: client.id, name: client.full_name, cicloClases: client.ciclo_clases || null, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
   });
   data.invoices = invoices.map(item => ({ id: item.id, clientId: item.client_id, client: item.full_name, billedForSpecified: Boolean(item.auto_generated && item.billed_for_client_id != null), billedForClientId: item.billed_for_client_id || item.client_id, billedFor: item.billed_for_name || item.full_name, packageId: item.package_id || null, coverageApplied: Number(item.coverage_applied || 0), lineItems: Array.isArray(item.line_items) ? item.line_items : [], concept: item.concept, amount: Number(item.amount), paidAmount: Number(item.paid_amount || 0), balance: Number(item.balance_amount ?? (item.source_system ? item.balance : item.status === 'pending' ? item.amount : 0)), due: dateOnly(item.due_on), issued: dateOnly(item.issued_on || item.due_on), billingPeriod: item.billing_period ? dateOnly(item.billing_period) : dateOnly(item.due_on), paidOn: item.confirmed_at ? String(item.confirmed_at).slice(0, 10) : '', method: item.payment_method || 'pending', reference: item.payment_reference, status: item.status, source: item.source_system || 'eileen', invoiceNumber: item.invoice_number || '', externalStatus: item.external_status || '', autoGenerated: item.auto_generated || false, creditInvoice: Boolean(item.credit_invoice), coverageStart: item.coverage_start ? dateOnly(item.coverage_start) : '' }));
-  data.packages = packages.map(item => ({ id: item.id, clientId: item.client_id, client: item.full_name, label: item.label, kind: item.kind, total: item.total_sessions, used: item.used_sessions, amount: Number(item.amount), expiresOn: item.expires_on || '', status: item.status === 'active' ? 'confirmed' : item.status === 'pending' ? 'pending' : 'expired', originInvoiceId: item.origin_invoice_id || null, originNumber: item.origin_invoice_number || '', originConcept: item.origin_concept || '', originSource: item.origin_source || '', originStatus: item.origin_status || '', originDate: item.origin_date ? dateOnly(item.origin_date) : '', renovacionPendiente: item.renovacion_pendiente || false, vencidoConSaldo: item.vencido_con_saldo || false, pagoPendiente: item.pago_pendiente || false, purchasedOn: item.purchased_on ? dateOnly(item.purchased_on) : '' }));
   data.sessions = sessions.map(sessionFromApi);
   data.routines = routines.map(item => ({ id: item.id, title: item.title, description: item.description || '', clients: (item.assigned_client_ids || []).length, assignedClientIds: item.assigned_client_ids || [], sessions: item.sessions_per_week, startsOn: item.starts_on || null, dueOn: item.due_on || null, exercises: item.exercises || [], version: Number(item.version || 1), rootRoutineId: item.root_routine_id || item.id, archivedAt: item.archived_at || null, deliveryCount: Number(item.deliveries_count || 0), deliveryClients: Number(item.delivery_clients_count || 0), lastSentAt: item.last_sent_at || null, lastCompletedAt: item.last_completed_at || null }));
   data.plans = plans.map(item => ({ id: item.id, name: item.name, description: item.description || '', billingModel: item.billing_model, serviceType: item.service_type || 'presencial', routinesPerMonth: item.routines_per_month == null ? null : Number(item.routines_per_month), price: Number(item.price), sessionsIncluded: Number(item.sessions_included || 0), validityDays: Number(item.validity_days || 0), zone: item.zone || '', specialFor: item.special_for || '', active: item.active }));
@@ -583,23 +549,6 @@ const navigate = (id, { replace = false } = {}) => {
   if (window.location.hash !== hash) window.history[replace ? 'replaceState' : 'pushState'](null, '', hash);
 };
 const monthInvoices = () => data.invoices.filter(invoice => { const date = new Date(`${invoice.issued || invoice.due}T12:00:00`); return date.getMonth() === today.getMonth() && date.getFullYear() === today.getFullYear(); });
-const remainingSessions = pack => Math.max(0, pack.total - pack.used);
-// El saldo de una mensualidad no se veía en ninguna parte: la ficha sólo
-// enseñaba sesiones disponibles cuando el modelo era paquete, de cuando las
-// mensualidades no llevaban saldo. Ahora lo llevan, y sin esto la entrenadora
-// no tiene dónde mirar cuántas clases le quedan al cliente en el mes.
-// El avance del mes junto al del período. El panel de cumplimiento mide lo que
-// ya pasó —una clase dada esta semana es 1 de 1, 100%—, y esa es la medida
-// correcta: castigar hoy por clases que aún se pueden dar sería injusto. Pero
-// la pregunta que la entrenadora le hace al panel es "¿cuántas le quedan?", y
-// esa vivía sólo en Control de paquetes.
-const avanceDelMes = clientId => {
-  // Quien entrena a crédito (Julio) paga por clase dada: no tiene un saldo de sesiones que mostrar, aunque conserve una mensualidad vieja del sistema anterior.
-  if ((data.clients || []).some(c => c.id === clientId && c.paymentMode === 'no_anticipado')) return '';
-  const pack = data.packages.find(item => item.clientId === clientId && item.status === 'confirmed' && item.kind === 'monthly');
-  if (!pack) return '';
-  return ` · Saldo del ciclo: ${pack.used} de ${pack.total} sesiones usadas`;
-};
 // Movimientos del ciclo, en la ficha. Un cliente que mueve la clase cuatro
 // veces al mes y otro que la pierde cuatro veces no son el mismo problema, y
 // hasta ahora los dos se veían igual: como una agenda con huecos.
@@ -608,63 +557,8 @@ const movimientosDelCiclo = client => {
   if (client.reprogramaciones) partes.push(`${client.reprogramaciones} reprogramación${client.reprogramaciones === 1 ? '' : 'es'} pedida${client.reprogramaciones === 1 ? '' : 's'} en el ciclo`);
   if (client.canceladas) partes.push(`${client.canceladas} perdida${client.canceladas === 1 ? '' : 's'}`);
   if (client.canceladasPorElla) partes.push(`${client.canceladasPorElla} cancelada${client.canceladasPorElla === 1 ? '' : 's'} por ti`);
-  // El crédito pendiente va aparte del "este mes": no caduca con el ciclo,
-  // sigue debiéndose hasta que baje un cobro.
-  // Ya no se dan descuentos en dinero por clases canceladas (acuerdos de mensualidad/paquete fijo): no se muestra un "descuento pendiente" que nada va a aplicar.
-  const credito = '';
-  return `${partes.length ? `<small class="ciclo-movimientos">Este mes: ${partes.join(' · ')}</small>` : ''}${credito}`;
+  return partes.length ? `<small class="ciclo-movimientos">Este mes: ${partes.join(' · ')}</small>` : '';
 };
-// Colocar una reposición en un hueco libre.
-//
-// La entrenadora tiene una semana para reponer, y hasta ahora la única forma
-// de encontrar sitio era ir probando horas a ver cuál no chocaba. Esto le
-// enseña lo que le queda libre en esos días, deducido de su propia agenda:
-// desde su clase más temprana hasta el final de la más tardía.
-async function colocarReposicion(client) {
-  const pack = data.packages.find(item => item.clientId === client.id && item.status === 'confirmed' && item.kind === 'makeup' && remainingSessions(item) > 0);
-  if (!pack) { toast('Este cliente no tiene clases por reponer'); return; }
-  const hasta = String(pack.expiresOn).slice(0, 10);
-  const desde = dateKey(today);
-  let datos;
-  try { datos = await api(`/api/availability?from=${desde}&to=${hasta}&durationMinutes=60`); }
-  catch (error) { toast(error.message, true); return; }
-
-  const box = document.createElement('div');
-  const dias = datos.dias.filter(dia => dia.libres.length);
-  box.innerHTML = `
-    <p class="eyebrow">REPOSICIÓN</p>
-    <h2>Colocar la clase</h2>
-    <p class="form-summary"><b>${escapeHtml(client.name)}</b><br>${remainingSessions(pack)} por reponer · vencen el ${formatoDiaCorto(pack.expiresOn)}</p>
-    <p class="section-note">Huecos libres entre las ${datos.abre} y las ${datos.cierra}, que es tu franja según la agenda de los últimos dos meses.</p>
-    ${dias.length ? dias.map(dia => `
-      <div class="huecos-dia">
-        <b>${escapeHtml(formatoDiaLargo(dia.date))}</b>
-        <div class="huecos-lista">${dia.libres.map(hora => `<button type="button" class="secondary" data-hueco="${dia.date}" data-hora="${hora}">${hora}</button>`).join('')}</div>
-      </div>`).join('') : '<p class="empty">No queda ningún hueco libre en esos días. Habría que mover algo primero.</p>'}`;
-  openModal(box, true);
-
-  box.querySelectorAll('[data-hueco]').forEach(boton => {
-    boton.onclick = async () => {
-      const { hueco, hora } = boton.dataset;
-      if (!confirmarGuardado(`Reponer la clase de ${client.name}\n${formatoDiaLargo(hueco)} a las ${hora}`)) return;
-      box.querySelectorAll('[data-hueco]').forEach(b => { b.disabled = true; });
-      try {
-        await api('/api/sessions', { method: 'POST', body: {
-          clientId: client.id, startsAt: panamaDateTimeIso(hueco, hora),
-          durationMinutes: 60, mode: 'Presencial', notes: 'Reposición del mes anterior'
-        } });
-        await loadData(); renderAll(); modal.close();
-        toast('Reposición agendada');
-      } catch (error) {
-        toast(error.message, true);
-        box.querySelectorAll('[data-hueco]').forEach(b => { b.disabled = false; });
-      }
-    };
-  });
-}
-
-const formatoDiaLargo = fecha => new Intl.DateTimeFormat('es-PA', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'America/Panama' })
-  .format(new Date(`${String(fecha).slice(0, 10)}T12:00:00-05:00`));
 
 // Clases del ciclo vigente contadas del calendario: no hay bolsa de clases y las que pasan de la referencia también
 // cuentan («5 de 8 clases dadas en este ciclo · 2 agendadas»). Sin factura que cubra hoy no se dice nada.
@@ -788,7 +682,7 @@ function renderDashboard() {
   const contratosPendientes = Number(data.contractSummary?.pending || 0); const contratosVencidos = Number(data.contractSummary?.overdue || 0);
   const contratoAlerta = contratosPendientes ? `<div class="alert-item${contratosVencidos ? ' contract-overdue' : ''}"><b>${contratosPendientes} ${contratosPendientes === 1 ? 'contrato por firmar' : 'contratos por firmar'}</b><span>${contratosVencidos ? `${contratosVencidos} llevan más de 3 días · ` : ''}Revisa el expediente del cliente.</span></div>` : '';
   document.getElementById('alerts').innerHTML = `${noInbody || '<div class="alert-item"><b>Todo al día</b><span>No hay alertas de seguimiento.</span></div>'}<div class="alert-item"><b>${cobrosPendientes} ${cobrosPendientes === 1 ? 'cobro pendiente' : 'cobros pendientes'}</b><span>Revisa pagos y comprobantes.</span></div>${contratoAlerta}`;
-  document.getElementById('compliance-list').innerHTML = data.compliance.clients.length ? data.compliance.clients.map(client => `<div class="compliance-row"><span class="initials">${escapeHtml(initials(client.name))}</span><div><b>${escapeHtml(client.name)}</b><small>${client.completed} de ${client.activities} clases${client.missed ? ` · ${client.missed} perdida${client.missed === 1 ? '' : 's'}` : ''}${avanceDelMes(client.clientId)}</small><span class="compliance-track"><i style="width:${client.compliancePercent}%"></i></span></div><strong>${client.compliancePercent}%</strong></div>`).join('') : '<p class="empty">Aún no hay clases vencidas en este período.</p>';
+  document.getElementById('compliance-list').innerHTML = data.compliance.clients.length ? data.compliance.clients.map(client => `<div class="compliance-row"><span class="initials">${escapeHtml(initials(client.name))}</span><div><b>${escapeHtml(client.name)}</b><small>${client.completed} de ${client.activities} clases${client.missed ? ` · ${client.missed} perdida${client.missed === 1 ? '' : 's'}` : ''}</small><span class="compliance-track"><i style="width:${client.compliancePercent}%"></i></span></div><strong>${client.compliancePercent}%</strong></div>`).join('') : '<p class="empty">Aún no hay clases vencidas en este período.</p>';
   renderDemoSummary();
   const notificationCount = document.getElementById('notification-count'); notificationCount.textContent = data.notifications.length; notificationCount.hidden = !data.notifications.length;
 }
@@ -840,7 +734,7 @@ function renderClients(filter = '') {
       : client.billingModel === 'single'
       ? `<span class="commercial-label single-label">Sesión suelta</span><b>${escapeHtml(client.planName || 'Sesiones individuales')} · ${money.format(client.plan)}</b><small>Por sesión, sin corte mensual</small>`
       : `<span class="commercial-label">Mensualidad</span><b>${escapeHtml(client.planName || 'Mensualidad')} · ${money.format(client.plan)}</b><small>${client.catalogPlan != null && Math.abs(client.plan - client.catalogPlan) > 0.009 ? `Precio propio · catálogo ${money.format(client.catalogPlan)} · ` : ''}${client.cicloClases ? `${textoClasesDelCiclo(client.cicloClases)} · ` : ''}Corte día ${client.cutoffDay}</small>`;
-    return `<article class="client-card"><header><span class="initials">${escapeHtml(initials(client.name))}</span><div><h3>${escapeHtml(client.name)}</h3><small>${escapeHtml(client.goal)}</small></div><span class="status estado-${client.statusRaw}">${client.status}</span></header><p>${client.inbody ? `Último InBody: ${client.inbody.date}` : 'Aún no se ha cargado un InBody.'}${client.portalActive ? ' · Portal activo' : ''}</p>${etiquetaViaje(client.id)}<div class="commercial-summary">${commercial}</div>${alertaCredito}${client.serviceMode !== 'demo' ? movimientosDelCiclo(client) : ''}${client.serviceMode !== 'demo' && data.packages.some(item => item.clientId === client.id && item.status === 'confirmed' && item.kind === 'makeup' && remainingSessions(item) > 0) ? `<button class="secondary wide-button" data-colocar-reposicion="${client.id}" style="margin-top:9px">Colocar reposición</button>` : ''}<div class="mini-data">${client.inbody ? `<div><b>${client.inbody.weight} kg</b><span>Peso</span></div><div><b>${client.inbody.smm} kg</b><span>Músculo</span></div><div><b>${client.inbody.pbf}%</b><span>Grasa</span></div>` : `<div><b>—</b><span>Evaluación pendiente</span></div>`}</div><div class="client-actions"><button class="secondary" data-client="${client.id}">Ver expediente</button><button class="secondary" data-edit-client="${client.id}">Editar</button><button class="secondary" data-inbody="${client.id}">+ InBody</button></div></article>`;
+    return `<article class="client-card"><header><span class="initials">${escapeHtml(initials(client.name))}</span><div><h3>${escapeHtml(client.name)}</h3><small>${escapeHtml(client.goal)}</small></div><span class="status estado-${client.statusRaw}">${client.status}</span></header><p>${client.inbody ? `Último InBody: ${client.inbody.date}` : 'Aún no se ha cargado un InBody.'}${client.portalActive ? ' · Portal activo' : ''}</p>${etiquetaViaje(client.id)}<div class="commercial-summary">${commercial}</div>${alertaCredito}${client.serviceMode !== 'demo' ? movimientosDelCiclo(client) : ''}<div class="mini-data">${client.inbody ? `<div><b>${client.inbody.weight} kg</b><span>Peso</span></div><div><b>${client.inbody.smm} kg</b><span>Músculo</span></div><div><b>${client.inbody.pbf}%</b><span>Grasa</span></div>` : `<div><b>—</b><span>Evaluación pendiente</span></div>`}</div><div class="client-actions"><button class="secondary" data-client="${client.id}">Ver expediente</button><button class="secondary" data-edit-client="${client.id}">Editar</button><button class="secondary" data-inbody="${client.id}">+ InBody</button></div></article>`;
   };
 
   const grupos = ESTADOS_CLIENTE
@@ -1065,7 +959,6 @@ function renderCalendar() {
           <span class="session-state ${estadoSesion(session)}">${sessionStateLabel(session)}</span>
         </summary>
         ${data.googleCalendar.connected ? `<small class="google-session-state ${session.googleSyncError ? 'error' : session.googleSynced ? 'synced' : ''}">${session.googleSyncError ? 'Google pendiente' : session.googleSynced ? 'Google Calendar ✓' : 'Por sincronizar'}</small>` : ''}
-        ${session.packageLabel && session.packageId ? `<small class="session-charge">Descontada de «${escapeHtml(session.packageLabel)}»${session.packageUsed != null && session.packageTotal != null ? ` · quedan ${Math.max(0, session.packageTotal - session.packageUsed)}` : ''}</small>` : ''}
         ${session.cancellationReason ? `<small class="session-charge session-viaje-razon">${session.cancelledTravelId ? '✈ ' : ''}${escapeHtml(session.cancellationReason)}</small>` : ''}
         ${session.routineOfferStatus === 'expired' ? `<small class="session-charge session-routine-offer">Rutina ofrecida por su cancelación y no cumplida el día de la clase · la clase se dio por perdida</small>` : session.routineOfferStatus === 'offered' && session.routineOfferExpired ? `<small class="session-charge session-routine-offer">La rutina ofrecida venció (solo valía este día) sin cumplirse · cierra la clase como corresponda</small>` : session.routineOfferStatus === 'offered' ? `<small class="session-charge session-routine-offer">Rutina ofrecida en lugar de la clase · vale solo este día${session.routineOfferOrigin === 'client' ? ' · si no la cumple, la clase se da por perdida' : ''} · esperando que ${escapeHtml(session.client.split(' ')[0])} la cumpla</small>` : session.routineOfferStatus === 'completed' ? `<small class="session-charge session-routine-done">Cumplió la rutina en lugar de la clase${session.routineOfferDuration ? ` · ${Math.max(1, Math.round(session.routineOfferDuration / 60))} min` : ''}</small>` : ''}
         ${session.creditCharge ? '<small class="session-charge">Cancelación cobrada · crédito por sesión</small>' : session.status === 'cancelled' && session.cancellationKind === 'not_rescheduled' && session.cancelledBy === 'client' && data.clients.find(c => c.id === session.clientId)?.paymentMode === 'no_anticipado' ? '<small class="session-charge">Cancelación del cliente · sin cobro</small>' : ''}
@@ -1406,7 +1299,7 @@ function newClient() {
   document.getElementById('client-form').addEventListener('submit', async event => {
     event.preventDefault(); const form = new FormData(event.target); const selectedPlan = data.plans.find(plan => plan.id === form.get('planId')); const isDemo = form.get('demo') === 'on';
     if (!confirmarGuardado(`Nuevo expediente: ${form.get('name')}\n${isDemo ? `Cliente demo · termina ${form.get('demoEndsOn') || 'en 14 días'}` : `Plan ${selectedPlan?.name || 'sin plan'} · corte día ${form.get('cutoffDay')}`}`)) return;
-    const payload = { fullName: form.get('name'), goal: form.get('goal'), planId: isDemo ? undefined : form.get('planId'), cutoffDay: Number(form.get('cutoffDay')), billingModel: selectedPlan?.billingModel || 'monthly', standardPrice: selectedPlan?.price || 0, packageSessions: selectedPlan?.sessionsIncluded || undefined, email: form.get('email'), phone: form.get('phone'), demo: isDemo, demoEndsOn: form.get('demoEndsOn') || undefined, demoRoutineLimit: form.get('demoRoutineLimit') || null, demoNote: form.get('demoNote') || undefined };
+    const payload = { fullName: form.get('name'), goal: form.get('goal'), planId: isDemo ? undefined : form.get('planId'), cutoffDay: Number(form.get('cutoffDay')), billingModel: selectedPlan?.billingModel || 'monthly', standardPrice: selectedPlan?.price || 0, email: form.get('email'), phone: form.get('phone'), demo: isDemo, demoEndsOn: form.get('demoEndsOn') || undefined, demoRoutineLimit: form.get('demoRoutineLimit') || null, demoNote: form.get('demoNote') || undefined };
     const crear = confirmDuplicate => api('/api/clients', { method: 'POST', body: confirmDuplicate ? { ...payload, confirmDuplicate: true } : payload });
     try {
       event.target.classList.add('loading-state');
@@ -1681,10 +1574,10 @@ async function notificationCenter(isPortal = false) {
         if (boton.dataset.marcar === 'cancel') {
           await api(`/api/sessions/${boton.dataset.sesion}?rescheduled=false`, { method: 'DELETE' });
         } else {
-          const resultado = await api(`/api/sessions/${boton.dataset.sesion}/compliance`, { method: 'PATCH', body: {
+          await api(`/api/sessions/${boton.dataset.sesion}/compliance`, { method: 'PATCH', body: {
             outcome: boton.dataset.marcar, completionPercent: boton.dataset.marcar === 'completed' ? 100 : 0
           } });
-          resumen = mensajeDeSaldo(resultado, boton.dataset.marcar === 'completed' ? 'Cumplió' : 'No asistió');
+          resumen = boton.dataset.marcar === 'completed' ? 'Cumplió' : 'No asistió';
         }
         await loadData(); renderAll();
         fila.remove();
@@ -1821,193 +1714,6 @@ function showGoogleCalendarReturn() {
   url.searchParams.delete('google');
   window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
 }
-function newInvoice() {
-  const content = formFromTemplate('new-invoice-template'); openModal(content);
-  const selection = document.getElementById('invoice-client'); data.clients.forEach(client => selection.add(new Option(client.name, client.id)));
-  const concept = document.getElementById('invoice-concept'); const packageFields = document.getElementById('invoice-package-fields');
-  // La mensualidad también tiene tope de sesiones, así que el campo aparece
-  // para las dos. Dejarlo en 0 mantiene el comportamiento anterior: cobro sin
-  // saldo, sin descuento y sin nada que vencer.
-  const conSesiones = () => ['Paquete de sesiones', 'Mensualidad'].includes(concept.value);
-  const togglePackage = () => {
-    packageFields.hidden = !conSesiones();
-    // Ocultar no basta: un campo escondido sigue validándose, y el navegador
-    // bloquea el envío sin decir dónde —"an invalid form control is not
-    // focusable"— si el número de sesiones queda en 0 con min=1. Deshabilitado
-    // no valida y tampoco viaja en el formulario.
-    packageFields.querySelectorAll('input').forEach(campo => { campo.disabled = packageFields.hidden; });
-    const rotulo = packageFields.querySelector('label');
-    if (rotulo) rotulo.childNodes[0].nodeValue = concept.value === 'Mensualidad' ? 'Sesiones incluidas al mes' : 'Sesiones incluidas';
-    const nota = document.getElementById('invoice-sessions-note');
-    if (nota) nota.textContent = concept.value === 'Mensualidad'
-      ? 'Se descuentan al completar cada sesión. Déjalo en 0 si esta mensualidad no limita sesiones.'
-      : 'Se descuentan al completar cada sesión.';
-    // En una mensualidad las dos fechas son la misma —el corte cierra el mes y
-    // caducan sus sesiones—, y pedirlas dos veces sólo invita a que se
-    // contradigan. En un paquete sí son distintas: puede pagarse hoy y valer
-    // dos meses, así que ahí se sigue preguntando.
-    // La clase suelta se cobra y se da en el mismo momento: se registra aquí,
-    // con el porcentaje que la entrenadora observó, en vez de obligarla a
-    // agendarla aparte y volver a marcarla.
-    const suelta = document.getElementById('invoice-single-fields');
-    if (suelta) {
-      const esSuelta = concept.value === 'Sesión individual';
-      suelta.hidden = !esSuelta;
-      suelta.querySelectorAll('input').forEach(campo => { campo.disabled = !esSuelta; });
-      if (esSuelta && !suelta.querySelector('[name="claseDia"]').value) {
-        suelta.querySelector('[name="claseDia"]').value = dateKey(today);
-        suelta.querySelector('[name="claseHora"]').value = panamaDateTimeParts(new Date()).time;
-      }
-    }
-    const esMensual = concept.value === 'Mensualidad';
-    const etiquetaCaduca = document.getElementById('package-expires-label');
-    if (etiquetaCaduca) etiquetaCaduca.hidden = esMensual;
-    const pistaVence = document.getElementById('invoice-due-hint');
-    // Se busca el campo aquí y no se usa la constante de abajo: togglePackage
-    // corre antes de que esa constante exista y explotaría en la zona muerta.
-    const sesionesCampo = document.querySelector('#invoice-form [name="sessions"]');
-    if (pistaVence) pistaVence.textContent = esMensual && Number(sesionesCampo?.value) > 0
-      ? 'Es también el día en que caducan las sesiones del mes.'
-      : '';
-  };
-  // Si el cliente ya tiene saldo, decirlo antes de cobrar otro. Un cobro extra
-  // no reemplaza al que ya está: se suma. Sin verlo aquí, la única forma de
-  // saber con cuántas clases acaba el cliente era ir a Control de paquetes,
-  // hacer la cuenta de cabeza y volver.
-  const avisoSaldo = document.createElement('p');
-  avisoSaldo.className = 'conflict-warn';
-  avisoSaldo.hidden = true;
-  concept.closest('label').after(avisoSaldo);
-
-  const revisarSaldoExistente = () => {
-    const cliente = data.clients.find(item => item.id === selection.value);
-    const suyos = cliente
-      ? data.packages.filter(pack => pack.clientId === cliente.id && pack.status === 'confirmed' && remainingSessions(pack) > 0)
-      : [];
-    if (!cliente || !suyos.length || !conSesiones()) { avisoSaldo.hidden = true; return; }
-    const disponibles = suyos.reduce((total, pack) => total + remainingSessions(pack), 0);
-    const detalle = suyos.map(pack => `${pack.kind === 'monthly' ? 'mensualidad' : 'paquete'} de ${pack.total} (${remainingSessions(pack)} disponible${remainingSessions(pack) === 1 ? '' : 's'}${pack.expiresOn ? `, vence ${formatoDiaCorto(pack.expiresOn)}` : ', sin vencimiento'})`).join(' · ');
-    const nuevas = Number(sessionsInput?.value) || 0;
-    avisoSaldo.innerHTML = `<b>${escapeHtml(cliente.name)} ya tiene saldo:</b> ${escapeHtml(detalle)}.<br>${nuevas
-      ? `Estas ${nuevas} <b>se suman</b>: quedaría con <b>${disponibles + nuevas} sesiones disponibles</b>.`
-      : 'Este cobro no añade sesiones al saldo que ya tiene.'}`;
-    avisoSaldo.hidden = false;
-  };
-
-  // La casilla "La clase ya se dio" CREA una clase nueva a la hora indicada. Si la persona ya tiene clase ese día (la de su horario fijo), crear otra la deja doble
-  // (J-101: Sara, Susie y Reina quedaron con dos clases realizadas el mismo día). Se avisa y la casilla se desmarca; la clase que ya existe se marca en la agenda.
-  const casillaClase = document.getElementById('invoice-register-class');
-  const avisoClase = document.createElement('p');
-  avisoClase.className = 'conflict-warn';
-  avisoClase.hidden = true;
-  casillaClase?.closest('label').after(avisoClase);
-  let desmarcadaPorAviso = false;
-  const claseDelDia = () => {
-    const dia = document.querySelector('#invoice-form [name="claseDia"]')?.value;
-    return data.sessions.find(s => s.clientId === selection.value && s.date === dia && s.status !== 'cancelled');
-  };
-  const revisarClaseDelDia = () => {
-    const existente = concept.value === 'Sesión individual' ? claseDelDia() : null;
-    avisoClase.hidden = !existente;
-    // Si la casilla la desmarcó este aviso y el choque ya no existe (otro cliente u otro día), se vuelve a su valor normal: marcada.
-    if (!existente && desmarcadaPorAviso && casillaClase) { casillaClase.checked = true; desmarcadaPorAviso = false; }
-    if (existente) {
-      desmarcadaPorAviso = desmarcadaPorAviso || casillaClase?.checked === true;
-      avisoClase.innerHTML = `<b>Ya tiene una clase ese día a las ${existente.time}</b> (${existente.status === 'completed' ? 'realizada' : existente.status === 'no_show' ? 'no cumplió' : 'programada'}). Registrar otra la deja doble. Si es la misma, márcala en la agenda y deja esta casilla sin marcar; si de verdad dio dos, vuelve a marcarla.`;
-      if (casillaClase) casillaClase.checked = false;
-    }
-  };
-  ['claseDia', 'claseHora'].forEach(nombre => document.querySelector(`#invoice-form [name="${nombre}"]`)?.addEventListener('change', revisarClaseDelDia));
-  selection.addEventListener('change', () => setTimeout(revisarClaseDelDia, 0));
-  concept.addEventListener('change', () => { togglePackage(); revisarSaldoExistente(); revisarClaseDelDia(); }); togglePackage(); revisarClaseDelDia();
-  const amountInput = document.querySelector('#invoice-form [name="amount"]'); const dueInput = document.querySelector('#invoice-form [name="due"]'); const sessionsInput = document.querySelector('#invoice-form [name="sessions"]');
-  const fillClientPlan = () => { const client = data.clients.find(item => item.id === selection.value); if (!client) return; amountInput.value = client.plan; concept.value = client.billingModel === 'package' ? 'Paquete de sesiones' : client.billingModel === 'single' ? 'Sesión individual' : 'Mensualidad'; sessionsInput.value = client.packageSessions || client.sessionsIncluded || 0;
-    // La fecha se propone a partir de la vigencia del plan, pero queda escrita
-    // y editable: antes el aviso decía "un mes después" y el servidor guardaba
-    // sin vencimiento, así que se creaban paquetes que no caducaban nunca
-    // creyendo lo contrario.
-    const vence = document.getElementById('package-expires');
-    const pista = document.getElementById('package-expires-hint');
-    if (vence) {
-      if (client.billingModel === 'package' && client.validityDays) {
-        const fin = new Date(today); fin.setDate(fin.getDate() + Number(client.validityDays));
-        vence.value = dateKey(fin);
-        pista.textContent = `${client.validityDays} días de vigencia según su plan. Cámbiala si acordaron otra cosa.`;
-      } else {
-        vence.value = '';
-        pista.textContent = 'Su plan no fija vigencia. Sin fecha, el saldo no caduca.';
-      }
-    }
-    togglePackage(); revisarSaldoExistente(); };
-  dueInput.value = dateKey(today); selection.addEventListener('change', fillClientPlan); fillClientPlan();
-  sessionsInput?.addEventListener('input', revisarSaldoExistente);
-  sessionsInput?.addEventListener('input', togglePackage);
-  revisarSaldoExistente();
-
-  // La fecha del pago sólo tiene sentido si hay pago. Se propone hoy, pero se
-  // puede corregir: el dinero entra un día y a veces se registra otro, y
-  // fecharlo cuando se teclea descuadra el mes en el que se cobró.
-  const metodo = document.querySelector('#invoice-form [name="method"]');
-  const etiquetaPago = document.getElementById('invoice-paid-on-label');
-  const pagoInput = etiquetaPago?.querySelector('input');
-  const togglePagado = () => {
-    if (!etiquetaPago) return;
-    const hayPago = metodo.value !== 'pending';
-    etiquetaPago.hidden = !hayPago;
-    if (hayPago && !pagoInput.value) pagoInput.value = dateKey(today);
-  };
-  metodo?.addEventListener('change', togglePagado);
-  togglePagado();
-  document.getElementById('invoice-form').addEventListener('submit', async event => {
-    event.preventDefault(); const form = new FormData(event.target); const method = form.get('method');
-    const cliente = data.clients.find(c => c.id === form.get('client'));
-    // Alerta anti-duplicado: si el cliente ya tiene un cobro AUTOMÁTICO pendiente,
-    // crear uno manual le duplica el saldo. Mejor registrar el pago en esa
-    // factura automática. Se avisa y se deja decidir.
-    const cobroAuto = data.invoices.find(i => i.clientId === form.get('client') && i.autoGenerated && i.status === 'pending');
-    if (cobroAuto && !confirm(`⚠️ ${cliente?.name || 'Este cliente'} ya tiene un cobro AUTOMÁTICO pendiente:\n"${cobroAuto.concept}" · vence ${fechaCorta(cobroAuto.due)}.\n\nCrear un cobro manual puede DUPLICARLE el saldo en Control de paquetes.\n\nLo recomendable: cancela esto, ve a la lista de Cobros y registra el pago sobre esa factura automática.\n\n¿Crear el cobro manual de todas formas?`)) return;
-    if (form.get('concept') === 'Sesión individual' && form.get('registrarClase')) {
-      const yaTiene = data.sessions.find(s => s.clientId === form.get('client') && s.date === form.get('claseDia') && s.status !== 'cancelled');
-      if (yaTiene && !confirm(`⚠️ ${cliente?.name || 'Este cliente'} ya tiene una clase el ${fechaCorta(form.get('claseDia'))} a las ${yaTiene.time}.\n\nRegistrar "La clase ya se dio" crea OTRA clase ese día y la deja doble.\n\nAceptar = crear la segunda clase igualmente.\nCancelar = volver y desmarcar la casilla.`)) return;
-    }
-    const cobrado = method !== 'pending' ? `\nPagado el ${form.get('paidOn') || dateKey(today)} · ${method}` : '';
-    const claseDada = form.get('concept') === 'Sesión individual' && form.get('registrarClase')
-      ? `\nClase del ${form.get('claseDia')} a las ${form.get('claseHora')} · ${form.get('claseCumplimiento')}% de cumplimiento` : '';
-    if (!confirmarGuardado(`Cobro de ${money.format(Number(form.get('amount')) || 0)} a ${cliente?.name || 'cliente'}\n${form.get('concept')} · vence ${form.get('due') || 'hoy'}${cobrado}${claseDada}`)) return;
-    try {
-      event.target.classList.add('loading-state');
-      let invoice;
-      const concepto = form.get('concept');
-      const sesiones = Number(form.get('sessions')) || 0;
-      // Con sesiones se crea un saldo que se descuenta y vence; sin ellas, la
-      // mensualidad sigue siendo un cobro simple como hasta ahora.
-      if (concepto === 'Paquete de sesiones' || (concepto === 'Mensualidad' && sesiones > 0)) {
-        const pack = await apiConAvisoDeMensualidad('/api/packages', { method: 'POST', body: { clientId: form.get('client'), totalSessions: sesiones, amount: Number(form.get('amount')), kind: concepto === 'Mensualidad' ? 'monthly' : 'package',
-          dueOn: form.get('due') || undefined,
-          // En la mensualidad la caducidad es el propio vencimiento; en el
-          // paquete, la fecha que se haya puesto aparte.
-          expiresOn: (concepto === 'Mensualidad' ? form.get('due') : form.get('expiresOn')) || undefined } });
-        if (!pack) { event.target.classList.remove('loading-state'); return; }
-        invoice = { id: pack.invoice_id };
-      } else {
-        invoice = await apiConAvisoDeMensualidad('/api/invoices', { method: 'POST', body: { clientId: form.get('client'), concept: concepto, amount: Number(form.get('amount')), dueOn: form.get('due') } });
-      }
-      if (!invoice) { event.target.classList.remove('loading-state'); return; }
-      if (invoice && method !== 'pending') await api(`/api/invoices/${invoice.id}/confirm`, { method: 'POST', body: { method, reference: form.get('reference') || undefined, paidOn: form.get('paidOn') || dateKey(today) } });
-      // La sesión se crea ya marcada, en una sola llamada: en dos, si la
-      // segunda fallaba quedaba una clase programada que nadie pidió.
-      if (concepto === 'Sesión individual' && form.get('registrarClase')) {
-        await api('/api/sessions', { method: 'POST', body: {
-          clientId: form.get('client'),
-          startsAt: panamaDateTimeIso(form.get('claseDia') || dateKey(today), form.get('claseHora') || '08:00'),
-          durationMinutes: 60, mode: 'Presencial', notes: 'Clase individual',
-          completionPercent: Number(form.get('claseCumplimiento') ?? 100)
-        } });
-      }
-      await loadData(); renderAll(); modal.close(); navigate('billing'); toast('Cobro registrado');
-    } catch (error) { toast(error.message, true); event.target.classList.remove('loading-state'); }
-  });
-}
 // Horarios fijos: verlos y detenerlos. Un horario indefinido sin un sitio
 // visible donde pararlo sería una trampa —seguiría llenando la agenda de
 // alguien que ya no entrena—, así que esto no es opcional.
@@ -2029,30 +1735,30 @@ function guiaDeCancelaciones() {
     <p class="section-note">Se cancela desde la clase: ábrela en la agenda y toca el botón rojo <b>Cancelar</b>.</p>
     <h3>Cancela el cliente <small>todo es opcional</small></h3>
     <ul>
-      <li><b>Se reprogramará a otro día.</b> No afecta su cumplimiento; suma a sus reprogramaciones del mes. La clase nueva descuenta cuando se dé.</li>
+      <li><b>Se reprogramará a otro día.</b> No afecta su cumplimiento; suma a sus reprogramaciones del mes. La clase nueva cuenta cuando se dé.</li>
       <li><b>Proponer rutina.</b> La clase no se cancela. Si la cumple <u>ese mismo día</u>, cuenta como clase dada. Si no, pasado el día la clase se da por perdida.</li>
-      <li><b>Cancelar sin reprogramar ni rutina.</b> Cuenta como incumplida y <b>se le descuenta automáticamente una clase</b> de su plan.</li>
-      <li><b>A crédito (Julio):</b> no hay descuento de clase. Tú decides si la cancelación se cobra ($25) o no; en ambos casos cuenta como incumplida. Una clase cancelada sola (por viaje o por una rutina no cumplida) queda sin cobro; si quieres cobrarla, ábrela y usa <b>Editar cancelación</b> antes de que salga su factura (último día del mes, desde las 21:00).</li>
+      <li><b>Cancelar sin reprogramar ni rutina.</b> Cuenta como incumplida y <b>la clase se da por perdida</b> en su ciclo.</li>
+      <li><b>A crédito (Julio):</b> tú decides si la cancelación se cobra ($25) o no; en ambos casos cuenta como incumplida. Una clase cancelada sola (por viaje o por una rutina no cumplida) queda sin cobro; si quieres cobrarla, ábrela y usa <b>Editar cancelación</b> antes de que salga su factura (último día del mes, desde las 21:00).</li>
       <li><b>A crédito y rutina cumplida:</b> la rutina que cumple en lugar de la clase —por cancelación suya, tuya o por viaje— <b>se cobra como clase dada</b>.</li>
     </ul>
     <h3>Cancelas tú</h3>
     <ul>
-      <li><b>Marcar para reprogramar.</b> No toca su cumplimiento ni su saldo; la clase nueva descuenta cuando se dé.</li>
+      <li><b>Marcar para reprogramar.</b> No toca su cumplimiento; la clase nueva cuenta cuando se dé.</li>
       <li><b>Proponer rutina.</b> La clase no se cancela. Si la cumple ese día, cuenta como clase dada. Si no, queda pendiente y no pierde nada: tú decides.</li>
-      <li><b>Cancelar sin reprogramar ni rutina.</b> No descuenta clase ni dinero y no afecta su cumplimiento. Puedes reponerla después.</li>
+      <li><b>Cancelar sin reprogramar ni rutina.</b> No le cuesta una clase ni dinero y no afecta su cumplimiento. Puedes reponerla después.</li>
     </ul>
     <h3>Cliente de viaje <small>marcado en su expediente</small></h3>
     <ul>
       <li>Viajar <b>no pausa su plan ni su cobro</b>. Sus clases de esos días salen en azul con ✈.</li>
       <li>Para que cada clase cuente, debe <b>confirmar la rutina que le enviaste por enlace el día de esa clase</b>. Si la confirma, la clase cuenta como dada.</li>
-      <li>Si no hay acción —no se le envió rutina, no quiso recibirla o no la confirmó—, esa clase <b>se cancela sola al terminar el día</b>: cancelación del cliente (cuenta como incumplida y se le descuenta una clase; a crédito, sin cobro automático).</li>
+      <li>Si no hay acción —no se le envió rutina, no quiso recibirla o no la confirmó—, esa clase <b>se cancela sola al terminar el día</b>: cancelación del cliente (cuenta como incumplida y la clase se da por perdida; a crédito, sin cobro automático).</li>
       <li>La cancelación queda <b>justificada con el viaje</b>: se ve en la clase y en el expediente (Viajes). Un viaje que justificó cancelaciones no se puede quitar, se conserva como registro.</li>
       <li>Solo se cancelan clases de días desde que registraste el viaje; no las anteriores.</li>
     </ul>
     <h3>Siempre</h3>
     <ul>
       <li>La rutina propuesta <b>solo vale el día de la clase</b> (hora de Panamá).</li>
-      <li>"Descontar" es una clase menos en su mensualidad o paquete, no dinero. No hay descuentos en dólares por cancelar.</li>
+      <li>Las clases se cuentan del calendario en su ciclo: una perdida es una clase que no se dio, no dinero. No hay descuentos en dólares por cancelar.</li>
       <li><b>Eliminar</b> no es cancelar: borra una clase agendada por error sin contar como incumplida.</li>
       <li>Una clase cuya hora ya pasó y sigue sin resolverse aparece en <b>Falta marcar</b> (campana).</li>
     </ul>`;
@@ -2074,7 +1780,7 @@ function proponerRutinaDesdeAgenda(sesion) {
     <button class="secondary wide-button" id="propuesta-eileen">No puedo atender la clase</button>
     <p class="section-note">La clase NO se cancela. Si el cliente cumple la rutina ese día, cuenta como su clase; si no, no pierde nada y tú decides cómo cerrarla.</p>
     <button class="secondary wide-button" id="propuesta-cliente">El cliente no puede venir</button>
-    <p class="section-note">Si cumple la rutina ese día, cuenta como su clase; si no, la clase se cancela sola (cancelación del cliente${esCredito ? '' : ' y se le descuenta una clase'}).</p>
+    <p class="section-note">Si cumple la rutina ese día, cuenta como su clase; si no, la clase se cancela sola (cancelación del cliente${esCredito ? '' : ': la clase se da por perdida'}).</p>
     ${esCredito ? `<p class="aviso-reprogramar">Como entrena a crédito, si cumple la rutina <b>se cobra como clase dada (${money.format(Number(cliente.creditSessionPrice || 25))})</b>.</p>` : ''}`;
   openModal(caja, true);
   caja.querySelector('#propuesta-eileen').onclick = () => ofrecerRutinaEnLugarDeClase(sesion, 'trainer');
@@ -2171,7 +1877,6 @@ function cancelSessionDialog(sesion) {
   const cabecera = `<p class="eyebrow">AGENDA</p><h2>Cancelar sesión</h2>
     <p class="form-summary"><b>${escapeHtml(sesion.client)}</b><br>${sesion.date} · ${sesion.time}</p>`;
 
-  const porClase = cliente && cliente.sessionsIncluded > 0 ? cliente.plan / cliente.sessionsIncluded : 0;
   const esCredito = cliente?.paymentMode === 'no_anticipado';
   const tarifaCredito = Number(cliente?.creditSessionPrice || 25);
 
@@ -2186,7 +1891,7 @@ function cancelSessionDialog(sesion) {
       <button class="secondary wide-button" id="cancela-cliente">La cancela el cliente</button>
       <p class="section-note">Cuenta en su historial del mes y puede afectar su cumplimiento.</p>
       <button class="secondary wide-button" id="cancela-entrenadora">La cancelo yo</button>
-      <p class="section-note">No toca su cumplimiento ni su contador, y no descuenta clase ni dinero: se reprograma o se cancela sin más.</p>
+      <p class="section-note">No toca su cumplimiento ni su contador, y no le cuesta una clase ni dinero: se reprograma o se cancela sin más.</p>
       <p class="section-note">Si la agendaste por error, cierra esto y usa <b>Eliminar</b>: desaparece sin contar como incumplida.</p>
       <button type="button" class="text-button" id="guia-cancelaciones">ⓘ Cómo funcionan las cancelaciones</button>`;
     box.querySelector('#guia-cancelaciones').onclick = guiaDeCancelaciones;
@@ -2195,7 +1900,7 @@ function cancelSessionDialog(sesion) {
   };
 
   // Al cancelar (quien sea) aparece el aviso "Proponer rutina": un clic genera la rutina con IA y el catálogo (J-105). Cancela el cliente: todo es opcional (reprogramar, rutina o nada),
-  // y lo único seguro es que, sin reprogramación ni rutina, se le descuenta automáticamente una clase. Cancela Eileen: se recuerda que también puede reprogramar.
+  // y lo único seguro es que, sin reprogramación ni rutina, la clase se da por perdida. Cancela Eileen: se recuerda que también puede reprogramar.
   const avisoRutina = texto => `<div class="aviso-rutina"><b>💡 Proponer rutina</b><span>${texto}</span><button class="primary wide-button" id="proponer-rutina">Proponer rutina</button></div>`;
 
   const preguntarDestinoCliente = () => {
@@ -2206,13 +1911,13 @@ function cancelSessionDialog(sesion) {
       <button class="secondary wide-button" id="cancelar-reprogramada">Se reprogramará a otro día</button>
       <p class="section-note">No afecta el cumplimiento: contará la sesión nueva. Suma a sus reprogramaciones del mes.</p>
       ${!esCredito ? `<button class="secondary wide-button" id="cancelar-perdida">Cancelar sin reprogramar ni rutina</button>
-      <p class="section-note"><b>Se le descuenta automáticamente una clase</b> de su plan. Cuenta como incumplida y baja su porcentaje.</p>` : ''}
+      <p class="section-note"><b>La clase se da por perdida</b> en su ciclo. Cuenta como incumplida y baja su porcentaje.</p>` : ''}
       ${esCredito ? `<p style="color:#6f7b75">Como entrena a crédito, Eileen decide si esta cancelación se cobra.</p>
         <button class="secondary wide-button" id="cancelar-cobrada">Cancelar y cobrar ${money.format(tarifaCredito)}</button>
         <p class="section-note">Aparecerá como "Cancelación cobrada" en la factura y en tu portal.</p>
         <button class="secondary wide-button" id="cancelar-sin-cobro">Cancelar sin cobro</button>
         <p class="section-note">Se registra en asistencia, pero no genera cargo.</p>` : ''}
-      ${puedeRutina ? `<p class="section-note">Si no la reprograma ni cumple la rutina, la clase se da por perdida${esCredito ? '' : ' y se le descuenta una clase'}.</p>` : ''}`;
+      ${puedeRutina ? `<p class="section-note">Si no la reprograma ni cumple la rutina, la clase se da por perdida.</p>` : ''}`;
     box.querySelector('#cancelar-reprogramada').onclick = () => cancelar({ reprogramada: true, quien: 'client' });
     box.querySelector('#proponer-rutina')?.addEventListener('click', () => ofrecerRutinaEnLugarDeClase(sesion, 'client'));
     const cancelarPerdida = box.querySelector('#cancelar-perdida');
@@ -2230,9 +1935,9 @@ function cancelSessionDialog(sesion) {
       ${puedeRutina ? avisoRutina(`Si no puedes atenderla, propónle una rutina para que entrene por su cuenta. Solo vale el día de la clase; si no la cumple, no pierde nada y tú decides cómo cerrarla.${esCredito ? ' <b>Como entrena a crédito, si la cumple se cobra como clase dada ('+money.format(tarifaCredito)+').</b>' : ''}`) : ''}
       <p class="aviso-reprogramar"><b>Recuerda:</b> también puedes <b>reprogramar</b> la clase.</p>
       <button class="secondary wide-button" id="compensar-reprogramar">Marcar para reprogramar</button>
-      <p class="section-note">La nueva sesión se descontará del saldo mensual o paquete que corresponda a su fecha. No se crea un saldo de reposición.</p>
+      <p class="section-note">La nueva sesión cuenta en el ciclo que corresponda a su fecha.</p>
       <button class="secondary wide-button" id="compensar-nada">Cancelar sin reprogramar ni rutina</button>
-      <p class="section-note">Se cancela sin más. No descuenta ni toca su cumplimiento; puedes reponerla después.</p>`;
+      <p class="section-note">Se cancela sin más. No le cuesta una clase ni toca su cumplimiento; puedes reponerla después.</p>`;
     box.querySelector('#proponer-rutina')?.addEventListener('click', () => ofrecerRutinaEnLugarDeClase(sesion, 'trainer'));
     box.querySelector('#compensar-reprogramar').onclick = () => cancelar({ reprogramada: true, quien: 'trainer', compensa: 'none' });
     box.querySelector('#compensar-nada').onclick = () => cancelar({ reprogramada: false, quien: 'trainer', compensa: 'none' });
@@ -2240,8 +1945,7 @@ function cancelSessionDialog(sesion) {
 
   const cancelar = async ({ reprogramada, quien, compensa, creditCharge = false }) => {
     const resumen = quien === 'trainer'
-      ? `Cancelar la clase de ${sesion.client}\n${compensa === 'discount' ? `Descuento de ${money.format(porClase)} al próximo cobro`
-          : compensa === 'none' ? 'Sin reposición ni descuento' : 'Queda una clase por reponer'}`
+      ? `Cancelar la clase de ${sesion.client}\n${compensa === 'none' ? 'Sin reposición ni descuento' : 'Queda una clase por reponer'}`
       : `Cancelar la clase de ${sesion.client}\n${reprogramada ? 'Se reprogramará' : creditCharge ? `No se reprograma: se cobrará ${money.format(tarifaCredito)}` : 'No se reprograma: sin cobro adicional'}`;
     if (!confirmarGuardado(resumen)) return;
     try {
@@ -2266,7 +1970,7 @@ function editCancellationDialog(sesion) {
   const by = sesion.cancelledBy || 'client';
   const res = esCredito ? 'none' : (sesion.cancellationResolution || (sesion.cancellationKind === 'rescheduled' ? 'none' : by === 'client' ? 'debit' : 'none'));
   const resolution = res === 'makeup' ? 'none' : res;
-  box.innerHTML = `<form id="edit-cancellation-form"><p class="eyebrow">AGENDA</p><h2>Editar cancelación</h2><p class="form-summary"><b>${escapeHtml(sesion.client)}</b><br>${sesion.date} · ${sesion.time}</p><label>Quién canceló<select name="by"><option value="client" ${by === 'client' ? 'selected' : ''}>El cliente</option><option value="trainer" ${by === 'trainer' ? 'selected' : ''}>La entrenadora</option></select></label><label>¿Se reprogramó?<select name="rescheduled"><option value="false" ${sesion.cancellationKind !== 'rescheduled' ? 'selected' : ''}>No, perdió la clase</option><option value="true" ${sesion.cancellationKind === 'rescheduled' ? 'selected' : ''}>Sí, se reprogramará</option></select></label>${esCredito ? `<label class="completion-check"><input type="checkbox" name="creditCharge" ${sesion.creditCharge ? 'checked' : ''} /> <span>Cobrar cancelación (${money.format(tarifaCredito)})</span></label><p class="section-note">Sólo aplica si la canceló el cliente y no se reprograma. Se mostrará en la factura y el portal.</p>` : `<label>Resolución<select name="resolution"><option value="debit" ${resolution === 'debit' ? 'selected' : ''}>Descontar del paquete</option><option value="none" ${resolution === 'none' ? 'selected' : ''}>Sin reposición ni descuento</option>${resolution === 'discount' ? '<option value="discount" selected>Crédito para próximo cobro (anterior; ya no se ofrece)</option>' : ''}</select></label>`}<p class="section-note">La sesión nueva, si se reprograma, consumirá el saldo mensual o paquete que corresponda a su fecha. No se crean saldos de reposición.</p><button class="primary wide-button">Guardar cambios</button></form>`;
+  box.innerHTML = `<form id="edit-cancellation-form"><p class="eyebrow">AGENDA</p><h2>Editar cancelación</h2><p class="form-summary"><b>${escapeHtml(sesion.client)}</b><br>${sesion.date} · ${sesion.time}</p><label>Quién canceló<select name="by"><option value="client" ${by === 'client' ? 'selected' : ''}>El cliente</option><option value="trainer" ${by === 'trainer' ? 'selected' : ''}>La entrenadora</option></select></label><label>¿Se reprogramó?<select name="rescheduled"><option value="false" ${sesion.cancellationKind !== 'rescheduled' ? 'selected' : ''}>No, perdió la clase</option><option value="true" ${sesion.cancellationKind === 'rescheduled' ? 'selected' : ''}>Sí, se reprogramará</option></select></label>${esCredito ? `<label class="completion-check"><input type="checkbox" name="creditCharge" ${sesion.creditCharge ? 'checked' : ''} /> <span>Cobrar cancelación (${money.format(tarifaCredito)})</span></label><p class="section-note">Sólo aplica si la canceló el cliente y no se reprograma. Se mostrará en la factura y el portal.</p>` : `<label>Resolución<select name="resolution"><option value="debit" ${resolution === 'debit' ? 'selected' : ''}>Se perdió la clase</option><option value="none" ${resolution === 'none' ? 'selected' : ''}>Sin reposición ni descuento</option>${resolution === 'discount' ? '<option value="discount" selected>Crédito para próximo cobro (anterior; ya no se ofrece)</option>' : ''}</select></label>`}<p class="section-note">La sesión nueva, si se reprograma, cuenta en el ciclo que corresponda a su fecha.</p><button class="primary wide-button">Guardar cambios</button></form>`;
   openModal(box, true);
   box.querySelector('form').addEventListener('submit', async event => {
     event.preventDefault(); const form = event.currentTarget; const button = form.querySelector('button'); button.disabled = true;
@@ -2780,7 +2484,7 @@ const megabytes = bytes => `${(Number(bytes) / (1024 * 1024)).toFixed(1)} MB`;
 async function dailyTrainingLog(date = hoyPanama()) {
   const box = document.createElement('div');
   box.innerHTML = `<p class="eyebrow">ASISTENCIA</p><h2>Entrenamientos de hoy</h2>
-    <p style="color:#6f7b75;margin-top:-12px">Marca a quien entrenó. Cada marca cuenta en su cumplimiento y descuenta del paquete si tiene uno activo.</p>
+    <p style="color:#6f7b75;margin-top:-12px">Marca a quien entrenó. Cada marca cuenta en su cumplimiento y en las clases de su ciclo.</p>
     <label>Día<input type="date" id="daily-date" value="${date}" max="${hoyPanama()}" /></label>
     <div id="daily-list"><p class="empty">Cargando clientes…</p></div>`;
   openModal(box, true);
@@ -3633,17 +3337,8 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
     } catch (error) { toast(error.message, true); event.target.classList.remove('loading-state'); }
   });
 }
-function mensajeDeSaldo(resultado, dicho) {
-  const billing = resultado?.billing;
-  if (billing?.action === 'debited' && billing.packageLabel) {
-    return `${dicho} · descontado de «${billing.packageLabel}» · quedan ${billing.remainingSessions}`;
-  }
-  if (billing?.action === 'returned') return `${dicho} · ${billing.message}`;
-  if (billing?.action === 'not_debited') return `${dicho} · ${billing.message}`;
-  return dicho;
-}
 async function completeSession(id) {
-  try { const resultado = await api(`/api/sessions/${id}/complete`, { method: 'POST' }); await loadData(); renderAll(); toast(mensajeDeSaldo(resultado, 'Sesión completada')); }
+  try { await api(`/api/sessions/${id}/complete`, { method: 'POST' }); await loadData(); renderAll(); toast('Sesión completada'); }
   catch (error) { toast(error.message, true); }
 }
 // Cobrar en dos toques: abrir el selector y elegir el método. La fecha es hoy,
@@ -3924,48 +3619,6 @@ async function expenseCategories(rango) {
   });
 }
 
-// Renovar un paquete de clases: por decisión de la entrenadora, abre uno nuevo
-// de 6 semanas con su cobro (ella indica método y fecha en el modal). Si al
-// cliente le quedaban clases, decide si las pierde —para renovar "al mes" y
-// negociar— o si se las arrastra al nuevo.
-function renovarPaquete(pack) {
-  const restantes = remainingSessions(pack);
-  const box = document.createElement('div');
-  box.innerHTML = `<p class="eyebrow">CONTROL DE PAQUETES</p><h2>Renovar paquete</h2>
-    <p class="form-summary">${escapeHtml(pack.client)} · ${escapeHtml(pack.label)}</p>
-    ${restantes > 0 ? `<p class="form-summary">Le quedan <b>${restantes}</b> ${restantes === 1 ? 'clase' : 'clases'} sin tomar.</p>` : ''}
-    <form id="renovar-form">
-      <div class="form-row">
-        <label>Sesiones contratadas<input name="totalSessions" type="number" min="1" max="400" required value="${pack.total}" /></label>
-        <label>Monto<input name="amount" type="number" min="0" step="0.01" required value="${pack.amount}" /></label>
-      </div>
-      <div class="form-row">
-        <label>Fecha de pago<input name="paidOn" type="date" required value="${dateKey(today)}" /></label>
-        <label>Método de pago<select name="method" required><option>Efectivo</option><option>Yappy</option><option>Transferencia bancaria</option><option>Tarjeta</option><option>Otro</option></select></label>
-      </div>
-      <label>Referencia o comprobante<input name="reference" placeholder="Opcional" /></label>
-      ${restantes > 0 ? `<label>Clases que le quedan (${restantes})<select name="carryover"><option value="perder" selected>Perder — empieza limpio</option><option value="arrastrar">Arrastrar — se suman al nuevo</option></select><small>Renovar al mes perdiendo clases es tu palanca para negociar.</small></label>` : ''}
-      <button class="primary wide-button">Renovar y cobrar</button>
-    </form>`;
-  openModal(box);
-  document.getElementById('renovar-form').addEventListener('submit', async event => {
-    event.preventDefault();
-    const form = new FormData(event.target);
-    const carryover = form.get('carryover') === 'arrastrar';
-    if (!confirmarGuardado(`Renovar el paquete de ${pack.client}\n${form.get('method')} · ${form.get('paidOn')}${restantes > 0 ? `\nClases que le quedan: ${carryover ? 'se arrastran al nuevo' : 'se pierden'}` : ''}`)) return;
-    try {
-      event.target.classList.add('loading-state');
-      const r = await api(`/api/packages/${pack.id}/renew`, { method: 'POST', body: {
-        method: form.get('method'), reference: form.get('reference') || undefined, paidOn: form.get('paidOn'),
-        totalSessions: Number(form.get('totalSessions')), amount: Number(form.get('amount')), carryover
-      } });
-      await loadData(); renderAll(); modal.close();
-      const perdidas = Number(r?.perdidas) || 0;
-      toast(`Paquete renovado · ${r?.sessions} clases, vence ${fechaCorta(r?.expiresOn)}${perdidas ? ` · ${perdidas} ${perdidas === 1 ? 'clase perdida' : 'clases perdidas'}` : ''}.`);
-    } catch (error) { toast(error.message, true); event.target.classList.remove('loading-state'); }
-  });
-}
-
 const resumenBitacora = detalle => {
   if (!detalle || typeof detalle !== 'object') return '';
   for (const clave of ['concept', 'name', 'label', 'title', 'description', 'full_name']) {
@@ -4067,36 +3720,8 @@ async function viewDocument(item) {
   }
 }
 
-function balancesSection(target, client) {
-  api(`/api/clients/${encodeURIComponent(client.id)}/balances`).then(saldos => {
-    if (!target.isConnected || !modal.open) return;
-    target.innerHTML = `${saldos.length ? `<div class="balance-list">${saldos.map(saldo => {
-      const restantes = Number(saldo.remaining);
-      const vencido = saldo.vencido_con_saldo;
-      return `<article class="balance-item${vencido ? ' expired' : ''}">
-        <div><b>${escapeHtml(saldo.label)}</b><small>${saldo.kind === 'monthly' ? 'Mensualidad' : 'Paquete'} · ${saldo.used_sessions} de ${saldo.total_sessions} usadas${saldo.expires_on ? ` · ${vencido ? 'venció' : 'vence'} ${fechaCorta(saldo.expires_on)}` : ' · sin vencimiento'}</small>
-          ${saldo.origin_invoice_id ? `<small class="pack-origin">Salió del cobro ${escapeHtml(saldo.origin_source === 'zoho_invoice' ? 'Zoho ' : '')}${escapeHtml(saldo.origin_invoice_number || saldo.origin_concept || 'sin número')}${saldo.origin_date ? ` · ${fechaCorta(saldo.origin_date)}` : ''}</small>` : ''}
-          ${saldo.renovacion_pendiente ? '<small class="pack-renovar">Renovación pendiente</small>' : ''}
-          ${vencido ? `<small class="balance-warning">${restantes} sesión${restantes === 1 ? '' : 'es'} sin dar · cuenta como incumplimiento</small>` : ''}</div>
-        <span class="session-balance">${restantes}</span>
-        ${saldo.kind === 'package' && saldo.status !== 'pending' ? `<button class="secondary session-use" data-renovar="${saldo.id}">Renovar</button>` : ''}
-        ${saldo.expires_on ? `<button class="secondary session-use" data-reschedule="${saldo.id}">Reprogramar</button>` : ''}
-        ${Number(saldo.used_sessions) === 0 ? `<button class="secondary session-use" data-borrar-paquete="${saldo.id}">Eliminar</button>` : ''}
-      </article>`;
-    }).join('')}</div>` : '<p class="empty">Este cliente no tiene saldos de sesiones.</p>'}`;
-    target.querySelectorAll('[data-reschedule]').forEach(button => {
-      button.onclick = () => reschedulePackage(saldos.find(saldo => saldo.id === button.dataset.reschedule), client);
-    });
-    target.querySelectorAll('[data-renovar]').forEach(button => {
-      const saldo = saldos.find(s => s.id === button.dataset.renovar);
-      button.onclick = () => renovarPaquete({ id: saldo.id, client: client.name, label: saldo.label, total: Number(saldo.total_sessions), used: Number(saldo.used_sessions), amount: Number(saldo.amount), kind: saldo.kind });
-    });
-  }).catch(error => { if (target.isConnected) target.innerHTML = `<p class="empty">${escapeHtml(error.message)}</p>`; });
-}
-
 function clientBillingSection(client) {
   const deuda = Number(client.deudaPendiente || 0);
-  const credito = Number(client.creditoPendiente || 0);
   const facturas = data.invoices
     .filter(invoice => invoice.status !== 'void' && (invoice.clientId === client.id || invoice.billedForClientId === client.id))
     .sort((a, b) => String(b.due || b.issued || '').localeCompare(String(a.due || a.issued || '')))
@@ -4112,7 +3737,7 @@ function clientBillingSection(client) {
       : invoice.clientId !== client.id ? `Cubre a ${client.name}` : '';
     return `<div class="client-invoice-row"><div><b>${escapeHtml(invoice.concept)}</b><small>${fechaCorta(invoice.due)} · ${money.format(invoice.amount)}${saldo > 0 ? ` · saldo ${money.format(saldo)}` : ''}${detalle ? ` · ${escapeHtml(detalle)}` : ''}</small></div><span class="payment-status ${invoice.status === 'confirmed' ? 'confirmed' : 'pending'}">${etiqueta}</span></div>`;
   }).join('') : '<p class="empty">No hay cobros registrados para este cliente.</p>';
-  return `<p class="eyebrow" style="margin-top:20px">FACTURACIÓN Y COBROS</p><div class="client-billing-summary"><article><span>Estado</span><strong>${estado}</strong></article><article><span>Saldo pendiente</span><strong class="${deuda > 0 ? 'due' : ''}">${money.format(deuda)}</strong></article><article><span>Crédito disponible</span><strong class="${credito > 0 ? 'credit' : ''}">${money.format(credito)}</strong></article></div><div class="client-invoice-list">${filas}</div>`;
+  return `<p class="eyebrow" style="margin-top:20px">FACTURACIÓN Y COBROS</p><div class="client-billing-summary"><article><span>Estado</span><strong>${estado}</strong></article><article><span>Saldo pendiente</span><strong class="${deuda > 0 ? 'due' : ''}">${money.format(deuda)}</strong></article></div><div class="client-invoice-list">${filas}</div>`;
 }
 
 const billingKindLabels = { monthly: 'Mensualidad', credit: 'A crédito', package: 'Paquete' };
@@ -4221,28 +3846,6 @@ function billingSubscriptionDialog(client, initial = null) {
     event.preventDefault(); const values = new FormData(form); const body = { beneficiaryClientId: values.get('beneficiaryClientId'), payerClientId: values.get('payerClientId'), kind: values.get('kind'), price: Number(values.get('price')), startsOn: values.get('startsOn'), endsOn: values.get('endsOn') || null, cycleDays: values.get('cycleDays') ? Number(values.get('cycleDays')) : null, sessionsReference: values.get('sessionsReference') ? Number(values.get('sessionsReference')) : null, autoGenerate: values.get('autoGenerate') === 'on' };
     try { await api(editingAmount ? `/api/billing-subscriptions/${initial.id}` : `/api/clients/${client.id}/billing-subscriptions`, { method: editingAmount ? 'PATCH' : 'POST', body: editingAmount ? { price: body.price, startsOn: body.startsOn, endsOn: body.endsOn, cycleDays: body.cycleDays, sessionsReference: body.sessionsReference, autoGenerate: body.autoGenerate } : body }); modal.close(); toast(editingAmount ? 'Monto del concepto actualizado' : 'Concepto a facturar confirmado'); await loadBillingSubscriptionsEditor(client); } catch (error) { toast(error.message, true); }
   };
-}
-
-function reschedulePackage(saldo, client) {
-  const restantes = Number(saldo.remaining);
-  const enUnMes = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
-  const box = document.createElement('div');
-  box.innerHTML = `<form id="reschedule-form"><p class="eyebrow">SALDO DE SESIONES</p><h2>Reprogramar</h2>
-    <p class="form-summary">${escapeHtml(saldo.label)} · ${restantes} sesión${restantes === 1 ? '' : 'es'} sin dar</p>
-    <label>Nueva fecha de vencimiento<input name="expiresOn" type="date" required value="${enUnMes}" /></label>
-    <label>Motivo<input name="note" maxlength="120" placeholder="Opcional · ej. no se agendaron por viaje de la entrenadora" /></label>
-    <p class="section-note">Al correr la fecha, esas ${restantes} sesión${restantes === 1 ? '' : 'es'} vuelven a estar disponibles y dejan de contar como incumplimiento en el porcentaje de ${escapeHtml(client.name)}.</p>
-    <button class="primary wide-button">Reprogramar</button></form>`;
-  openModal(box);
-  document.getElementById('reschedule-form').addEventListener('submit', async event => {
-    event.preventDefault();
-    const values = new FormData(event.target);
-    try {
-      event.target.classList.add('loading-state');
-      await api(`/api/packages/${saldo.id}/reschedule`, { method: 'PATCH', body: { expiresOn: values.get('expiresOn'), note: values.get('note').trim() || null } });
-      await loadData(); renderAll(); modal.close(); toast('Saldo reprogramado'); clientDetail(client.id);
-    } catch (error) { toast(error.message, true); event.target.classList.remove('loading-state'); }
-  });
 }
 
 // Gráfica lineal en SVG con viewBox: escala sola al ancho disponible, así se
@@ -4376,9 +3979,8 @@ function attendanceSection(target, clientId) {
     }).join('');
     const basis = report.timeline.at(-1)?.basis;
     const note = basis === 'client' ? `Meta pactada en la ficha del cliente: ${report.monthlySessionTarget} sesiones al mes. Se edita en "Editar contacto".`
-      : basis === 'package' ? `Meta derivada del paquete contratado (${escapeHtml(report.timeline.at(-1).packageLabel || 'sin nombre')}), repartido entre los meses que cubre.`
       : basis === 'agenda' ? `La meta se mide contra su agenda de horarios fijos: ${report.agendaSessionsPerWeek} clase${report.agendaSessionsPerWeek === 1 ? '' : 's'} por semana.`
-      : basis === 'routine' ? `Sin vencimiento en el paquete, la meta usa la cadencia de la rutina activa: ${report.sessionsPerWeek} por semana.`
+      : basis === 'routine' ? `La meta usa la cadencia de la rutina activa: ${report.sessionsPerWeek} por semana.`
       : 'Sin meta pactada, ni paquete con vencimiento, ni horario fijo, ni rutina activa. Fija las sesiones esperadas al mes en "Editar contacto", o dale un horario fijo, para medir el cumplimiento.';
     target.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Mes</th><th>Cumplidas</th><th>Cumplimiento</th><th>Faltas</th><th>Canceladas</th></tr></thead><tbody>${rows}</tbody></table></div><p class="section-note">${escapeHtml(note)}</p>`;
   }).catch(error => { if (target.isConnected) target.innerHTML = `<p class="empty">${escapeHtml(error.message)}</p>`; });
@@ -5027,7 +4629,7 @@ function clientDetail(id) {
     : `${client.planName || 'Mensualidad'} · ${money.format(client.plan)} al mes · corte día ${client.cutoffDay}`;
   const box = document.createElement('div');
   const reviewNotice = client.inbodyReviews.length ? `<button class="secondary wide-button" id="review-inbody">Revisar ${client.inbodyReviews.length} evaluación${client.inbodyReviews.length > 1 ? 'es' : ''} pendiente${client.inbodyReviews.length > 1 ? 's' : ''}</button>` : '';
-  box.innerHTML = `<p class="eyebrow">EXPEDIENTE</p><h2>${escapeHtml(client.name)}</h2><p style="color:#6f7b75;margin-top:-12px">${escapeHtml(client.goal)}<br>${commercialDescription}${notaPago}</p>${clientBillingSection(client)}<p class="eyebrow" style="margin-top:20px">PLAN DE FACTURACIÓN</p><div id="client-billing-subscriptions"><p class="empty">Cargando conceptos a facturar…</p></div><button type="button" class="secondary wide-button" id="add-billing-subscription-detail">Agregar concepto a facturar</button><p class="section-note">La factura automática se calcula con los conceptos de este plan de facturación, no con el monto mensual del perfil.</p>${inbody ? `<div class="metrics" style="grid-template-columns:repeat(2,1fr)"><article><span>Peso</span><strong>${inbody.weight} kg</strong></article><article><span>Masa muscular</span><strong>${inbody.smm} kg</strong></article><article><span>Grasa corporal</span><strong>${inbody.pbf}%</strong></article><article><span>InBody Score</span><strong>${inbody.score}/100</strong></article></div><p class="eyebrow" style="margin-top:20px">CAMBIO DESDE LA MEDICIÓN ANTERIOR</p>${inbodyComparison(inbody)}<p class="eyebrow" style="margin-top:20px">HISTORIAL IMPORTADO</p><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Peso</th><th>Músculo</th><th>Grasa</th><th>vs. anterior</th><th></th></tr></thead><tbody>${inbody.history.slice().reverse().map(reading => `<tr><td>${reading.date}</td><td>${reading.weight} kg</td><td>${reading.smm} kg</td><td>${reading.pbf}%</td><td class="delta-cell">${reading.delta ? `${deltaChip('weight', reading.delta.weight)}${deltaChip('smm', reading.delta.smm)}${deltaChip('pbf', reading.delta.pbf)}` : '<span class="delta neutral">primera</span>'}</td><td>${reading.documentId ? `<button class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Aún no se ha confirmado una evaluación InBody.</p>'}${reviewNotice}<p class="eyebrow" style="margin-top:20px">SALDO DE SESIONES</p><div id="client-balances"><p class="empty">Cargando saldos…</p></div><p class="eyebrow" style="margin-top:20px">ASISTENCIA MENSUAL</p><div id="client-attendance"><p class="empty">Calculando cumplimiento…</p></div>${client.serviceType === 'rutinas' && !esDemo ? '<p class="eyebrow" style="margin-top:20px">RUTINAS DEL CICLO</p><div id="client-routine-cycle"><p class="empty">Cargando rutinas del ciclo…</p></div>' : ''}${!esDemo ? '<p class="eyebrow" style="margin-top:20px">RUTINAS SUELTAS</p><div id="client-routine-entitlements"><p class="empty">Cargando rutinas sueltas…</p></div>' : ''}<p class="eyebrow" style="margin-top:20px">COTIZACIONES</p><div id="client-quotes"><p class="empty">Cargando cotizaciones…</p></div><p class="eyebrow" style="margin-top:20px">RUTINAS ENVIADAS</p><button type="button" class="secondary wide-button" id="client-new-routine">🏋️ Nueva rutina para ${escapeHtml(String(client.name || 'este cliente').split(' ')[0])}</button><div id="client-routine-deliveries" style="margin-top:10px"><p class="empty">Cargando envíos de rutinas…</p></div><p class="eyebrow" style="margin-top:20px">HISTORIAL DE RUTINAS</p><div id="client-routine-history"><p class="empty">Cargando historial de rutinas…</p></div><p class="eyebrow" style="margin-top:20px">LESIONES Y PADECIMIENTOS</p><div id="client-conditions"><p class="empty">Cargando expediente clínico…</p></div><p class="eyebrow" style="margin-top:20px">FOTOS DE PROGRESO</p><div id="client-photos"><p class="empty">Cargando fotos…</p></div><p class="eyebrow" style="margin-top:20px">DOCUMENTOS PRIVADOS</p><div id="client-documents"><p class="empty">Cargando documentos del expediente…</p></div><div class="detail-actions"><button class="secondary" id="edit-client-contact">Editar contacto</button><button class="secondary" id="edit-client-plan">Editar plan y corte</button><button class="secondary" id="client-report">Informe de cumplimiento</button><button class="secondary" id="portal-link">${client.portalActive ? 'Enviar enlace de acceso' : 'Activar portal con enlace'}</button><button class="secondary" id="portal-access">${client.portalActive ? 'Poner contraseña a mano' : 'Activar con contraseña'}</button><button class="secondary" id="delete-client">Eliminar cliente</button></div><button class="primary wide-button" id="open-scan">${inbody ? 'Importar nuevo InBody' : 'Importar InBody'}</button>`;
+  box.innerHTML = `<p class="eyebrow">EXPEDIENTE</p><h2>${escapeHtml(client.name)}</h2><p style="color:#6f7b75;margin-top:-12px">${escapeHtml(client.goal)}<br>${commercialDescription}${notaPago}</p>${clientBillingSection(client)}<p class="eyebrow" style="margin-top:20px">PLAN DE FACTURACIÓN</p><div id="client-billing-subscriptions"><p class="empty">Cargando conceptos a facturar…</p></div><button type="button" class="secondary wide-button" id="add-billing-subscription-detail">Agregar concepto a facturar</button><p class="section-note">La factura automática se calcula con los conceptos de este plan de facturación, no con el monto mensual del perfil.</p>${inbody ? `<div class="metrics" style="grid-template-columns:repeat(2,1fr)"><article><span>Peso</span><strong>${inbody.weight} kg</strong></article><article><span>Masa muscular</span><strong>${inbody.smm} kg</strong></article><article><span>Grasa corporal</span><strong>${inbody.pbf}%</strong></article><article><span>InBody Score</span><strong>${inbody.score}/100</strong></article></div><p class="eyebrow" style="margin-top:20px">CAMBIO DESDE LA MEDICIÓN ANTERIOR</p>${inbodyComparison(inbody)}<p class="eyebrow" style="margin-top:20px">HISTORIAL IMPORTADO</p><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Peso</th><th>Músculo</th><th>Grasa</th><th>vs. anterior</th><th></th></tr></thead><tbody>${inbody.history.slice().reverse().map(reading => `<tr><td>${reading.date}</td><td>${reading.weight} kg</td><td>${reading.smm} kg</td><td>${reading.pbf}%</td><td class="delta-cell">${reading.delta ? `${deltaChip('weight', reading.delta.weight)}${deltaChip('smm', reading.delta.smm)}${deltaChip('pbf', reading.delta.pbf)}` : '<span class="delta neutral">primera</span>'}</td><td>${reading.documentId ? `<button class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Aún no se ha confirmado una evaluación InBody.</p>'}${reviewNotice}<p class="eyebrow" style="margin-top:20px">ASISTENCIA MENSUAL</p><div id="client-attendance"><p class="empty">Calculando cumplimiento…</p></div>${client.serviceType === 'rutinas' && !esDemo ? '<p class="eyebrow" style="margin-top:20px">RUTINAS DEL CICLO</p><div id="client-routine-cycle"><p class="empty">Cargando rutinas del ciclo…</p></div>' : ''}${!esDemo ? '<p class="eyebrow" style="margin-top:20px">RUTINAS SUELTAS</p><div id="client-routine-entitlements"><p class="empty">Cargando rutinas sueltas…</p></div>' : ''}<p class="eyebrow" style="margin-top:20px">COTIZACIONES</p><div id="client-quotes"><p class="empty">Cargando cotizaciones…</p></div><p class="eyebrow" style="margin-top:20px">RUTINAS ENVIADAS</p><button type="button" class="secondary wide-button" id="client-new-routine">🏋️ Nueva rutina para ${escapeHtml(String(client.name || 'este cliente').split(' ')[0])}</button><div id="client-routine-deliveries" style="margin-top:10px"><p class="empty">Cargando envíos de rutinas…</p></div><p class="eyebrow" style="margin-top:20px">HISTORIAL DE RUTINAS</p><div id="client-routine-history"><p class="empty">Cargando historial de rutinas…</p></div><p class="eyebrow" style="margin-top:20px">LESIONES Y PADECIMIENTOS</p><div id="client-conditions"><p class="empty">Cargando expediente clínico…</p></div><p class="eyebrow" style="margin-top:20px">FOTOS DE PROGRESO</p><div id="client-photos"><p class="empty">Cargando fotos…</p></div><p class="eyebrow" style="margin-top:20px">DOCUMENTOS PRIVADOS</p><div id="client-documents"><p class="empty">Cargando documentos del expediente…</p></div><div class="detail-actions"><button class="secondary" id="edit-client-contact">Editar contacto</button><button class="secondary" id="edit-client-plan">Editar plan y corte</button><button class="secondary" id="client-report">Informe de cumplimiento</button><button class="secondary" id="portal-link">${client.portalActive ? 'Enviar enlace de acceso' : 'Activar portal con enlace'}</button><button class="secondary" id="portal-access">${client.portalActive ? 'Poner contraseña a mano' : 'Activar con contraseña'}</button><button class="secondary" id="delete-client">Eliminar cliente</button></div><button class="primary wide-button" id="open-scan">${inbody ? 'Importar nuevo InBody' : 'Importar InBody'}</button>`;
   box.innerHTML = box.innerHTML.replace('<p class="eyebrow" style="margin-top:20px">HISTORIAL DE RUTINAS</p>', '<p class="eyebrow" style="margin-top:20px">CONTRATO</p><div id="client-contracts"><p class="empty">Cargando contratos…</p></div><p class="eyebrow" style="margin-top:20px">HISTORIAL DE RUTINAS</p>');
   openModal(box);
   const detailActions = box.querySelector('.detail-actions');
@@ -5036,7 +4638,7 @@ function clientDetail(id) {
     demoPanel.className = 'demo-client-panel';
     demoPanel.innerHTML = `<p class="eyebrow">CLIENTE DEMO · GRATIS</p><p class="section-note">${client.demoEndsOn ? `Termina el <b>${fechaCorta(client.demoEndsOn)}</b>.` : 'Sin fecha de término.'} Enviadas: <b>${client.demoRoutinesUsed || 0}${client.demoRoutineLimit == null ? '' : ` de ${client.demoRoutineLimit}`}</b>.</p><div class="detail-actions demo-actions"><button type="button" class="secondary" data-demo-adjust="${client.id}">Acortar / alargar</button><button type="button" class="primary" data-demo-convert="${client.id}">Convertir en cliente</button></div></section>`;
     box.querySelector('h2').after(demoPanel);
-    box.querySelectorAll('#client-billing-subscriptions, #add-billing-subscription-detail, #client-balances, #client-attendance').forEach(node => { node.previousElementSibling?.matches('.eyebrow') && node.previousElementSibling.remove(); node.remove(); });
+    box.querySelectorAll('#client-billing-subscriptions, #add-billing-subscription-detail, #client-attendance').forEach(node => { node.previousElementSibling?.matches('.eyebrow') && node.previousElementSibling.remove(); node.remove(); });
     box.querySelectorAll('.client-billing-summary, .client-invoice-list').forEach(node => { node.previousElementSibling?.matches('.eyebrow') && node.previousElementSibling.remove(); node.remove(); });
     box.querySelectorAll('.declarative-billing, #client-travel').forEach(node => { node.previousElementSibling?.remove(); node.remove(); });
     detailActions?.querySelectorAll('#edit-client-plan, #client-report').forEach(button => button.remove());
@@ -5071,13 +4673,13 @@ function clientDetail(id) {
   // Viajes: arriba del expediente, junto al resumen del cliente, para encontrarlos sin recorrer todo el modal.
   box.querySelector('h2').nextElementSibling?.insertAdjacentHTML('afterend', '<p class="eyebrow" style="margin-top:20px">VIAJES</p><div id="client-travel"><p class="empty">Cargando…</p></div>');
   if (!esDemo) viajesSection(document.getElementById('client-travel'), client);
-  const balanceTarget = document.getElementById('client-balances');
-  if (balanceTarget) {
+  const attendanceTarget = document.getElementById('client-attendance');
+  if (attendanceTarget) {
 
-    balanceTarget.insertAdjacentHTML('beforebegin', '<p class="eyebrow" style="margin-top:20px">PESO REGISTRADO POR EL CLIENTE</p><div id="client-weight-logs"><p class="empty">Cargando registros…</p></div>');
+    attendanceTarget.previousElementSibling.insertAdjacentHTML('beforebegin', '<p class="eyebrow" style="margin-top:20px">PESO REGISTRADO POR EL CLIENTE</p><div id="client-weight-logs"><p class="empty">Cargando registros…</p></div>');
     clientWeightLogsSection(document.getElementById('client-weight-logs'), client.id);
   }
-  if (!esDemo) { balancesSection(document.getElementById('client-balances'), client); attendanceSection(document.getElementById('client-attendance'), client.id); }
+  if (!esDemo) attendanceSection(document.getElementById('client-attendance'), client.id);
   if (client.serviceType === 'rutinas' && !esDemo) routineCycleSection(document.getElementById('client-routine-cycle'), client);
   if (!esDemo) routineEntitlementsSection(document.getElementById('client-routine-entitlements'), client);
   clientQuotesSection(document.getElementById('client-quotes'), client);
@@ -5820,7 +5422,6 @@ document.addEventListener('click', event => {
   }
   if (calendarDateButton) { calendarCursor = new Date(`${calendarDateButton.dataset.calendarDate}T12:00:00`); calendarMode = 'day'; renderCalendar(); }
   if (actionButton?.dataset.action === 'new-client') newClient();
-  if (actionButton?.dataset.action === 'new-invoice') newInvoice();
   if (actionButton?.dataset.action === 'new-session') newSession();
   if (actionButton?.dataset.action === 'new-routine') newRoutine();
   if (actionButton?.dataset.action === 'exercise-catalog') exerciseCatalogManager();
@@ -5853,7 +5454,6 @@ document.addEventListener('click', event => {
   }
   if (event.target.dataset.inbody) inbodyImport(data.clients.find(client => client.id === event.target.dataset.inbody));
   if (event.target.dataset.completeSession) completeSession(event.target.dataset.completeSession);
-  if (event.target.dataset.colocarReposicion) colocarReposicion(data.clients.find(c => c.id === event.target.dataset.colocarReposicion));
   if (event.target.dataset.reactivarSesion) {
     const sesion = data.sessions.find(item => item.id === event.target.dataset.reactivarSesion);
     const reprogramada = sesion?.cancellationKind === 'rescheduled';
@@ -5878,34 +5478,6 @@ document.addEventListener('click', event => {
         .catch(error => toast(error.message, true));
     }
   }
-  if (event.target.dataset.borrarPaquete) {
-    if (confirm('¿Eliminar este saldo de sesiones?\n\nSólo se puede si nadie lo ha usado. El cobro que lo originó no se borra.')) {
-      api(`/api/packages/${event.target.dataset.borrarPaquete}`, { method: 'DELETE' })
-        .then(async () => { await loadData(); renderAll(); toast('Saldo eliminado'); if (modal.open) modal.close(); })
-        .catch(error => toast(error.message, true));
-    }
-  }
-  if (event.target.dataset.purgeInvoice) {
-    const factura = data.invoices.find(item => item.id === event.target.dataset.purgeInvoice);
-    // Un cobro ya cobrado se lleva por delante el pago, y con él el ingreso
-    // que figura en finanzas. El aviso lo dice antes, no después.
-    const cobrado = factura?.status === 'confirmed';
-    const aviso = cobrado
-      ? `¿Borrar definitivamente "${factura?.concept}" de ${factura?.client}?\n\nEstá confirmado como PAGADO: se borra también el pago registrado y ese ingreso desaparece de finanzas. Esto no deja rastro.\n\nÚsalo sólo para cobros de prueba o duplicados por error. Para un cobro real está Anular.`
-      : `¿Borrar definitivamente "${factura?.concept}" de ${factura?.client}?\n\nEsto no deja rastro. Úsalo sólo para cobros de prueba o duplicados por error, nunca para un cobro real: para eso está Anular.`;
-    if (confirm(aviso)) {
-      api(`/api/invoices/${event.target.dataset.purgeInvoice}/permanent${cobrado ? '?force=true' : ''}`, { method: 'DELETE' })
-        .then(async resultado => {
-          await loadData(); renderAll();
-          const partes = ['Cobro borrado'];
-          if (resultado.pagosBorrados) partes.push('con su pago');
-          if (resultado.saldoBorrado) partes.push('y su saldo de sesiones');
-          toast(partes.join(' '));
-        })
-        .catch(error => toast(error.message, true));
-    }
-  }
-  if (event.target.dataset.deleteInvoice) deleteResource(`/api/invoices/${event.target.dataset.deleteInvoice}`, '¿Anular este cobro? No se eliminará de los reportes históricos.', 'Cobro anulado');
   if (event.target.dataset.viewInbody) {
     // Sin await: este manejador no es async y usarlo aquí rompe el archivo
     // entero al interpretarse, no sólo esta línea.
@@ -5940,7 +5512,7 @@ document.addEventListener('submit', async event => {
   const outcome = form.elements.outcome ? form.elements.outcome.value : (form.elements.completed.checked ? 'completed' : 'no_show');
   const completionPercent = outcome === 'completed' ? Number(form.elements.completionPercent.value) : 0;
   const dicho = { scheduled: 'Sin marcar', completed: 'Cumplió', no_show: 'No asistió' }[outcome];
-  try { form.classList.add('loading-state'); const resultado = await api(`/api/sessions/${form.dataset.sessionCompliance}/compliance`, { method: 'PATCH', body: { outcome, completionPercent } }); await loadData(); renderAll(); toast(mensajeDeSaldo(resultado, `Guardado · ${dicho}`)); }
+  try { form.classList.add('loading-state'); await api(`/api/sessions/${form.dataset.sessionCompliance}/compliance`, { method: 'PATCH', body: { outcome, completionPercent } }); await loadData(); renderAll(); toast(`Guardado · ${dicho}`); }
   catch (error) { toast(error.message, true); form.classList.remove('loading-state'); }
 });
 document.addEventListener('change', event => {
@@ -6277,15 +5849,6 @@ function portalPeriodSessions(period = portalPeriod()) {
 }
 function portalPeriodInvoices(period = portalPeriod()) {
   return (portalData?.invoices || []).filter(item => portalDateInPeriod(item.issued_on || item.due_on, period));
-}
-function portalPeriodPackages(period = portalPeriod()) {
-  const packages = (portalData?.packages || []).filter(item => {
-    const purchased = String(item.purchased_on || '').slice(0, 10);
-    const expires = String(item.expires_on || '').slice(0, 10);
-    if (period.kind === 'month') return !purchased || (purchased >= period.from && purchased <= period.to);
-    return (!purchased || purchased <= period.to) && (!expires || expires >= period.from);
-  });
-  return packages.sort((a, b) => String(b.purchased_on || '').localeCompare(String(a.purchased_on || '')));
 }
 function portalPeriodControlsMarkup(prefix = 'portal-report-period') {
   const cutoff = portalPeriodMode === 'cutoff';
@@ -6649,7 +6212,7 @@ function portalRoutineHistoryMarkup() {
       detail = item.expiration_billing === 'credit'
         ? `Esta clase expiró${due ? ` el ${due}` : ''}. Cuenta como no cumplida y se sumó a tu factura a crédito.`
         : item.expiration_billing === 'monthly'
-          ? `Esta clase expiró${due ? ` el ${due}` : ''}. Cuenta como no cumplida y fue descontada de tu plan mensual.`
+          ? `Esta clase expiró${due ? ` el ${due}` : ''}. Cuenta como no cumplida: la clase se perdió.`
           : `Esta rutina expiró${due ? ` el ${due}` : ''} y quedó registrada como no cumplida.`;
     }
     return `<article class="portal-routine-history-item ${status}"><div class="portal-routine-history-main"><div class="portal-routine-history-title"><strong>${escapeHtml(item.routine_title || 'Rutina')}</strong><span class="routine-history-status ${status}">${statusText[status] || status}</span></div><small>Enviada ${escapeHtml(sentAt)}</small><p>${detail}</p></div></article>`;
@@ -6814,41 +6377,12 @@ function renderPortal() {
   const periodCancellationPercent = periodMeasured.length ? Math.round(periodClientCancellations / periodMeasured.length * 100) : 0;
   const periodReprogrammed = periodSessions.filter(item => item.reprogramada).length;
   const periodInvoices = portalPeriodInvoices(period);
-  const periodPackages = portalPeriodPackages(period);
-  const monthlyPackages = periodPackages.filter(pack => pack.kind === 'monthly');
-  const packagePackages = periodPackages.filter(pack => pack.kind === 'package');
-  const principalPackages = monthlyPackages.length ? monthlyPackages : packagePackages;
-  const principal = principalPackages.length ? {
-    total: principalPackages.reduce((sum, pack) => sum + Number(pack.total_sessions || 0), 0),
-    used: principalPackages.reduce((sum, pack) => sum + Number(pack.used_sessions || 0), 0),
-    expires: principalPackages.map(pack => pack.expires_on).filter(Boolean).sort()[0] || ''
-  } : null;
   const upcoming = periodSessions.filter(item => new Date(item.starts_at) >= today && item.status === 'scheduled').length;
   // El servidor ya manda en balance lo que falta por pagar de verdad: aquí
   // sólo se suma. Antes se sumaba la columna cruda, que en un cobro local vale
   // 0, y el portal decía "estás al día" con la mensualidad sin pagar.
   const pending = periodInvoices.filter(item => item.status === 'pending').reduce((sum, item) => sum + Number(item.balance || 0), 0);
-  // Lo primero que quiere saber quien entrena: cuántas clases le quedan. Antes
-  // el portal no lo decía en ninguna parte y había que preguntárselo a Eileen.
-  const reposicion = periodPackages.find(pack => pack.kind === 'makeup');
-  const quedan = pack => Math.max(0, Number(pack.total_sessions) - Number(pack.used_sessions));
-  const venceEl = pack => pack.expires_on
-    ? `vencen el ${new Intl.DateTimeFormat('es-PA', { day: 'numeric', month: 'short', timeZone: 'America/Panama' }).format(new Date(`${String(pack.expires_on).slice(0, 10)}T12:00:00-05:00`))}`
-    : 'sin fecha de vencimiento';
-  const credito = (portalData.credits || []).reduce((total, item) => total + Number(item.amount), 0);
-
   const tarjetas = [];
-  if (principal) {
-    // Las clases están ahí aunque el cobro esté sin pagar: no se le cierra la
-    // puerta a nadie. Pero decirlo junto a las clases —y no sólo en Pagos— es
-    // lo que hace que se entere quien tiene que enterarse.
-    const sinPagar = pending > 0
-      ? `<small class="aviso-pago">Pendiente de pago: ${money.format(pending)}</small>` : '';
-    tarjetas.push(`<article class="portal-balance-card${pending > 0 ? ' con-aviso' : ''}"><span>${period.kind === 'cutoff' ? 'Saldo del corte' : 'Saldo del mes'}</span><strong>${Math.max(0, principal.total - principal.used)}<em> de ${principal.total}</em></strong><small>${principal.expires ? venceEl({ expires_on: principal.expires }) : 'sin fecha de vencimiento'}</small>${sinPagar}</article>`);
-  }
-  if (reposicion) {
-    tarjetas.push(`<article class="destacada"><span>Clases por reponer</span><strong>${quedan(reposicion)}</strong><small>${venceEl(reposicion)}</small></article>`);
-  }
   tarjetas.push(`<article><span>Próximas sesiones</span><strong>${upcoming}</strong><small>en tu agenda</small></article>`);
   tarjetas.push(`<article class="portal-cancel-card${periodClientCancellations ? ' con-aviso' : ''}"><span>Cancelaciones cliente</span><strong>${periodClientCancellations}<em> de ${periodMeasured.length}</em></strong><small>${periodCancellationPercent}% de las sesiones medidas</small></article>`);
   tarjetas.push(`<article class="portal-reprogram-card"><span>Reprogramadas</span><strong>${periodReprogrammed}</strong><small>${period.kind === 'cutoff' ? 'en este corte' : 'en este mes'}</small></article>`);
@@ -6858,7 +6392,6 @@ function renderPortal() {
   const segundosRutinas = rutinasDelPeriodo.reduce((total, item) => total + Number(item.duration_seconds || 0), 0);
   tarjetas.push(`<article class="portal-routines-done-card"><span>Rutinas cumplidas</span><strong>${rutinasDelPeriodo.length}</strong><small>${period.kind === 'cutoff' ? 'en este corte' : 'en este mes'}${segundosRutinas ? ` · ${duracionLegible(segundosRutinas)} entrenando` : ''}</small></article>`);
   tarjetas.push(`<article class="portal-debt-card${pending > 0 ? ' pendiente' : ' pagado'}"><span>Saldo pendiente</span><strong>${money.format(pending)}</strong><small>${pending > 0 ? `por pagar · ${period.label}` : 'estás al día'}</small></article>`);
-  if (credito > 0) tarjetas.push(`<article class="destacada"><span>A tu favor</span><strong>${money.format(credito)}</strong><small>se descuenta del próximo cobro</small></article>`);
   document.getElementById('portal-metrics').innerHTML = tarjetas.join('');
   renderOfertasRutina();
   renderViajePortal();
@@ -7013,8 +6546,8 @@ document.addEventListener('submit', async event => {
   event.preventDefault(); const form = sessionForm; const completed = form.elements.completed.checked; const completionPercent = completed ? Number(form.elements.completionPercent.value) : 0;
   try {
     form.classList.add('loading-state');
-    const resultado = await api(`/api/portal/sessions/${sessionForm.dataset.portalSession}/compliance`, { method: 'PATCH', body: { completed, completionPercent } });
-    await loadPortalData(); toast(mensajeDeSaldo(resultado, 'Cumplimiento actualizado'));
+    await api(`/api/portal/sessions/${sessionForm.dataset.portalSession}/compliance`, { method: 'PATCH', body: { completed, completionPercent } });
+    await loadPortalData(); toast('Cumplimiento actualizado');
   } catch (error) { toast(error.message, true); form.classList.remove('loading-state'); }
 });
 window.addEventListener('popstate', () => { if (currentUser?.role === 'client') portalView(portalViewFromHash()); });
@@ -7074,7 +6607,7 @@ document.getElementById('setup-form').addEventListener('submit', async event => 
 const logout = () => {
   stopCalendarSynchronization();
   localStorage.removeItem(authKey); localStorage.removeItem(legacyAuthKey); authToken = null; currentUser = null; portalData = null;
-  data = { clients: [], invoices: [], packages: [], sessions: [], routines: [], plans: [], compliance: { compliancePercent: 0, activities: 0, clients: [] }, demoSummary: null, contractSummary: { pending: 0, overdue: 0 }, notifications: [], googleCalendar: { configured: false, connected: false, sessions: { synced: 0, pending: 0, failed: 0 } } }; showAuth(false);
+  data = { clients: [], invoices: [], sessions: [], routines: [], plans: [], compliance: { compliancePercent: 0, activities: 0, clients: [] }, demoSummary: null, contractSummary: { pending: 0, overdue: 0 }, notifications: [], googleCalendar: { configured: false, connected: false, sessions: { synced: 0, pending: 0, failed: 0 } } }; showAuth(false);
 };
 // El avatar cerraba la sesión de un toque, sin aviso: un roce al buscar el
 // menú te sacaba de la aplicación. Ahora abre la cuenta y salir es explícito.
@@ -7245,14 +6778,11 @@ function renderDiagnostics() {
     const be = d.billingEngine;
     const auth = d.auth;
     const srv = d.server;
-    const runs = d.billingRuns || [];
     root.querySelector('#diag-panels').innerHTML = `
       <article class="card"><div class="card-head"><div><h3>Motor de facturación</h3></div></div>
         <div class="diag-kv"><b>Estado:</b> <span class="badge">${be.state}</span></div>
-        <div class="diag-kv"><b>Legacy escribe:</b> ${be.legacyWrites ? 'Sí' : 'No'}</div>
-        <div class="diag-kv"><b>Nuevo escribe:</b> ${be.newWrites ? 'Sí' : 'No'}</div>
+        <div class="diag-kv"><b>Genera facturas:</b> ${be.newWrites ? 'Sí' : 'No'}</div>
         <div class="diag-kv"><b>Intervalo:</b> cada ${be.intervalMinutes} min</div>
-        ${be.conflict ? '<p class="form-error">⚠ Conflicto de configuración</p>' : ''}
       </article>
       <article class="card"><div class="card-head"><div><h3>Autenticación</h3></div></div>
         <div class="diag-kv"><b>Fallos (última hora):</b> ${auth.recent_failures}</div>
@@ -7264,12 +6794,6 @@ function renderDiagnostics() {
         <div class="diag-kv"><b>Uptime:</b> ${Math.floor(srv.uptime / 3600)}h ${Math.floor((srv.uptime % 3600) / 60)}m</div>
         <div class="diag-kv"><b>Node:</b> ${srv.nodeVersion}</div>
         <div class="diag-kv"><b>Inicio:</b> ${fechaHoraPanama(srv.startedAt)}</div>
-      </article>
-      <article class="card wide"><div class="card-head"><div><h3>Historial de facturación automática</h3><p>Últimas 20 ejecuciones</p></div></div>
-        ${runs.length ? `<div class="table-wrap"><table class="stack-mobile"><thead><tr><th>Inicio</th><th>Origen</th><th>Candidatos</th><th>Generadas</th><th>Duración</th><th>Errores</th></tr></thead><tbody>${runs.map(r => {
-          const dur = r.finished_at ? Math.round((new Date(r.finished_at) - new Date(r.started_at)) / 1000) + 's' : 'en curso';
-          return `<tr><td>${fechaHoraPanama(r.started_at)}</td><td>${r.trigger}</td><td>${r.candidates_found}</td><td>${r.invoices_generated}</td><td>${dur}</td><td>${r.errors ? '<span class="form-error">' + escapeHtml(JSON.stringify(r.errors).slice(0, 80)) + '</span>' : '—'}</td></tr>`;
-        }).join('')}</tbody></table></div>` : '<p class="empty">Sin ejecuciones registradas todavía.</p>'}
       </article>
       <article class="card wide"><div class="card-head"><div><h3>Herramientas</h3></div></div>
         <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px">
@@ -7302,13 +6826,8 @@ function renderDiagnostics() {
       try {
         const candidates = await api('/api/superadmin/billing-candidates');
         if (!candidates.length) { div.innerHTML = '<p class="empty">No hay candidatos pendientes.</p>'; return; }
-        const isNew = candidates[0]?.payerName !== undefined;
-        if (isNew) {
           const statusLabel = { emitir: 'Emitir', programada: 'Programada', omitida: 'Omitida', sin_cargo: 'Sin cargo', sin_referencia: 'Sin referencia' };
           div.innerHTML = `<table class="stack-mobile"><thead><tr><th>Pagador</th><th>Total</th><th>Ciclo</th><th>Estado</th></tr></thead><tbody>${candidates.map(c => `<tr><td>${escapeHtml(c.payerName)}</td><td>$${Number(c.total).toFixed(2)}</td><td>${billingDateText(c.cycleStart)}</td><td>${statusLabel[c.status] || c.status}${c.reason ? `<br><small>${escapeHtml(c.reason)}</small>` : ''}</td></tr>`).join('')}</tbody></table>`;
-        } else {
-          div.innerHTML = `<table class="stack-mobile"><thead><tr><th>Cliente</th><th>Monto</th><th>Vencimiento</th><th>Período</th></tr></thead><tbody>${candidates.map(c => `<tr><td>${escapeHtml(c.billed_for_name)}</td><td>$${Number(c.amount).toFixed(2)}</td><td>${c.due_on}</td><td>${c.billing_period}</td></tr>`).join('')}</tbody></table>`;
-        }
       } catch (err) { div.innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`; }
     });
     root.querySelector('#diag-show-pending-timers')?.addEventListener('click', async () => {

@@ -221,13 +221,10 @@ describe('crédito (Julio): postpago por clases cobrables', () => {
 });
 
 describe('rutas y estado operativo', () => {
-  test('con el generador viejo activo, el generador nuevo NO escribe (409) pero el plan se puede consultar', async () => {
-    const run = await api.post('/api/billing/generation/run', {});
-    assert.equal(run.estado, 409);
-    assert.match(run.datos.error, /no está activo \(estado legacy\)/);
+  test('el plan del generador se puede consultar y dice el estado del motor', async () => {
     const p = await api.get('/api/billing/generation/plan?horizon=35');
     assert.equal(p.estado, 200);
-    assert.equal(p.datos.engine.state, 'legacy');
+    assert.equal(p.datos.engine.state, 'new');
     assert.ok(Array.isArray(p.datos.plan));
     assert.ok(typeof p.datos.summary.noReference === 'number');
     assert.equal((await cliente(servidor.base).get('/api/billing/generation/plan')).estado, 401);

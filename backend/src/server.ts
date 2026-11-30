@@ -17,12 +17,12 @@ import { moveSessionInTransaction } from './session-reschedule.js';
 import { complianceCompletionExpression, complianceSessionCondition } from './compliance.js';
 import { routineSuggestionsReady, suggestRoutine, modifyRoutine } from './routine-suggestions.js';
 import { normalizeRegisteredVideo } from './video-upload-normalizer.js';
-import { accountStatementPdf, accountsReceivablePdf, billingInvoicePdf, billingKindLabel, compliancePdf, contractPdf, invoicePdf, monthlyFinancePdf, routineComplianceAllPdf, routineCompliancePdf } from './billing-reports.js';
+import { accountStatementPdf, billingInvoicePdf, billingKindLabel, compliancePdf, contractPdf, invoicePdf, monthlyFinancePdf, routineComplianceAllPdf, routineCompliancePdf } from './billing-reports.js';
 import { routineComplianceAll, routineComplianceSeries } from './routine-compliance-report.js';
 import { registerQuoteRoutes } from './quotes.js';
 import { type BirthdayItem, registerBirthdayRoutes, upcomingBirthdays, birthdayPayload, birthdayPushCandidates, BIRTHDAY_NOTICE_DAYS } from './birthdays.js';
 import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama, fechaDmy } from './panama-date.js';
-import { centavos, desdeCentavos, dinero, redondearDinero, saldoPendiente } from './dinero.js';
+import { centavos, desdeCentavos, dinero, saldoPendiente } from './dinero.js';
 import { resolveBillingEngine } from './billing-engine.js';
 import { planBillingGeneration, runBillingGeneration, shiftCutAfterPause } from './billing-generator.js';
 import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, getBatch, listBatches, reverseBatch, type ImportManifest } from './billing-import.js';
@@ -129,46 +129,12 @@ async function requireSuperadmin(request: FastifyRequest) {
 }
 
 // Estado operativo de la facturación: qué generador puede escribir (1B-0).
-const billingEngine = resolveBillingEngine({ legacy: config.LEGACY_BILLING_GENERATION, next: config.NEW_BILLING_GENERATION });
+const billingEngine = resolveBillingEngine({ next: config.NEW_BILLING_GENERATION });
 
-// Todas las rutas que pueden abrir o consumir un saldo mensual toman el mismo
-// lock transaccional por cliente. El índice único de facturas no protege
-// session_packages, y un lock sólo en memoria no coordina procesos distintos.
+// Las rutas que tocan la facturación de un cliente toman el mismo lock transaccional
+// por cliente: un lock sólo en memoria no coordina procesos distintos.
 async function lockBillingClient(transaction: TransactionSql, clientId: string) {
   await transaction`SELECT pg_advisory_xact_lock(hashtext('eileen:billing'), hashtext(${clientId}))`;
-}
-
-// Al mover el corte, sólo las facturas automáticas futuras y pendientes siguen
-// siendo editables. El historial confirmado, vencido o externo conserva su
-// fecha original; si el nuevo día ya pasó este mes, la próxima generación toma
-// el ciclo siguiente con el nuevo corte.
-async function actualizarFacturasFuturasPorCorte(transaction: TransactionSql, clientId: string, cutoffDay: number) {
-  await transaction`
-    WITH futuras AS (
-      SELECT i.id,
-        make_date(
-          extract(year FROM COALESCE(i.billing_period, i.due_on))::integer,
-          extract(month FROM COALESCE(i.billing_period, i.due_on))::integer,
-          least(
-            ${cutoffDay}::integer,
-            extract(day FROM (
-              date_trunc('month', COALESCE(i.billing_period, i.due_on))
-              + interval '1 month - 1 day'
-            ))::integer
-          )
-        )::date AS nuevo_due_on
-      FROM invoices i
-      WHERE COALESCE(i.billed_for_client_id, i.client_id) = ${clientId}
-        AND i.auto_generated = true
-        AND i.source_system IS NULL
-        AND i.status = 'pending'
-        AND i.due_on >= current_date
-    )
-    UPDATE invoices i
-    SET due_on = futuras.nuevo_due_on
-    FROM futuras
-    WHERE i.id = futuras.id AND futuras.nuevo_due_on >= current_date
-  `;
 }
 
 function sessionStateConflict(message: string): never {
@@ -236,111 +202,6 @@ async function registrarCambioModalidad(transaction: TransactionSql, input: {
   `;
 }
 
-async function recurringBillingStatus(ownerId: string) {
-  const [zohoConnection] = await sql`
-    SELECT status, sync_enabled, last_sync_at
-    FROM integration_connections
-    WHERE owner_id = ${ownerId} AND provider = 'zoho_invoice'
-      AND sync_enabled = true AND status <> 'completed'
-  `;
-  const [summary] = await sql`
-    WITH eligible AS (
-      SELECT c.id, c.billing_cutoff_day, c.standard_price
-      FROM clients c
-      WHERE c.owner_id = ${ownerId} AND c.status = 'active' AND c.service_mode <> 'demo' AND c.billing_model = 'monthly'
-        AND c.standard_price > 0
-        AND EXISTS (
-          SELECT 1 FROM memberships m
-          WHERE m.client_id = c.id AND m.status = 'active' AND m.starts_on <= current_date
-            AND (m.ends_on IS NULL OR m.ends_on >= current_date)
-        )
-    ), periods AS (
-      SELECT generate_series(
-        date_trunc('month', current_date),
-        date_trunc('month', current_date) + interval '1 month',
-        interval '1 month'
-      )::date AS billing_period
-    ), schedule AS (
-      SELECT e.id AS client_id, p.billing_period,
-        make_date(
-          extract(year FROM p.billing_period)::integer,
-          extract(month FROM p.billing_period)::integer,
-          least(e.billing_cutoff_day, extract(day FROM (p.billing_period + interval '1 month - 1 day'))::integer)
-        ) AS due_on,
-        e.standard_price
-      FROM eligible e CROSS JOIN periods p
-    ), covered AS (
-      SELECT s.*,
-        EXISTS (
-          SELECT 1 FROM invoices i
-          -- El cobro puede estar a nombre de quien paga por esta persona.
-          WHERE COALESCE(i.billed_for_client_id, i.client_id) = s.client_id AND i.status <> 'void'
-            AND date_trunc('month', COALESCE(i.billing_period, i.issued_on, i.due_on))::date = s.billing_period
-            AND (
-              i.auto_generated = true OR i.source_system = 'zoho_invoice'
-              OR (i.package_id IS NULL AND i.amount = s.standard_price)
-              OR lower(i.concept) LIKE '%mensual%'
-            )
-        ) AS has_invoice
-      FROM schedule s
-    )
-    SELECT
-      (SELECT count(*)::integer FROM eligible) AS active_clients,
-      count(*) FILTER (WHERE billing_period = date_trunc('month', current_date)::date AND has_invoice)::integer AS current_period_invoices,
-      count(*) FILTER (WHERE billing_period = date_trunc('month', current_date)::date AND due_on <= current_date AND NOT has_invoice)::integer AS ready_to_generate,
-      min(due_on) FILTER (WHERE due_on >= current_date) AS next_due_on
-    FROM covered
-  `;
-  return {
-    automatic: !zohoConnection,
-    blockedByZoho: Boolean(zohoConnection),
-    zohoStatus: zohoConnection?.status || null,
-    daysAhead: 0,
-    activeClients: Number(summary?.active_clients || 0),
-    currentPeriodInvoices: Number(summary?.current_period_invoices || 0),
-    readyToGenerate: Number(summary?.ready_to_generate || 0),
-    nextDueOn: summary?.next_due_on || null
-  };
-}
-
-// El día de emisión no debe adelantar el ciclo: una factura automática se
-// emite el día del corte. La reparación corrige sólo due_on de facturas locales
-// automáticas; no cambia emisión, monto, estado ni pagos. Las manuales y las
-// importadas de Zoho quedan fuera.
-async function normalizarFechasFacturasAutomaticas(ownerId?: string) {
-  const actualizadas = await sql`
-    UPDATE invoices i
-    SET due_on = make_date(
-      extract(year FROM COALESCE(i.billing_period, date_trunc('month', i.due_on)::date))::integer,
-      extract(month FROM COALESCE(i.billing_period, date_trunc('month', i.due_on)::date))::integer,
-      least(
-        c.billing_cutoff_day,
-        extract(day FROM (COALESCE(i.billing_period, date_trunc('month', i.due_on)::date) + interval '1 month - 1 day'))::integer
-      )
-    )
-    FROM clients c
-    WHERE c.id = COALESCE(i.billed_for_client_id, i.client_id)
-      AND (${ownerId || null}::uuid IS NULL OR c.owner_id = ${ownerId || null}::uuid)
-      AND i.auto_generated = true
-      AND i.source_system IS NULL
-      AND i.status <> 'void'
-      AND i.due_on IS DISTINCT FROM make_date(
-        extract(year FROM COALESCE(i.billing_period, date_trunc('month', i.due_on)::date))::integer,
-        extract(month FROM COALESCE(i.billing_period, date_trunc('month', i.due_on)::date))::integer,
-        least(
-          c.billing_cutoff_day,
-          extract(day FROM (COALESCE(i.billing_period, date_trunc('month', i.due_on)::date) + interval '1 month - 1 day'))::integer
-        )
-      )
-      RETURNING i.id
-  `;
-  return actualizadas.length;
-}
-
-// Las columnas date vuelven de postgres.js como Date, no como texto. Pegarles
-// 'T12:00:00-05:00' producía "Invalid Date" y tumbaba toda la generación con un
-// 500 sin pista: el error salía al formatear el nombre del saldo, no al leerlo.
-// Mediodía porque a medianoche el cambio de huso mueve el día un mes atrás.
 // El día natural en Panamá. Comparar instantes en UTC diría que una clase de
 // las 19:00 y otra de las 21:00 del mismo día son días distintos en invierno.
 function diaEnPanama(fecha: Date | string): string {
@@ -348,417 +209,9 @@ function diaEnPanama(fecha: Date | string): string {
     .format(new Date(fecha));
 }
 
-// Un saldo que se abre tarde tiene que hacerse cargo de las clases que ya se
-// consumieron dentro de su ciclo.
-//
-// El orden real de los hechos es ése: la clase se marca dada (o el cliente la
-// cancela y la pierde) por la mañana y el saldo se abre después, al aplicar el
-// pago o al renovar. En ese momento no había de dónde descontar, así que la
-// sesión quedó sin cobrar a ningún saldo, y nada volvía a mirarla: el saldo
-// nacía entero y esa clase no se le descontaba a nadie nunca.
-//
-// Cuentan tanto las clases DADAS como las que el cliente CANCELÓ y perdió sin
-// pedir reprogramación, o que quedaron marcadas como NO CUMPLIDAS: una clase
-// perdida por el cliente consume su cupo igual que una dada. Las que canceló
-// la entrenadora, o las que se reprogramaron, no se descuentan (esas se reponen
-// o se le devuelven al cliente).
-//
-// Esto no es tocar el pasado, que es lo que no se debe hacer con el dinero.
-// Es al revés: la clase se consumió, y el saldo tiene que decir la verdad sobre
-// lo que queda. Sólo alcanza a las de su propio ciclo, nunca a las de un mes ya
-// cerrado, y nunca gasta más sesiones de las que el saldo tiene.
-async function cobrarClasesYaDadas(
-  transaction: TransactionSql | typeof sql,
-  packageId: string,
-  clientId: string,
-  expiresOn: string,
-  totalSessions: number
-) {
-  const [saldo] = await transaction`
-    SELECT total_sessions, used_sessions FROM session_packages
-    WHERE id = ${packageId} FOR UPDATE
-  `;
-  if (!saldo) return 0;
-  const capacidad = Math.max(0, Number(saldo.total_sessions) - Number(saldo.used_sessions));
-  const limite = Math.min(totalSessions, capacidad);
-  if (limite <= 0) return 0;
-  const pendientes = await transaction`
-    SELECT id FROM sessions
-    WHERE client_id = ${clientId} AND package_debited = false
-      AND (
-        status IN ('completed', 'no_show')
-        OR (status = 'cancelled' AND cancellation_kind = 'not_rescheduled'
-          AND COALESCE(cancelled_by, 'client') = 'client')
-      )
-      AND starts_at > (${expiresOn}::date - interval '1 month')
-      AND starts_at < (${expiresOn}::date + interval '1 day')
-    ORDER BY starts_at
-    LIMIT ${limite}
-    FOR UPDATE SKIP LOCKED
-  `;
-  if (!pendientes.length) return 0;
-  const ids = pendientes.map(fila => fila.id as string);
-  const cobradas = await transaction`
-    UPDATE sessions SET package_id = ${packageId}, package_debited = true,
-      debited_group_id = ${clientId}, updated_at = now()
-    WHERE id IN ${transaction(ids)} AND package_debited = false
-    RETURNING id
-  `;
-  if (!cobradas.length) return 0;
-  await transaction`
-    UPDATE session_packages
-    SET used_sessions = used_sessions + ${cobradas.length},
-      status = CASE WHEN used_sessions + ${cobradas.length} >= total_sessions THEN 'exhausted' ELSE 'active' END
-    WHERE id = ${packageId}
-  `;
-  return cobradas.length;
-}
-
-type FacturaCredito = {
-  id: string;
-  client_id: string;
-  billed_for_client_id: string | null;
-  due_on: Date | string;
-  status: string;
-  amount: string | number;
-  paid_amount: string | number;
-  standard_price: string | number;
-  credit_session_price: string | number | null;
-  target_sessions: string | number;
-  billing_cutoff_day: string | number;
-};
-
-// El no anticipado no cobra una bolsa fija: cobra las sesiones realmente
-// impartidas durante el ciclo. Una cancelación del cliente sólo entra cuando
-// Eileen la marca explícitamente como cobrable; no_show sigue afectando el
-// cumplimiento, pero no crea un cargo automático. El corte sigue siendo la
-// frontera —el pago no mueve las fechas— y el cliente puede seguir entrenando
-// aunque la factura esté pendiente.
-function cicloQueCierraEn(dueOn: Date | string, cutoffDay: number) {
-  const referencia = mediodiaEnPanama(dueOn);
-  referencia.setUTCDate(referencia.getUTCDate() - 1);
-  return cicloDelCorte(referencia, cutoffDay);
-}
-
-function clasesCreditoLineItems(rows: Array<{ starts_at: Date | string; credit_charge: boolean }>, rate: number) {
-  return rows.map(row => ({
-    name: `${row.credit_charge ? 'Cancelación cobrada' : 'Sesión'} · ${new Intl.DateTimeFormat('es-PA', {
-      day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'America/Panama'
-    }).format(new Date(row.starts_at))}`,
-    quantity: 1,
-    rate: Number(rate.toFixed(2)),
-    item_total: Number(rate.toFixed(2))
-  }));
-}
-
-async function calcularFacturaCredito(factura: FacturaCredito) {
-  const base = Number(factura.credit_session_price || 25);
-  const target = Number(factura.target_sessions);
-  if (!(base > 0)) return null;
-  const cycle = cicloQueCierraEn(factura.due_on, Number(factura.billing_cutoff_day) || 1);
-  const sesiones = await sql`
-    SELECT s.starts_at, s.credit_charge
-    FROM sessions s
-    WHERE s.client_id = ${factura.billed_for_client_id || factura.client_id}
-      AND (s.starts_at AT TIME ZONE 'America/Panama')::date > ${cycle.inicio}::date
-      AND (s.starts_at AT TIME ZONE 'America/Panama')::date <= ${cycle.vence}::date
-      AND (s.status = 'completed'
-        OR (s.status = 'cancelled' AND s.cancellation_kind = 'not_rescheduled'
-          AND COALESCE(s.cancelled_by, 'client') = 'client' AND s.credit_charge = true))
-    ORDER BY s.starts_at
-  ` as unknown as Array<{ starts_at: Date | string; credit_charge: boolean }>;
-  const billable = sesiones.length;
-  const amount = Number((billable * base).toFixed(2));
-  const paidAmount = Number(factura.paid_amount || 0);
-  const lineItems = clasesCreditoLineItems(sesiones, base);
-  const concept = `Sesiones a crédito · ${billable} clase${billable === 1 ? '' : 's'} · ${(soloFecha(factura.due_on) || '').slice(0, 7).replace('-', '/')}`;
-  const status = amount === 0 || paidAmount >= amount - 0.01 ? 'confirmed' : 'pending';
-  return { cycle, target, base, sesiones, billable, amount, paidAmount, lineItems, concept, status };
-}
-
-// X-019: el descuento por cancelación de la entrenadora vivía en billing_credits, que solo consume el sistema anterior. Fuera de legacy se rechaza con un aviso claro
+// X-019: el descuento por cancelación de la entrenadora vivía en billing_credits, que solo consumía el sistema anterior (retirado). Se rechaza con un aviso claro
 // (en vez de dejar un descuento huérfano que el cliente nunca vería); reprogramar o cancelar "sin descuento" sigue funcionando.
 const DESCUENTO_NO_DISPONIBLE = 'El descuento por clase cancelada por la entrenadora todavía no se aplica en la facturación nueva. Reprograma la clase o cancélala sin descuento.';
-// Reescribe las facturas VIEJAS de crédito. Fuera del estado legacy (X-018) no debe tocar nada: la fuente de verdad es el módulo nuevo y el archivo queda intacto.
-async function recalcularFacturasNoAnticipadas(ownerId?: string) {
-  if (!billingEngine.legacyWrites) return 0;
-  const facturas = await sql`
-    SELECT i.id, i.client_id, i.billed_for_client_id, i.due_on, i.status, i.amount,
-      COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id),
-        CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END, 0)::numeric AS paid_amount,
-      c.standard_price, c.credit_session_price, c.billing_cutoff_day,
-      COALESCE(c.monthly_session_target, p.sessions_included, 0)::integer AS target_sessions
-    FROM invoices i
-    JOIN clients c ON c.id = COALESCE(i.billed_for_client_id, i.client_id)
-    LEFT JOIN service_plans p ON p.id = c.plan_id
-    WHERE c.payment_mode = 'no_anticipado' AND c.billing_model = 'monthly'
-      AND i.status <> 'void' AND i.source_system IS NULL
-      AND (i.auto_generated = true OR lower(i.concept) LIKE '%mensual%' OR lower(i.concept) LIKE '%sesiones a crédito%')
-      AND (${ownerId || null}::uuid IS NULL OR c.owner_id = ${ownerId || null}::uuid)
-  ` as unknown as FacturaCredito[];
-
-  let updated = 0;
-  for (const factura of facturas) {
-    // Once a credit invoice has been paid and its cycle has closed, its amount
-    // is an accounting record. A later calendar correction must not silently
-    // rewrite what Eileen already collected; changing a closed invoice is an
-    // explicit staff action, outside this automatic reconciliation.
-    const cycle = cicloQueCierraEn(factura.due_on, Number(factura.billing_cutoff_day) || 1);
-    if (factura.status === 'confirmed' && cycle.vence < diaEnPanama(new Date())) continue;
-    const calculation = await calcularFacturaCredito(factura);
-    if (!calculation) continue;
-    const { billable, amount, paidAmount, lineItems, concept, target, base } = calculation;
-    await sql.begin(async transaction => {
-      await transaction`
-        UPDATE invoices i SET amount = ${amount}, subtotal = ${amount},
-          concept = ${concept}, line_items = ${transaction.json(lineItems)},
-          balance = GREATEST(${amount}::numeric - ${paidAmount}::numeric, 0),
-          status = CASE WHEN ${amount}::numeric = 0 OR ${paidAmount}::numeric >= ${amount}::numeric - 0.01
-            THEN 'confirmed' ELSE 'pending' END
-        WHERE i.id = ${factura.id} AND i.status <> 'void'
-      `;
-    });
-    updated += 1;
-    app.log.info({ invoiceId: factura.id, cycle, billable, target, rate: base, amount }, 'Factura de crédito recalculada');
-  }
-  return updated;
-}
-
-async function generateRecurringInvoices(ownerId?: string, trigger: 'cron' | 'manual' | 'startup' = 'cron') {
-  const [run] = await sql`INSERT INTO billing_runs (trigger) VALUES (${trigger}) RETURNING id`;
-  try {
-  const selectedOwner = ownerId || null;
-  const fechasCorregidas = await normalizarFechasFacturasAutomaticas(selectedOwner || undefined);
-  const invoices = await sql`
-    WITH periods AS (
-      SELECT generate_series(
-        date_trunc('month', current_date),
-        date_trunc('month', current_date) + interval '1 month',
-        interval '1 month'
-      )::date AS billing_period
-    ), schedule AS (
-      -- El cobro va a nombre de quien paga; se recuerda de quién es la
-      -- mensualidad para desglosarla y para poder dar de baja a uno solo.
-      SELECT COALESCE(c.billing_responsible_client_id, c.id) AS client_id,
-        c.id AS billed_for_client_id, c.full_name AS billed_for_name,
-        (c.billing_responsible_client_id IS NOT NULL) AS la_paga_otro,
-        c.owner_id, CASE WHEN c.payment_mode = 'no_anticipado' THEN 0 ELSE c.standard_price END AS amount,
-        COALESCE(p.name, 'Mensualidad') || CASE WHEN COALESCE(p.sessions_included, 0) > 0 THEN ' (' || p.sessions_included || ' clases)' ELSE '' END AS plan_name, periods.billing_period,
-        make_date(
-          extract(year FROM periods.billing_period)::integer,
-          extract(month FROM periods.billing_period)::integer,
-          least(c.billing_cutoff_day, extract(day FROM (periods.billing_period + interval '1 month - 1 day'))::integer)
-        ) AS due_on
-      FROM clients c
-      LEFT JOIN service_plans p ON p.id = c.plan_id
-      CROSS JOIN periods
-      WHERE c.status = 'active' AND c.service_mode <> 'demo' AND c.billing_model = 'monthly' AND c.standard_price > 0
-        AND (${selectedOwner}::uuid IS NULL OR c.owner_id = ${selectedOwner}::uuid)
-    ), candidates AS (
-      SELECT s.*
-      FROM schedule s
-      -- La factura nace el día del corte. Si el proceso no corrió ese día,
-      -- puede recuperar el ciclo vigente después, conservando due_on en el
-      -- día del corte; nunca se emite una mensualidad antes de tiempo.
-      WHERE s.billing_period = date_trunc('month', current_date)::date
-        AND s.due_on <= current_date
-        AND EXISTS (
-          SELECT 1 FROM memberships m
-          WHERE m.client_id = s.billed_for_client_id AND m.status = 'active' AND m.starts_on <= s.due_on
-            AND (m.ends_on IS NULL OR m.ends_on >= s.billing_period)
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM invoices i
-          WHERE COALESCE(i.billed_for_client_id, i.client_id) = s.billed_for_client_id AND i.status <> 'void'
-            AND date_trunc('month', COALESCE(i.billing_period, i.issued_on, i.due_on))::date = s.billing_period
-            AND (
-              i.auto_generated = true OR i.source_system = 'zoho_invoice'
-              OR (i.package_id IS NULL AND i.amount = s.amount)
-              OR lower(i.concept) LIKE '%mensual%'
-            )
-        )
-        -- Ni a quien ya está cubierto por un cobro ajeno. Los $350 de un
-        -- pagador son una sola línea en Zoho: sin esto, a la persona que no
-        -- aparece en la factura se le emitiría su mensualidad otra vez, como
-        -- si no hubiera pagado.
-        --
-        -- Se compara por el MES DEL COBRO ORIGEN de la cobertura, no por su
-        -- etiqueta billing_period. Con corte tardío (25–28) la cobertura del
-        -- cobro de agosto quedaba etiquetada "septiembre" (por el punto medio del
-        -- ciclo) y bloqueaba el cobro NUEVO de septiembre, que es de otro ciclo.
-        -- El día del cobro origen dice a qué ciclo pertenece de verdad.
-        AND NOT EXISTS (
-          SELECT 1 FROM invoice_coverage cov
-          JOIN invoices ci ON ci.id = cov.invoice_id AND ci.status <> 'void'
-          WHERE cov.client_id = s.billed_for_client_id
-            AND date_trunc('month', ci.due_on)::date = s.billing_period
-        )
-    )
-    INSERT INTO invoices (
-      client_id, billed_for_client_id, concept, amount, due_on, issued_on, subtotal,
-      billing_period, auto_generated
-    )
-    -- Cuando la paga otro, el concepto lleva el nombre de quien entrena: en el
-    -- estado de cuenta del pagador, tres cobros iguales serían indistinguibles.
-    SELECT client_id, billed_for_client_id,
-      plan_name || ' · ' || CASE WHEN la_paga_otro THEN billed_for_name || ' · ' ELSE '' END
-        || to_char(billing_period, 'MM/YYYY'),
-      amount, due_on, current_date, amount, billing_period, true
-    FROM candidates
-    ON CONFLICT (client_id, billing_period, billed_for_client_id) WHERE auto_generated = true DO NOTHING
-    RETURNING id, client_id, billed_for_client_id, billing_period, due_on, amount
-  `;
-  // Renovar el saldo de sesiones junto con el cobro. Sin esto, la mensualidad
-  // con tope de sesiones se cobraba cada mes pero el saldo vencía y no volvía:
-  // el cliente quedaba pagando sin sesiones disponibles.
-  //
-  // Se mira el cobro vigente de cada quien, no sólo los que acaban de nacer en
-  // este mismo INSERT. Un cobro emitido ayer —o traído de Zoho— ya no vuelve a
-  // pasar por aquí, y su cliente se quedaba sin saldo para siempre sin que
-  // nada lo dijera. El saldo es de quien entrena, no de quien paga: si la
-  // mensualidad de la esposa la cubre el marido, las sesiones son de ella.
-  const candidatosPendientes = await sql`
-    SELECT * FROM (
-      SELECT COALESCE(i.billed_for_client_id, i.client_id) AS entrena,
-        i.id AS invoice_id, i.due_on, i.amount,
-        COALESCE(i.billing_period, date_trunc('month', i.due_on)::date) AS billing_period,
-        -- Las sesiones de la renovación salen de lo configurado en el perfil del
-        -- cliente ("Sesiones esperadas al mes"): ajustarlo ahí manda de un mes al
-        -- siguiente. Si no está puesto, del plan asignado; y de último, del
-        -- saldo previo (para quien no tenga ni target ni plan).
-        COALESCE(
-          c.monthly_session_target,
-          pl.sessions_included,
-          (SELECT sp.total_sessions FROM session_packages sp
-            WHERE sp.client_id = COALESCE(i.billed_for_client_id, i.client_id) AND sp.kind = 'monthly'
-            ORDER BY sp.purchased_on DESC, sp.created_at DESC LIMIT 1)
-        ) AS total_sessions,
-        c.payment_mode, c.billing_cutoff_day AS corte
-      FROM invoices i
-      JOIN clients c ON c.id = COALESCE(i.billed_for_client_id, i.client_id)
-      LEFT JOIN service_plans pl ON pl.id = c.plan_id
-      WHERE c.status = 'active' AND c.service_mode <> 'demo' AND c.billing_model = 'monthly' AND i.status <> 'void'
-        AND i.package_id IS NULL
-        -- Sólo el ciclo que viene. Un cobro de un mes cerrado es historial: no
-        -- debe repartir sesiones hoy ni corregir nada hacia atrás.
-        --
-        -- Aquí no rige la ventana de días de la generación: ésa existe para no
-        -- emitir un cobro antes de tiempo, y un saldo no es un cobro. Son las
-        -- sesiones de un cobro que ya está emitido, y hacerlas esperar a una
-        -- semana antes del corte deja al cliente entrenando sin de dónde
-        -- descontar. Se procesan todos los cobros elegibles; la idempotencia
-        -- se resuelve por invoice_id para no borrar saldos familiares válidos.
-        AND i.due_on >= current_date
-        AND c.payment_mode <> 'no_anticipado'
-        AND (${selectedOwner}::uuid IS NULL OR c.owner_id = ${selectedOwner}::uuid)
-    ) q
-    WHERE q.total_sessions > 0
-    ORDER BY entrena, due_on
-  `;
-  // Un cobro puede existir hasta siete días antes de su vencimiento, pero eso
-  // no significa que el saldo deba nacer ya. El saldo abre cuando empieza el
-  // ciclo que representa. Así Sally (corte 1), Sandy y Julio (corte 31) no
-  // reciben el próximo ciclo mientras el vigente todavía está abierto; en el
-  // propio día de corte no queda hueco, porque el inicio es inclusivo.
-  const hoy = diaEnPanama(new Date());
-  const pendientes = candidatosPendientes.filter(cobro => {
-    const ciclo = cicloDelCorte(cobro.due_on as Date, Number(cobro.corte) || 1);
-    return ciclo.inicio <= hoy;
-  });
-  for (const cobro of pendientes) {
-    // El saldo del ciclo que EMPIEZA en el corte se abre para el flujo
-    // anticipado: el cliente puede entrenar aunque todavía no haya pagado.
-    // Los clientes a crédito no llegan a este conjunto: su factura se
-    // recalcula con las sesiones reales y no tienen una bolsa anticipada.
-    // El ciclo del saldo se ancla al DÍA DE CORTE del cliente con la MISMA
-    // función que las demás rutas (cicloDelCorte, que clampa al último día del
-    // mes). Es la única fuente de verdad del ciclo: sumar un mes sin clampar
-    // desbordaba en cortes 30/31 hacia meses cortos (un corte 31 en enero vencía
-    // el 3 de marzo en vez del 28 de febrero) y no coincidía con la asignación de
-    // plan, la cobertura ni la confirmación de pago.
-    const ciclo = cicloDelCorte(cobro.due_on as Date, Number(cobro.corte) || 1);
-    await sql.begin(async transaction => {
-      await lockBillingClient(transaction, cobro.entrena as string);
-      // Idempotencia por cobro, no por cliente ni por ciclo: un mismo ciclo
-      // puede tener más de un saldo legítimo (propio + familiar).
-      const [yaProcesado] = await transaction`
-        SELECT id FROM session_packages
-        WHERE origin_invoice_id = ${cobro.invoice_id} AND status <> 'cancelled'
-        LIMIT 1
-      `;
-      if (yaProcesado) return;
-      // La asignación de un plan puede haber abierto ya este mismo ciclo sin
-      // cobro de origen. En ese caso se reutiliza y se enlaza al cobro. Sólo
-      // se considera el rango exacto del ciclo: un saldo de otro origen (por
-      // ejemplo, otra línea familiar) sigue siendo paralelo y no se absorbe.
-      const [saldoDelPlan] = await transaction`
-        SELECT id FROM session_packages
-        WHERE client_id = ${cobro.entrena} AND kind = 'monthly'
-          AND purchased_on = ${ciclo.inicio}::date
-          AND expires_on = ${ciclo.vence}::date
-          AND origin_invoice_id IS NULL AND status = 'active'
-        ORDER BY created_at DESC LIMIT 1 FOR UPDATE
-      `;
-      if (saldoDelPlan) {
-        await transaction`
-          UPDATE session_packages SET origin_invoice_id = ${cobro.invoice_id}
-          WHERE id = ${saldoDelPlan.id}
-        `;
-        return;
-      } else {
-        const [existente] = await transaction`
-          SELECT id FROM session_packages
-          WHERE client_id = ${cobro.entrena} AND kind = 'monthly'
-            AND expires_on IS NOT NULL AND expires_on > ${soloFecha(cobro.due_on)}::date
-            AND origin_invoice_id = ${cobro.invoice_id}
-            AND status <> 'cancelled'
-          LIMIT 1
-        `;
-        if (existente) return;
-        const [abierto] = await transaction`
-        INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on, kind, purchased_on, origin_invoice_id, status)
-        VALUES (${cobro.entrena},
-          ${'Mensualidad · ' + rangoDelCiclo(ciclo.inicio, ciclo.vence)},
-          ${cobro.total_sessions}, ${cobro.amount}, ${ciclo.vence}::date, 'monthly', ${ciclo.inicio}::date,
-          -- Nace activo, y es la diferencia entre servir y no servir. Un saldo
-          -- 'pending' no suma en las sesiones disponibles ni se descuenta al
-          -- marcar la clase: el cliente entrenaba y su saldo no se movía. Se
-          -- activaba al confirmar el cobro asociado, pero éste no lo tiene —y
-          -- los cobros que vienen de Zoho no pasan por esa confirmación—, así
-          -- que se habría quedado dormido para siempre.
-          --
-          -- La mensualidad se paga por adelantado y el cobro ya está emitido:
-          -- las clases del ciclo son suyas. Si no lo fueran, el cumplimiento
-          -- mediría mal a quien sí entrenó, que es peor que cobrar tarde.
-          ${cobro.invoice_id}, 'active')
-        RETURNING id
-        `;
-        await cobrarClasesYaDadas(transaction, abierto.id as string, cobro.entrena as string,
-          ciclo.vence, Number(cobro.total_sessions));
-      }
-    });
-  }
-  const creditInvoicesRecalculated = await recalcularFacturasNoAnticipadas(selectedOwner || undefined);
-  const descuentos = await aplicarCreditos(invoices as unknown as CobroGenerado[]);
-  await sql`UPDATE billing_runs SET finished_at = now(), candidates_found = ${invoices.length + descuentos}, invoices_generated = ${invoices.length}, detail = ${sql.json({ balances: pendientes.length, descuentos, creditInvoicesRecalculated, fechasCorregidas })} WHERE id = ${run.id}`;
-  return { generated: invoices.length, balances: pendientes.length, reposiciones: 0, descuentos, creditInvoicesRecalculated, fechasCorregidas, invoices };
-  } catch (error) {
-    await sql`UPDATE billing_runs SET finished_at = now(), errors = ${sql.json({ message: (error as Error).message, stack: (error as Error).stack?.slice(0, 500) })} WHERE id = ${run.id}`.catch(() => {});
-    throw error;
-  }
-}
-
-// Sistema anterior RETIRADO tras el corte (J-067): fuera del estado `legacy` (o `shadow`) las rutas que ESCRIBÍAN cobros, pagos y coberturas del sistema
-// viejo responden 410 y no tocan nada; las lecturas (listados, PDF, archivo) siguen. Es reversible a propósito: si se vuelve a LEGACY_BILLING_GENERATION=on y
-// NEW_BILLING_GENERATION=off, vuelven a funcionar. El código se borrará cuando la primera emisión automática del 15-10 salga bien.
-// POST /api/packages y /api/packages/:id/renew crean factura y cobro heredados (X-018); las demás rutas de paquetes (reprogramar, editar, borrar) no facturan y siguen.
-const legacyWritePaths = [/^\/api\/invoices(\/|$)/, /^\/api\/maintenance\/(reconcile-monthly-billing|cerrar-zoho-viejas)$/, /^\/api\/packages$/, /^\/api\/packages\/[^/]+\/renew$/];
-app.addHook('onRequest', async (request, reply) => {
-  if (billingEngine.legacyWrites || ['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return;
-  const path = request.url.split('?')[0];
-  if (!legacyWritePaths.some(pattern => pattern.test(path))) return;
-  return reply.code(410).send({ error: 'Retirado: los cobros y facturas ahora se manejan en Facturas y Cobros. El sistema anterior es solo de consulta (Archivo).' });
-});
 
 
 // ── Facturas del módulo nuevo (1B-2) ─────────────────────────────────────────
@@ -1435,7 +888,7 @@ app.post('/api/billing/imports/:id/approve', { preHandler: requireStaff }, async
 app.post('/api/billing/imports/:id/apply', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
   const id = z.string().uuid().parse((request.params as { id: string }).id);
-  return applyBatch(auth.sub, auth.sub, id, { legacyWrites: billingEngine.legacyWrites });
+  return applyBatch(auth.sub, auth.sub, id);
 });
 
 app.post('/api/billing/imports/:id/reverse', { preHandler: requireStaff }, async request => {
@@ -1451,10 +904,13 @@ app.post('/api/billing/imports/:id/reverse', { preHandler: requireStaff }, async
 // se puede consultar (modo sombra) pero no crea nada.
 async function runNewBillingGenerationForAll() {
   const owners = await sql`SELECT DISTINCT owner_id::text AS owner_id FROM billing_subscriptions`;
+  let generated = 0;
   for (const owner of owners) {
     const result = await runBillingGeneration(owner.owner_id as string);
+    generated += result.created.length;
     if (result.created.length) app.log.info({ owner: owner.owner_id, created: result.created.map(item => item.code) }, 'Facturas generadas por el generador nuevo');
   }
+  return generated;
 }
 
 app.get('/api/billing/generation/plan', { preHandler: requireStaff }, async request => {
@@ -1473,7 +929,7 @@ app.get('/api/billing/generation/plan', { preHandler: requireStaff }, async requ
 app.post('/api/billing/generation/run', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
   if (!billingEngine.newWrites) {
-    throw Object.assign(new Error(`El generador nuevo no está activo (estado ${billingEngine.state}): solo escribe cuando el corte lo activa`), { statusCode: 409 });
+    throw Object.assign(new Error(`El generador de facturas no está activo (estado ${billingEngine.state}): en mantenimiento no escribe`), { statusCode: 409 });
   }
   return runBillingGeneration(auth.sub);
 });
@@ -1619,9 +1075,6 @@ app.get('/api/billing/cutover/readiness', { preHandler: requireStaff }, async re
 // septiembre en adelante se ignoran porque la carga inicial ya los trajo (o Joel los reingresó a mano): sumarlos duplicaría.
 const NEW_BILLING_CLEAN_START = '2026-09-01';
 function incomePaymentsSource(ownerId: string) {
-  if (billingEngine.state !== 'new') {
-    return sql`(SELECT p.id, p.client_id, p.paid_on, p.amount, p.method, p.reference FROM invoice_payments p JOIN clients c0 ON c0.id = p.client_id WHERE c0.owner_id = ${ownerId} AND c0.service_mode <> 'demo')`;
-  }
   return sql`(
     SELECT p.id, p.client_id, p.paid_on, p.amount, p.method, p.reference FROM invoice_payments p JOIN clients c0 ON c0.id = p.client_id
       WHERE c0.owner_id = ${ownerId} AND c0.service_mode <> 'demo' AND p.paid_on < ${NEW_BILLING_CLEAN_START}::date
@@ -1779,19 +1232,6 @@ app.get('/api/billing/audit', { preHandler: requireStaff }, async request => {
 // qué generador está escribiendo.
 app.get('/api/billing/engine-status', { preHandler: requireStaff }, async () => billingEngine);
 
-app.post('/api/billing/recurring/generate', { preHandler: requireStaff }, async request => {
-  const auth = request.user as AuthUser;
-  const status = await recurringBillingStatus(auth.sub);
-  if (status.blockedByZoho) {
-    return { ...status, generated: 0, message: 'La facturación automática se activará después del corte final de Zoho.' };
-  }
-  if (!billingEngine.legacyWrites) {
-    return { ...status, generated: 0, message: `La generación del sistema anterior está apagada (${billingEngine.state}).` };
-  }
-  const result = await generateRecurringInvoices(auth.sub, 'manual');
-  return { ...(await recurringBillingStatus(auth.sub)), generated: result.generated, balances: result.balances, reposiciones: result.reposiciones, descuentos: result.descuentos, creditInvoicesRecalculated: result.creditInvoicesRecalculated, fechasCorregidas: result.fechasCorregidas };
-});
-
 app.get('/health', async () => {
   const [database] = await sql`SELECT now() AS time`;
   return {
@@ -1890,10 +1330,6 @@ app.get('/api/superadmin/diagnostics', { preHandler: async r => { await requireS
       count(DISTINCT ip) FILTER (WHERE NOT succeeded AND created_at > now() - interval '15 minutes')::int AS blocked_ips
     FROM auth_attempts
   `;
-  const billingRuns = await sql`
-    SELECT id, trigger, started_at, finished_at, candidates_found, invoices_generated, errors
-    FROM billing_runs ORDER BY started_at DESC LIMIT 20
-  `;
   return {
     health: {
       database: 'ok', databaseTime: database.time,
@@ -1903,69 +1339,18 @@ app.get('/api/superadmin/diagnostics', { preHandler: async r => { await requireS
     },
     billingEngine: { ...billingEngine, intervalMinutes: config.BILLING_INTERVAL_MINUTES },
     auth: authStats,
-    billingRuns,
     server: { uptime: process.uptime(), nodeVersion: process.version, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() }
   };
 });
 
 app.get('/api/superadmin/billing-candidates', { preHandler: async r => { await requireSuperadmin(r); } }, async () => {
-  if (billingEngine.state === 'new') {
-    const owners = await sql`SELECT DISTINCT owner_id FROM billing_subscriptions`;
-    const all: { payerName: string; total: number; dueOn: string; cycleStart: string; status: string; reason: string | null }[] = [];
-    for (const { owner_id } of owners) {
-      const plan = await sql.begin('isolation level repeatable read read only', tx => planBillingGeneration(tx as any, owner_id as string));
-      for (const item of plan) all.push({ payerName: item.payerName, total: item.total, dueOn: item.dueOn, cycleStart: item.cycleStart, status: item.status, reason: item.reason });
-    }
-    return all;
+  const owners = await sql`SELECT DISTINCT owner_id FROM billing_subscriptions`;
+  const all: { payerName: string; total: number; dueOn: string; cycleStart: string; status: string; reason: string | null }[] = [];
+  for (const { owner_id } of owners) {
+    const plan = await sql.begin('isolation level repeatable read read only', tx => planBillingGeneration(tx as any, owner_id as string));
+    for (const item of plan) all.push({ payerName: item.payerName, total: item.total, dueOn: item.dueOn, cycleStart: item.cycleStart, status: item.status, reason: item.reason });
   }
-  return sql`
-    WITH periods AS (
-      SELECT generate_series(
-        date_trunc('month', current_date),
-        date_trunc('month', current_date) + interval '1 month',
-        interval '1 month'
-      )::date AS billing_period
-    ), schedule AS (
-      SELECT COALESCE(c.billing_responsible_client_id, c.id) AS client_id,
-        c.id AS billed_for_client_id, c.full_name AS billed_for_name,
-        c.owner_id, CASE WHEN c.payment_mode = 'no_anticipado' THEN 0 ELSE c.standard_price END AS amount,
-        COALESCE(p.name, 'Mensualidad') AS plan_name, periods.billing_period,
-        make_date(
-          extract(year FROM periods.billing_period)::integer,
-          extract(month FROM periods.billing_period)::integer,
-          least(c.billing_cutoff_day, extract(day FROM (periods.billing_period + interval '1 month - 1 day'))::integer)
-        ) AS due_on
-      FROM clients c
-      LEFT JOIN service_plans p ON p.id = c.plan_id
-      CROSS JOIN periods
-      WHERE c.status = 'active' AND c.service_mode <> 'demo' AND c.billing_model = 'monthly' AND c.standard_price > 0
-    ), candidates AS (
-      SELECT s.*
-      FROM schedule s
-      WHERE s.billing_period = date_trunc('month', current_date)::date
-        AND s.due_on <= current_date
-        AND EXISTS (
-          SELECT 1 FROM memberships m
-          WHERE m.client_id = s.billed_for_client_id AND m.status = 'active' AND m.starts_on <= s.due_on
-            AND (m.ends_on IS NULL OR m.ends_on >= s.billing_period)
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM invoices i
-          WHERE COALESCE(i.billed_for_client_id, i.client_id) = s.billed_for_client_id AND i.status <> 'void'
-            AND date_trunc('month', COALESCE(i.billing_period, i.issued_on, i.due_on))::date = s.billing_period
-            AND (i.auto_generated = true OR i.source_system = 'zoho_invoice'
-              OR (i.package_id IS NULL AND i.amount = s.amount)
-              OR lower(i.concept) LIKE '%mensual%')
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM invoice_coverage cov
-          JOIN invoices ci ON ci.id = cov.invoice_id AND ci.status <> 'void'
-          WHERE cov.client_id = s.billed_for_client_id
-            AND date_trunc('month', ci.due_on)::date = s.billing_period
-        )
-    )
-    SELECT * FROM candidates
-  `;
+  return all;
 });
 
 app.post('/api/superadmin/reset-user-password', { preHandler: async r => { await requireSuperadmin(r); } }, async (request, reply) => {
@@ -1991,11 +1376,8 @@ app.post('/api/superadmin/clear-auth-blocks', { preHandler: async r => { await r
 });
 
 app.post('/api/superadmin/trigger-billing', { preHandler: async r => { await requireSuperadmin(r); } }, async () => {
-  if (!billingEngine.legacyWrites) {
-    return { generated: 0, message: `La generación del sistema anterior está apagada (${billingEngine.state}).` };
-  }
-  const result = await generateRecurringInvoices(undefined, 'manual');
-  return { generated: result.generated, balances: result.balances, reposiciones: result.reposiciones, descuentos: result.descuentos, creditInvoicesRecalculated: result.creditInvoicesRecalculated };
+  if (!billingEngine.newWrites) return { generated: 0, message: `La generación de facturas está apagada (${billingEngine.state}).` };
+  return { generated: await runNewBillingGenerationForAll() };
 });
 
 app.get('/api/superadmin/users', { preHandler: async r => { await requireSuperadmin(r); } }, async () => {
@@ -2252,7 +1634,7 @@ const clientSchema = z.object({
   goal: z.string().optional(), notes: z.string().optional(), idDocument: z.string().trim().max(120).optional(), birthDate: z.string().date().or(z.literal('')).optional(),
   emergencyContactName: z.string().trim().max(120).optional(), emergencyContactPhone: z.string().trim().max(40).optional(), address: z.string().trim().max(240).optional(),
   billingModel: z.enum(['monthly', 'package', 'single']).default('monthly'),
-  standardPrice: z.coerce.number().min(0).default(0), packageSessions: z.coerce.number().int().positive().optional(),
+  standardPrice: z.coerce.number().min(0).default(0),
   planId: z.string().uuid().optional(), cutoffDay: z.coerce.number().int().min(1).max(31).default(1),
   // Vacío llega como '' desde el formulario y significa "sin meta pactada".
   monthlySessionTarget: z.union([z.literal(''), z.null(), z.coerce.number().int().min(1).max(31)]).optional()
@@ -2292,7 +1674,6 @@ app.get('/api/clients', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
   return sql`
     SELECT c.*, p.name AS plan_name, p.price AS plan_catalog_price, p.sessions_included, p.validity_days, p.service_type, p.routines_per_month,
-      COALESCE((SELECT sum(total_sessions - used_sessions) FROM session_packages sp WHERE sp.client_id = c.id AND sp.status = 'active' AND (sp.expires_on IS NULL OR sp.expires_on >= current_date)), 0)::integer AS available_sessions,
       ${clasesDelCicloSql('c')} AS ciclo_clases,
       COALESCE((SELECT count(*) FROM (
         SELECT COALESCE(r.root_routine_id, r.id) AS root_id
@@ -2327,30 +1708,16 @@ app.get('/api/clients', { preHandler: requireStaff }, async request => {
       (SELECT count(*)::int FROM sessions s
         WHERE s.client_id = c.id AND s.status = 'cancelled' AND s.cancelled_by = 'trainer'
           AND s.starts_at >= inicio_ciclo(c.billing_cutoff_day)) AS canceladas_por_ella_ciclo,
-      -- Descuentos que se le deben y todavía no se han aplicado. Sin verlos,
-      -- la única señal de que existen es que un cobro sale más bajo el mes que
-      -- viene, y para entonces ya nadie recuerda por qué.
-      COALESCE((SELECT sum(bc.amount) FROM billing_credits bc
-        WHERE bc.client_id = c.id AND bc.applied_invoice_id IS NULL), 0)::numeric(12,2) AS credito_pendiente,
-      -- Lo que se debe por las clases de esta persona, aunque el cobro salga a
-      -- nombre de quien paga. El saldo se renueva igual —no se le cierra la
-      -- puerta a nadie por un pago que entra tarde—, pero queda dicho.
-      ${billingEngine.state === 'new' ? sql`COALESCE((
-        -- Fuente nueva: lo que falta pagar de las líneas de ESTA persona en facturas abiertas (su parte proporcional del saldo).
+      -- Lo que se debe por las clases de esta persona, aunque la factura salga a nombre de quien paga: lo que falta
+      -- pagar de sus líneas en facturas abiertas (su parte proporcional del saldo).
+      COALESCE((
         SELECT sum(l.amount * (GREATEST(bi.total - COALESCE((SELECT sum(a.amount) FROM billing_payment_applications a WHERE a.invoice_id = bi.id AND a.reversed_at IS NULL), 0), 0) / NULLIF(bi.total, 0)))
         FROM billing_invoice_lines l JOIN billing_invoices bi ON bi.id = l.invoice_id
         WHERE l.beneficiary_client_id = c.id AND bi.status IN ('pendiente', 'parcial') AND l.line_type = 'plan'
-      ), 0)::numeric(12,2)` : sql`COALESCE((
-        SELECT sum(CASE WHEN i.source_system = 'zoho_invoice' THEN i.balance
-          ELSE GREATEST(i.amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), 0), 0)
-        END)
-        FROM invoices i
-        WHERE COALESCE(i.billed_for_client_id, i.client_id) = c.id AND i.status = 'pending'
-      ), 0)::numeric(12,2)`} AS deuda_pendiente
-      ,pp.id AS active_pause_id, pp.starts_on AS pause_started_on, pp.reason AS pause_reason,
-      pp.package_id AS paused_package_id
+      ), 0)::numeric(12,2) AS deuda_pendiente
+      ,pp.id AS active_pause_id, pp.starts_on AS pause_started_on, pp.reason AS pause_reason
     FROM clients c LEFT JOIN service_plans p ON p.id = c.plan_id
-      LEFT JOIN LATERAL (SELECT id, starts_on, reason, package_id FROM client_package_pauses
+      LEFT JOIN LATERAL (SELECT id, starts_on, reason FROM client_package_pauses
         WHERE client_id = c.id AND status = 'active' LIMIT 1) pp ON true
     WHERE c.owner_id = ${auth.sub} ORDER BY c.full_name
   `;
@@ -2369,7 +1736,6 @@ app.post('/api/clients', { preHandler: requireStaff }, async (request, reply) =>
       if (!input.demo && input.planId && !selectedPlan) return null;
       const billingModel = input.demo ? 'single' : (selectedPlan?.billing_model || input.billingModel);
       const standardPrice = input.demo ? 0 : (selectedPlan ? Number(selectedPlan.price) : input.standardPrice);
-      const packageSessions = input.demo ? null : (selectedPlan?.sessions_included || input.packageSessions);
       const [client] = await transaction`
     INSERT INTO clients (owner_id, full_name, email, phone, goal, notes, id_document, birth_date, emergency_contact_name, emergency_contact_phone, address, billing_model, standard_price, plan_id, billing_cutoff_day, payment_mode,
           credit_session_price, service_mode, demo_started_on, demo_ends_on, demo_routine_limit, demo_note)
@@ -2383,12 +1749,6 @@ app.post('/api/clients', { preHandler: requireStaff }, async (request, reply) =>
           await transaction`UPDATE clients SET monthly_session_target = ${selectedPlan.sessions_included} WHERE id = ${client.id}`;
         }
         await transaction`INSERT INTO memberships (client_id, amount, renewal_day) VALUES (${client.id}, ${standardPrice}, ${input.cutoffDay})`;
-      } else if (packageSessions && billingEngine.legacyWrites) {
-        // Sistema anterior: el paquete abría una bolsa de clases. Con la facturación nueva no hay bolsa (D-14):
-        // las clases se cuentan del calendario dentro del ciclo de su factura.
-        const expiresOn = vencePaqueteDesde(new Date());
-        const [pack] = await transaction`INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on) VALUES (${client.id}, ${selectedPlan?.name || `Paquete ${packageSessions} sesiones`}, ${packageSessions}, ${standardPrice}, ${expiresOn}) RETURNING id`;
-        if (billingEngine.legacyWrites) await transaction`INSERT INTO invoices (client_id, package_id, concept, amount, due_on) VALUES (${client.id}, ${pack.id}, 'Paquete de sesiones', ${standardPrice}, current_date)`;
       }
       return client;
     });
@@ -2548,23 +1908,18 @@ app.post('/api/clients/:id/demo', { preHandler: requireStaff }, async (request, 
         SELECT
           (SELECT count(*)::int FROM sessions WHERE client_id = ${clientId} AND status = 'scheduled') AS scheduled_sessions,
           -- Un cliente que volvió (reactivado) trae facturas y pagos viejos ya cobrados: eso es historial, no impide la demo. Solo bloquea lo que sigue ABIERTO:
-          -- facturas por cobrar, suscripciones vigentes, saldo con clases y clases programadas.
+          -- facturas por cobrar, suscripciones vigentes y clases programadas.
           (SELECT count(*)::int FROM (
-            SELECT id FROM invoices WHERE (client_id = ${clientId} OR billed_for_client_id = ${clientId}) AND status = 'pending'
-            UNION ALL
             SELECT id FROM billing_invoices WHERE payer_client_id = ${clientId} AND status IN ('pendiente', 'parcial')
           ) invoices_seen) AS invoices,
           (SELECT count(*)::int FROM billing_subscriptions
             WHERE (beneficiary_client_id = ${clientId} OR payer_client_id = ${clientId})
-              AND (ends_on IS NULL OR ends_on >= (now() AT TIME ZONE 'America/Panama')::date)) AS subscriptions,
-          (SELECT count(*)::int FROM session_packages
-            WHERE client_id = ${clientId} AND status IN ('pending', 'active') AND used_sessions < total_sessions) AS balances
+              AND (ends_on IS NULL OR ends_on >= (now() AT TIME ZONE 'America/Panama')::date)) AS subscriptions
       `;
       const motivos = [
         Number(blocked?.scheduled_sessions || 0) ? `${blocked.scheduled_sessions} ${Number(blocked.scheduled_sessions) === 1 ? 'clase programada' : 'clases programadas'}` : null,
         Number(blocked?.invoices || 0) ? `${blocked.invoices} ${Number(blocked.invoices) === 1 ? 'factura pendiente de cobro' : 'facturas pendientes de cobro'}` : null,
-        Number(blocked?.subscriptions || 0) ? `${blocked.subscriptions} ${Number(blocked.subscriptions) === 1 ? 'suscripción activa' : 'suscripciones activas'}` : null,
-        Number(blocked?.balances || 0) ? `${blocked.balances} ${Number(blocked.balances) === 1 ? 'saldo con clases disponibles' : 'saldos con clases disponibles'}` : null
+        Number(blocked?.subscriptions || 0) ? `${blocked.subscriptions} ${Number(blocked.subscriptions) === 1 ? 'suscripción activa' : 'suscripciones activas'}` : null
       ].filter(Boolean);
       if (motivos.length) sessionStateConflict(`No se puede pasar a demo: el cliente tiene ${motivos.join(', ')}.`);
       const hoy = fechaDeNegocioPanama();
@@ -3331,13 +2686,17 @@ app.patch('/api/clients/:id', { preHandler: requireStaff }, async (request, repl
     if (tocaCorte) {
       // memberships no tiene updated_at; añadirlo aquí rompía el guardado entero.
       await transaction`UPDATE memberships SET renewal_day = ${input.cutoffDay} WHERE client_id = ${id} AND status = 'active'`;
-      await actualizarFacturasFuturasPorCorte(transaction, id, input.cutoffDay);
     }
 
     // Inactivar termina el contrato operativo: el expediente y el historial
     // permanecen, pero el horario futuro deja de reservar un hueco. Se listan
     // aquí, antes de borrarlas, para retirar también sus eventos de Google
     // después de cerrar la transacción.
+    let reanudada = false;
+    if (input.status === 'active') {
+      const [pausa] = await transaction`SELECT id FROM client_package_pauses WHERE client_id = ${id} AND status = 'active' FOR UPDATE`;
+      if (pausa) { await reanudarPausa(transaction, pausa.id as string, id, auth.sub, auth.sub); reanudada = true; }
+    }
     let futuras: string[] = [];
     if (desactiva && antes.status !== 'inactive') {
       await transaction`
@@ -3353,9 +2712,10 @@ app.patch('/api/clients/:id', { preHandler: requireStaff }, async (request, repl
       `;
       futuras = sesiones.map(sesion => String(sesion.id));
     }
-    return { client, futuras };
+    return { client, futuras, reanudada };
   });
   if (!actualizacion) return reply.code(404).send({ error: 'Cliente no encontrado' });
+  if (actualizacion.reanudada) await extenderRecurrencias(auth.sub, true);
 
   // Google necesita que la fila aún exista para encontrar el evento asociado.
   // Un fallo de sincronización no debe conservar un horario que el cliente ya
@@ -3695,7 +3055,6 @@ app.patch('/api/clients/:id/plan', { preHandler: requireStaff }, async (request,
       `;
       if (!client) return null;
       await transaction`UPDATE memberships SET status = 'paused' WHERE client_id = ${id} AND status = 'active'`;
-      await actualizarFacturasFuturasPorCorte(transaction, id, input.cutoffDay);
       return client;
     }
     if (!input.planId) return null;
@@ -3719,60 +3078,12 @@ app.patch('/api/clients/:id/plan', { preHandler: requireStaff }, async (request,
         WHERE NOT EXISTS (SELECT 1 FROM memberships WHERE client_id = ${id} AND status = 'active')
       `;
       await transaction`UPDATE memberships SET amount = ${plan.price}, renewal_day = ${input.cutoffDay}, status = 'active' WHERE client_id = ${id} AND status = 'active'`;
-      // Abrir el saldo del ciclo actual al asignar la mensualidad, para no
-      // depender de "Generar cobros pendientes". Sólo si el plan trae sesiones y
-      // no hay ya un saldo mensual vigente (mismo criterio anti-duplicado que la
-      // generación y que el confirmar el pago). El cobro del ciclo lo sigue
-      // emitiendo la generación —el índice de facturas evita duplicarlo—; esto
-      // sólo adelanta el saldo para poder descontar clases desde ya. Nace activo
-      // igual que en la generación (la mensualidad se paga por adelantado), y se
-      // descuentan las clases ya dadas del ciclo.
-      if (billingEngine.legacyWrites && plan.sessions_included) {
-        const [ciclo] = await transaction`SELECT inicio_ciclo(${input.cutoffDay})::text AS inicio`;
-        const inicio = String(ciclo.inicio).slice(0, 10);
-        const vence = corteSiguiente(mediodiaEnPanama(inicio), input.cutoffDay).toISOString().slice(0, 10);
-        // Se compara contra el INICIO del ciclo nuevo, no contra hoy: un saldo
-        // del ciclo anterior que vence justo el día de corte (expires_on = inicio)
-        // no debe bloquear el del ciclo nuevo. Sólo bloquea uno que se extienda
-        // más allá del inicio (o sea, que ya cubra este ciclo).
-        const [existe] = await transaction`
-          SELECT 1 FROM session_packages
-          WHERE client_id = ${id} AND kind = 'monthly' AND status = 'active'
-            AND expires_on IS NOT NULL AND expires_on > ${inicio}::date
-          LIMIT 1`;
-        if (!existe) {
-          const [saldo] = await transaction`
-            INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on, kind, purchased_on, status)
-            VALUES (${id}, ${'Mensualidad · ' + rangoDelCiclo(inicio, vence)}, ${plan.sessions_included}, ${plan.price}, ${vence}::date, 'monthly', ${inicio}::date, 'active')
-            RETURNING id`;
-          await cobrarClasesYaDadas(transaction, saldo.id as string, id, vence, Number(plan.sessions_included));
-        }
-      }
     } else {
       await transaction`UPDATE memberships SET status = 'paused' WHERE client_id = ${id} AND status = 'active'`;
-      // Las sesiones individuales no abren saldo ni cobro por adelantado: no
-      // hay bolsa que crear. Sin este corte se insertaría un paquete con
-      // total_sessions nulo y una factura por una sesión que aún no ocurrió.
-      // También se limpia la meta mensual: la que hubiera quedado del plan
-      // anterior seguiría midiendo el cumplimiento contra algo ya no pactado.
-      if (plan.billing_model === 'single') {
-        await transaction`UPDATE clients SET monthly_session_target = NULL WHERE id = ${id}`;
-        await actualizarFacturasFuturasPorCorte(transaction, id, input.cutoffDay);
-        return client;
-      }
-      // Sin bolsa de clases fuera del sistema anterior (D-14): el paquete se factura desde su línea del plan de facturación.
-      if (!billingEngine.legacyWrites) {
-        await actualizarFacturasFuturasPorCorte(transaction, id, input.cutoffDay);
-        return client;
-      }
-      const [existingPackage] = await transaction`SELECT id FROM session_packages WHERE client_id = ${id} AND status IN ('pending', 'active') AND label = ${plan.name} ORDER BY created_at DESC LIMIT 1`;
-      if (!existingPackage) {
-        const expiresOn = vencePaqueteDesde(new Date());
-        const [createdPackage] = await transaction`INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on) VALUES (${id}, ${plan.name}, ${plan.sessions_included}, ${plan.price}, ${expiresOn}) RETURNING id`;
-        if (billingEngine.legacyWrites) await transaction`INSERT INTO invoices (client_id, package_id, concept, amount, due_on) VALUES (${id}, ${createdPackage.id}, ${plan.name}, ${plan.price}, current_date)`;
-      }
+      // Sin bolsa de clases (D-14): el paquete y la clase suelta se facturan desde el plan de facturación. A la clase
+      // suelta se le limpia la meta mensual: la del plan anterior seguiría midiendo el cumplimiento contra algo ya no pactado.
+      if (plan.billing_model === 'single') await transaction`UPDATE clients SET monthly_session_target = NULL WHERE id = ${id}`;
     }
-    await actualizarFacturasFuturasPorCorte(transaction, id, input.cutoffDay);
     return client;
   });
   if (!result) return reply.code(404).send({ error: 'Cliente o plan no encontrado' });
@@ -3895,518 +3206,9 @@ app.post('/api/auth/access-link/:token', async (request, reply) => {
   return { user: { id: resultado.id, email: resultado.email, fullName: resultado.full_name, role: resultado.role }, token: jwtToken };
 });
 
-// Siguiente día de corte del cliente. Si hoy ya pasó el corte de este mes, cae
-// en el del mes que viene. Se recorta al último día cuando el mes es más corto
-// que el día pactado: un corte el 31 en febrero es el 28.
-function proximoCorte(diaDeCorte: number) {
-  const hoy = new Date();
-  const enMes = (anio: number, mes: number) => new Date(Date.UTC(anio, mes, Math.min(diaDeCorte, new Date(Date.UTC(anio, mes + 1, 0)).getUTCDate())));
-  let corte = enMes(hoy.getUTCFullYear(), hoy.getUTCMonth());
-  if (corte <= hoy) corte = enMes(hoy.getUTCFullYear(), hoy.getUTCMonth() + 1);
-  return corte.toISOString().slice(0, 10);
-}
-
-// Un paquete de clases vive 6 semanas (42 días) desde el pago: ese es el tope de
-// uso, hasta donde se pueden seguir descontando clases si aún quedan. A las 4
-// semanas (28 días) sólo se marca "renovación pendiente" —no corta el uso—; el
-// corte anticipado (perder clases) pasa sólo cuando la entrenadora renueva.
+// Vigencia y renovación de un paquete de clases (6 y 4 semanas): solo las cita el texto de los contratos.
 const DIAS_USO_PAQUETE = 42;
 const DIAS_RENOVACION_PAQUETE = 28;
-function vencePaqueteDesde(fecha: Date | string): string {
-  const inicio = mediodiaEnPanama(fecha);
-  return new Date(Date.UTC(inicio.getUTCFullYear(), inicio.getUTCMonth(), inicio.getUTCDate() + DIAS_USO_PAQUETE)).toISOString().slice(0, 10);
-}
-
-const packageSchema = z.object({
-  // Sin esto la factura se fechaba siempre hoy, así que un cobro creado en
-  // agosto para cubrir septiembre quedaba registrado como de agosto y la
-  // generación automática emitía el de septiembre igualmente.
-  dueOn: z.union([z.literal(''), z.null(), z.string().date()]).optional()
-    .transform(v => (v === '' || v === undefined ? null : v)),
-  clientId: z.string().uuid(), totalSessions: z.coerce.number().int().positive(), amount: z.coerce.number().positive(),
-  expiresOn: z.string().date().optional(),
-  kind: z.enum(['package', 'monthly']).default('package'),
-  // Confirmación explícita cuando ya hay una mensualidad del mismo mes.
-  confirmDuplicate: z.boolean().optional()
-});
-app.get('/api/packages', { preHandler: requireStaff }, async request => {
-  const auth = request.user as AuthUser;
-  return sql`
-    SELECT p.*, c.full_name,
-      oi.invoice_number AS origin_invoice_number, oi.concept AS origin_concept,
-      oi.source_system AS origin_source, oi.status AS origin_status,
-      COALESCE(oi.confirmed_at::date, oi.issued_on, oi.due_on) AS origin_date,
-      -- Paquete de clases pasado el mes (4 semanas) pero aún dentro del tope de
-      -- uso: toca renovarlo, sin cortar el uso todavía.
-      (p.kind = 'package' AND p.status = 'active' AND p.purchased_on IS NOT NULL
-        AND p.purchased_on + ${DIAS_RENOVACION_PAQUETE}::int <= current_date) AS renovacion_pendiente,
-      (p.expires_on IS NOT NULL AND p.expires_on < current_date AND p.used_sessions < p.total_sessions) AS vencido_con_saldo,
-      -- El saldo se abre y se usa desde ya (el cliente entrena aunque pague días
-      -- después), pero mientras el cobro que lo financia siga pendiente hay que
-      -- poder verlo. Se mira por cualquiera de los dos enlaces cobro↔saldo.
-      (EXISTS (
-        SELECT 1 FROM invoices iv
-        WHERE (iv.id = p.origin_invoice_id OR iv.package_id = p.id)
-          AND iv.status = 'pending'
-      )) AS pago_pendiente
-    FROM session_packages p JOIN clients c ON c.id = p.client_id
-    LEFT JOIN invoices oi ON oi.id = p.origin_invoice_id
-    WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'demo' AND p.status <> 'cancelled' ORDER BY p.created_at DESC`;
-});
-app.post('/api/packages', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const input = packageSchema.parse(request.body);
-  const [client] = await sql`SELECT id, billing_cutoff_day, service_mode FROM clients WHERE id = ${input.clientId} AND owner_id = ${auth.sub}`;
-  if (!client) return reply.code(404).send({ error: 'Cliente no encontrado' });
-  if (client.service_mode === 'demo') return reply.code(409).send({ error: 'Los clientes demo no admiten saldos ni paquetes de sesiones.' });
-  if (input.kind === 'monthly' && !input.confirmDuplicate) {
-    const conflicts = await mensualidadesDelMes(auth.sub, input.clientId, input.dueOn || diaEnPanama(new Date()));
-    if (conflicts.length) return reply.code(409).send({ error: 'Ya hay una mensualidad de este cliente en ese mes', code: 'duplicate_monthly', conflicts });
-  }
-
-  const esCobroMensual = input.kind === 'monthly';
-  const concepto = esCobroMensual
-    ? (input.totalSessions ? `Mensualidad (${input.totalSessions} clases)` : 'Mensualidad')
-    : `Paquete de ${input.totalSessions} sesiones`;
-  // Una mensualidad vence en el próximo corte del cliente: es lo que delimita
-  // el período que acaba de pagar. Sin vencimiento, sus sesiones no caducarían
-  // nunca y se acumularían mes tras mes.
-  // El paquete de clases vence a las 6 semanas del pago (tope de uso). La
-  // mensualidad, en el próximo corte. Sin vencimiento, las sesiones no
-  // caducarían nunca y se acumularían.
-  // Una sola referencia de negocio para resolver el ciclo: sin esto, el
-  // vencimiento y purchased_on podían salir de relojes/zona horaria distintos
-  // y diferir un día cerca de medianoche.
-  const refDia = input.dueOn || diaEnPanama(new Date());
-  // La mensualidad usa la MISMA función de ciclo que el worker, la cobertura y
-  // la asignación de plan (cicloDelCorte, que clampa el corte al último día del
-  // mes) para no desbordar en cortes 30/31 hacia meses cortos.
-  const cicloMensual = esCobroMensual ? cicloDelCorte(refDia, Number(client.billing_cutoff_day) || 1) : null;
-  const vence = input.expiresOn
-    ? input.expiresOn
-    : esCobroMensual ? cicloMensual!.vence : vencePaqueteDesde(refDia);
-  // En una mensualidad la compra puede registrarse tarde, pero el saldo sigue
-  // representando el ciclo del expediente. Guardar el día del pago aquí
-  // estrechaba artificialmente el ciclo y hacía que una clase del mismo mes,
-  // marcada un día antes de registrar el cobro, pareciera de otro ciclo.
-  const compradoEl = esCobroMensual ? cicloMensual!.inicio : refDia;
-  const etiqueta = esCobroMensual
-    ? `Mensualidad · ${rangoDelCiclo(cicloMensual!.inicio, vence || new Date())}`
-    : `Paquete ${input.totalSessions} sesiones`;
-
-  const pack = await sql.begin(async transaction => {
-    await lockBillingClient(transaction, input.clientId);
-    const [created] = await transaction`INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on, kind, purchased_on) VALUES (${input.clientId}, ${etiqueta}, ${input.totalSessions}, ${input.amount}, ${vence}, ${input.kind}, ${compradoEl}::date) RETURNING *`;
-    const [invoice] = await transaction`
-      INSERT INTO invoices (client_id, package_id, concept, amount, due_on, issued_on, billing_period)
-      VALUES (${input.clientId}, ${created.id}, ${concepto}, ${input.amount},
-        COALESCE(${input.dueOn}::date, current_date), current_date,
-        -- Una mensualidad cubre el mes en que vence. Sin esto, un cobro creado
-        -- hoy con vencimiento en septiembre se leía como de agosto —manda la
-        -- fecha de emisión— y la generación emitía el de septiembre igualmente.
-        CASE WHEN ${esCobroMensual}
-          THEN date_trunc('month', COALESCE(${input.dueOn}::date, current_date))::date
-          ELSE NULL END)
-      RETURNING id`;
-    await transaction`UPDATE session_packages SET origin_invoice_id = ${invoice.id} WHERE id = ${created.id}`;
-    return { ...created, invoice_id: invoice.id };
-  });
-  // Una mensualidad con sesiones también asienta precio y membresía: es un
-  // cobro mensual aunque entre por esta puerta y no por /api/invoices.
-  if (esCobroMensual && input.amount > 0) await asentarMensualidad(input.clientId, auth.sub, input.amount);
-  return reply.code(201).send(pack);
-});
-
-// Reprogramar un saldo: se corre el vencimiento y las sesiones que quedaban
-// vuelven a estar vivas. Existe porque el cumplimiento castiga al cliente por
-// las sesiones que no se dieron, y muchas veces no se dieron por causa de la
-// entrenadora —un mes que no alcanzó a agendarle—. Al mover la fecha, el saldo
-// deja de estar vencido y el incumplimiento desaparece del cálculo.
-const reschedulePackageSchema = z.object({ expiresOn: z.string().date(), note: z.string().trim().max(300).optional().nullable() });
-app.patch('/api/packages/:id/reschedule', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const input = reschedulePackageSchema.parse(request.body);
-  const [pack] = await sql`
-    UPDATE session_packages SET
-      expires_on = ${input.expiresOn}::date,
-      -- Un saldo vencido vuelve a estar activo al reprogramarlo; si ya se
-      -- había agotado, agotado se queda.
-      status = CASE WHEN used_sessions >= total_sessions THEN 'exhausted' ELSE 'active' END,
-      label = CASE WHEN ${input.note ?? null}::text IS NULL THEN label ELSE label || ' · ' || ${input.note ?? null} END
-    WHERE id = ${id} AND client_id IN (SELECT id FROM clients WHERE owner_id = ${auth.sub})
-    RETURNING *
-  `;
-  if (!pack) return reply.code(404).send({ error: 'Saldo no encontrado' });
-  return pack;
-});
-
-// Editar un saldo ya creado. Hasta ahora sólo se podía reprogramar la fecha o
-// borrarlo entero si no tenía uso, y un error de tecleo en las sesiones
-// contratadas obligaba a rehacer el cobro. Las usadas también se corrigen: si
-// una asistencia se marcó de más, el cliente perdía una sesión pagada.
-const editPackageSchema = z.object({
-  label: z.string().trim().min(2).max(120).optional(),
-  totalSessions: z.coerce.number().int().min(1).max(400).optional(),
-  usedSessions: z.coerce.number().int().min(0).max(400).optional(),
-  expiresOn: z.union([z.literal(''), z.null(), z.string().date()]).optional()
-    .transform(value => (value === '' || value === undefined ? null : value)),
-  // Marcar un saldo pendiente como pagado a mano: para cuando el dinero entró
-  // por fuera (p. ej. un cobro de Zoho) y el saldo se quedó 'pending' sin forma
-  // de activarlo. El ingreso ya está registrado en su cobro; esto sólo despierta
-  // las sesiones. false lo devuelve a pendiente.
-  markPaid: z.boolean().optional()
-});
-app.patch('/api/packages/:id', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const input = editPackageSchema.parse(request.body);
-  const tocaVencimiento = 'expiresOn' in (request.body as Record<string, unknown>);
-
-  const result = await sql.begin(async transaction => {
-    const [actual] = await transaction`
-      SELECT id, client_id, total_sessions, used_sessions FROM session_packages
-      WHERE id = ${id} AND client_id IN (SELECT id FROM clients WHERE owner_id = ${auth.sub})
-      FOR UPDATE
-    `;
-    if (!actual) return null;
-    await lockBillingClient(transaction, actual.client_id as string);
-
-    const total = input.totalSessions ?? Number(actual.total_sessions);
-    const usadas = input.usedSessions ?? Number(actual.used_sessions);
-    // Usadas por encima de contratadas dejaría un saldo negativo en pantalla y
-    // un cliente sin sesiones que sí pagó.
-    if (usadas > total) return { error: 'Las sesiones usadas no pueden superar las contratadas' };
-
-    const [pack] = await transaction`
-      UPDATE session_packages SET
-        label = COALESCE(${input.label ?? null}, label),
-        total_sessions = ${total},
-        used_sessions = ${usadas},
-        expires_on = CASE WHEN ${tocaVencimiento} THEN ${input.expiresOn}::date ELSE expires_on END,
-        -- El estado se recalcula siempre: subir las contratadas revive un saldo
-        -- agotado, y bajarlas lo agota.
-        status = CASE
-                      WHEN ${input.markPaid === true} THEN (CASE WHEN ${usadas}::int >= ${total}::int THEN 'exhausted' ELSE 'active' END)
-                      WHEN ${input.markPaid === false} THEN 'pending'
-                      WHEN status = 'pending' THEN 'pending'
-                      WHEN ${usadas}::int >= ${total}::int THEN 'exhausted' ELSE 'active' END
-      WHERE id = ${id}
-      RETURNING *
-    `;
-    if (pack && pack.kind === 'monthly' && pack.status === 'active' && tocaVencimiento) {
-      const restantes = Math.max(0, Number(pack.total_sessions) - Number(pack.used_sessions));
-      if (restantes) await cobrarClasesYaDadas(transaction, pack.id as string, pack.client_id as string, soloFecha(pack.expires_on)!, restantes);
-    }
-    return pack;
-  });
-  if (!result) return reply.code(404).send({ error: 'Saldo no encontrado' });
-  if ('error' in result) return reply.code(400).send({ error: result.error });
-  return result;
-});
-
-// Renovar un paquete de clases, por decisión de la entrenadora. Abre uno nuevo
-// de 6 semanas con su cobro ya pagado (método y fecha los indica ella en el
-// modal). El viejo se cierra: si quedaban clases, ella elige perderlas —la
-// palanca para renovar "al mes" y negociar— o arrastrarlas al nuevo.
-const renewPackageSchema = z.object({
-  method: z.string().trim().min(1).max(40),
-  paidOn: z.string().date(),
-  reference: z.string().trim().max(120).optional().nullable(),
-  carryover: z.boolean().default(false),
-  totalSessions: z.coerce.number().int().min(1).max(400).optional(),
-  amount: z.coerce.number().min(0).optional()
-});
-app.post('/api/packages/:id/renew', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const input = renewPackageSchema.parse(request.body);
-  const resultado = await sql.begin(async transaction => {
-    const [viejo] = await transaction`
-      SELECT sp.id, sp.client_id, sp.total_sessions, sp.used_sessions, sp.amount, sp.label, sp.kind
-      FROM session_packages sp JOIN clients c ON c.id = sp.client_id
-      WHERE sp.id = ${id} AND c.owner_id = ${auth.sub} AND sp.kind = 'package'
-      FOR UPDATE OF sp
-    `;
-    if (!viejo) return null;
-    // Lo que le quedaba sin tomar. Se arrastra sólo si ella lo decidió; si no,
-    // se pierde (la regla de "renovar al mes aunque pierda clases").
-    const restantes = Math.max(0, Number(viejo.total_sessions) - Number(viejo.used_sessions));
-    const arrastradas = input.carryover ? restantes : 0;
-    const contratadas = input.totalSessions ?? Number(viejo.total_sessions);
-    const nuevasSesiones = contratadas + arrastradas;
-    const monto = input.amount ?? Number(viejo.amount);
-    const vence = vencePaqueteDesde(input.paidOn);
-
-    // El viejo se cierra: se marca vencido para que sus clases dejen de contar.
-    await transaction`UPDATE session_packages SET status = 'expired' WHERE id = ${viejo.id}`;
-
-    const [nuevo] = await transaction`
-      INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on, kind, purchased_on, status)
-      VALUES (${viejo.client_id}, ${`Paquete ${nuevasSesiones} sesiones`}, ${nuevasSesiones}, ${monto}, ${vence}::date, 'package', ${input.paidOn}::date, 'active')
-      RETURNING *
-    `;
-    // El cobro nace ya pagado: la entrenadora indicó método y fecha al renovar.
-    const [invoice] = await transaction`
-      INSERT INTO invoices (client_id, package_id, concept, amount, due_on, issued_on, status, payment_method, payment_reference, confirmed_at, balance)
-      VALUES (${viejo.client_id}, ${nuevo.id}, 'Renovación de paquete', ${monto}, ${input.paidOn}::date, current_date, 'confirmed', ${input.method}, ${input.reference || null}, ${`${input.paidOn}T12:00:00-05:00`}, 0)
-      RETURNING *
-    `;
-    const externalId = `eileen-payment:${invoice.id}`;
-    const [payment] = await transaction`
-      INSERT INTO invoice_payments (client_id, source_system, external_id, payment_number, amount, paid_on, method, reference)
-      VALUES (${viejo.client_id}, 'eileen', ${externalId}, ${invoice.invoice_number || null}, ${monto}, ${input.paidOn}, ${input.method}, ${input.reference || null})
-      ON CONFLICT (source_system, external_id) DO UPDATE SET amount = EXCLUDED.amount, paid_on = EXCLUDED.paid_on, method = EXCLUDED.method, reference = EXCLUDED.reference, updated_at = now()
-      RETURNING *
-    `;
-    await transaction`INSERT INTO payment_allocations (payment_id, invoice_id, amount) VALUES (${payment.id}, ${invoice.id}, ${monto}) ON CONFLICT (payment_id, invoice_id) DO UPDATE SET amount = EXCLUDED.amount`;
-    await transaction`UPDATE session_packages SET origin_invoice_id = ${invoice.id} WHERE id = ${nuevo.id}`;
-    return { package: nuevo, sessions: nuevasSesiones, expiresOn: vence, perdidas: input.carryover ? 0 : restantes, arrastradas };
-  });
-  if (!resultado) return reply.code(404).send({ error: 'Paquete no encontrado' });
-  return reply.code(201).send(resultado);
-});
-
-// Reparación de una sola vez: saldos mensuales con el ciclo degenerado (rango de
-// un solo día) que dejó un cálculo de corte viejo. Recalcula cada uno al día de
-// corte configurado de SU cliente, con su etiqueta. Sólo toca fechas y estado
-// —no borra nada— y sólo a clientes mensuales; los saldos mensuales que quedaron
-// en un cliente que ya NO es mensual (clase suelta) se listan aparte para que la
-// entrenadora los borre a mano. Idempotente: un ciclo ya sano (>= 20 días) no se
-// vuelve a tocar.
-app.post('/api/maintenance/fix-cycles', { preHandler: requireStaff }, async request => {
-  const auth = request.user as AuthUser;
-  const filas = await sql`
-    SELECT sp.id, sp.label, sp.purchased_on, sp.expires_on, sp.total_sessions, sp.used_sessions,
-      c.full_name, c.billing_model, c.billing_cutoff_day
-    FROM session_packages sp JOIN clients c ON c.id = sp.client_id
-    WHERE c.owner_id = ${auth.sub} AND sp.kind = 'monthly' AND sp.status <> 'cancelled'
-      AND sp.purchased_on IS NOT NULL AND sp.expires_on IS NOT NULL
-      AND sp.expires_on - sp.purchased_on < 20
-  `;
-  const corregidos: { cliente: string; antes: string; despues: string; vence: string }[] = [];
-  const noMensuales: { cliente: string; label: string; id: string }[] = [];
-  for (const f of filas) {
-    // Un saldo mensual en un cliente que ya no es mensual no se arregla: sobra.
-    // Se reporta para que ella lo borre tras pasarlo a clase suelta.
-    if (f.billing_model !== 'monthly') {
-      noMensuales.push({ cliente: f.full_name as string, label: f.label as string, id: f.id as string });
-      continue;
-    }
-    const cutoff = Number(f.billing_cutoff_day) || 1;
-    const { inicio, vence } = cicloDelCorte(f.purchased_on as Date, cutoff);
-    const nuevaEtiqueta = 'Mensualidad · ' + rangoDelCiclo(inicio, vence);
-    const nuevoEstado = Number(f.used_sessions) >= Number(f.total_sessions) ? 'exhausted' : 'active';
-    await sql`
-      UPDATE session_packages
-      SET expires_on = ${vence}::date, label = ${nuevaEtiqueta}, status = ${nuevoEstado}
-      WHERE id = ${f.id}
-    `;
-    corregidos.push({ cliente: f.full_name as string, antes: f.label as string, despues: nuevaEtiqueta, vence });
-  }
-  return { corregidos, noMensuales };
-});
-
-// Reconciliación segura de saldos mensuales. La vista previa es el modo por
-// defecto: permite revisar qué se corregiría sin tocar datos. Con `apply: true`
-// se ejecuta todo dentro de una transacción y cada operación es idempotente.
-//
-// Primero retira débitos que quedaron colgados de una sesión cancelada como
-// reprogramada (el bug de completed -> rescheduled). Después hace que
-// used_sessions diga lo mismo que las sesiones que realmente apuntan al saldo,
-// elimina sólo duplicados mensuales exactos sin clases usadas y recoge clases
-// elegibles que quedaron sin cobrar dentro de la ventana del saldo.
-const monthlyBillingReconciliationSchema = z.object({ apply: z.boolean().default(false) });
-app.post('/api/maintenance/reconcile-monthly-billing', { preHandler: requireStaff }, async request => {
-  const auth = request.user as AuthUser;
-  const { apply } = monthlyBillingReconciliationSchema.parse(request.body || {});
-  return sql.begin(async transaction => {
-    const ghosts = await transaction`
-      SELECT s.id AS session_id, s.client_id, s.package_id, c.full_name,
-        sp.label AS package_label
-      FROM sessions s
-      JOIN clients c ON c.id = s.client_id
-      JOIN session_packages sp ON sp.id = s.package_id AND sp.kind = 'monthly'
-      WHERE c.owner_id = ${auth.sub}
-        AND s.package_debited = true
-        AND s.status = 'cancelled'
-        AND s.cancellation_kind = 'rescheduled'
-      FOR UPDATE OF s, sp
-    `;
-
-    const duplicates = await transaction`
-      SELECT duplicate.id, duplicate.client_id, duplicate.label, duplicate.total_sessions,
-        duplicate.amount, duplicate.expires_on, c.full_name
-      FROM session_packages duplicate
-      JOIN clients c ON c.id = duplicate.client_id
-      WHERE c.owner_id = ${auth.sub}
-        AND duplicate.kind = 'monthly'
-        AND duplicate.status <> 'cancelled'
-        AND duplicate.used_sessions = 0
-        AND EXISTS (
-          SELECT 1 FROM session_packages keep
-          WHERE keep.client_id = duplicate.client_id
-            AND keep.id <> duplicate.id
-            AND keep.kind = 'monthly'
-            AND keep.status <> 'cancelled'
-            AND keep.used_sessions > 0
-            AND keep.label = duplicate.label
-            AND keep.total_sessions = duplicate.total_sessions
-            AND keep.amount = duplicate.amount
-            AND keep.expires_on IS NOT DISTINCT FROM duplicate.expires_on
-        )
-    `;
-
-    const snapshot = async () => transaction`
-      SELECT sp.id, sp.client_id, c.full_name, sp.label, sp.total_sessions,
-        sp.used_sessions, sp.status, sp.expires_on,
-        linked.linked_sessions,
-        eligible.eligible_sessions
-      FROM session_packages sp
-      JOIN clients c ON c.id = sp.client_id
-      LEFT JOIN LATERAL (
-        SELECT count(*)::int AS linked_sessions
-        FROM sessions s
-        WHERE s.package_id = sp.id AND s.package_debited = true
-      ) linked ON true
-      LEFT JOIN LATERAL (
-        SELECT count(*)::int AS eligible_sessions
-        FROM sessions s
-        WHERE s.client_id = sp.client_id AND s.package_debited = false
-          AND (
-            s.status IN ('completed', 'no_show')
-            OR (s.status = 'cancelled' AND s.cancellation_kind = 'not_rescheduled'
-              AND COALESCE(s.cancelled_by, 'client') = 'client')
-          )
-          AND s.starts_at > (sp.expires_on::date - interval '1 month')
-          AND s.starts_at < (sp.expires_on::date + interval '1 day')
-      ) eligible ON true
-      WHERE c.owner_id = ${auth.sub}
-        AND sp.kind = 'monthly'
-        AND sp.status <> 'cancelled'
-      ORDER BY c.full_name, sp.expires_on NULLS LAST, sp.created_at
-    `;
-
-    const antes = await snapshot();
-    if (!apply) {
-      return {
-        dryRun: true,
-        ghosts: ghosts.map(row => ({ sessionId: row.session_id, client: row.full_name, package: row.package_label })),
-        duplicatePackages: duplicates.map(row => ({ id: row.id, client: row.full_name, label: row.label })),
-        balances: antes.map(row => ({
-          id: row.id,
-          client: row.full_name,
-          label: row.label,
-          used: Number(row.used_sessions),
-          linked: Number(row.linked_sessions),
-          eligible: Number(row.eligible_sessions)
-        }))
-      };
-    }
-
-    for (const ghost of ghosts) {
-      await transaction`
-        UPDATE session_packages
-        SET used_sessions = GREATEST(0, used_sessions - 1),
-            status = CASE WHEN GREATEST(0, used_sessions - 1) >= total_sessions THEN 'exhausted' ELSE 'active' END
-        WHERE id = ${ghost.package_id}
-      `;
-      await transaction`
-        UPDATE sessions
-        SET package_id = NULL, package_debited = false, debited_group_id = NULL, updated_at = now()
-        WHERE id = ${ghost.session_id}
-      `;
-    }
-
-    for (const duplicate of duplicates) {
-      await transaction`DELETE FROM session_packages WHERE id = ${duplicate.id} AND used_sessions = 0`;
-    }
-
-    const balances = await transaction`
-      SELECT sp.id, sp.client_id, sp.expires_on, sp.total_sessions, sp.used_sessions, sp.status
-      FROM session_packages sp JOIN clients c ON c.id = sp.client_id
-      WHERE c.owner_id = ${auth.sub} AND sp.kind = 'monthly' AND sp.status <> 'cancelled'
-      ORDER BY sp.expires_on NULLS LAST, sp.created_at
-      FOR UPDATE OF sp
-    `;
-    const corrected: { id: string; from: number; to: number }[] = [];
-    let recovered = 0;
-    for (const balance of balances) {
-      const [linked] = await transaction`
-        SELECT count(*)::int AS count FROM sessions
-        WHERE package_id = ${balance.id} AND package_debited = true
-      `;
-      const linkedCount = Number(linked.count);
-      const currentUsed = Number(balance.used_sessions);
-      if (linkedCount > Number(balance.total_sessions)) {
-        // No se puede fabricar capacidad para un saldo que ya tiene más
-        // sesiones vinculadas que las contratadas. Se conserva para revisión.
-        continue;
-      }
-      if (linkedCount !== currentUsed || balance.status === 'exhausted' && linkedCount < Number(balance.total_sessions)) {
-        await transaction`
-          UPDATE session_packages
-          SET used_sessions = ${linkedCount},
-              status = CASE WHEN ${linkedCount} >= total_sessions THEN 'exhausted' ELSE 'active' END
-          WHERE id = ${balance.id}
-        `;
-        corrected.push({ id: balance.id as string, from: currentUsed, to: linkedCount });
-      }
-      if (balance.status !== 'cancelled' && linkedCount < Number(balance.total_sessions) && balance.expires_on) {
-        recovered += await cobrarClasesYaDadas(
-          transaction, balance.id as string, balance.client_id as string,
-          soloFecha(balance.expires_on)!, Number(balance.total_sessions) - linkedCount
-        );
-      }
-    }
-
-    return {
-      dryRun: false,
-      detachedRescheduledDebits: ghosts.length,
-      deletedDuplicateBalances: duplicates.length,
-      correctedBalances: corrected,
-      recoveredSessions: recovered
-    };
-  });
-});
-
-app.get('/api/clients/:clientId/balances', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const clientId = z.string().uuid().parse((request.params as { clientId: string }).clientId);
-  if (!(await ownedClient(clientId, auth.sub))) return reply.code(404).send({ error: 'Cliente no encontrado' });
-  return sql`
-    SELECT sp.id, sp.label, sp.kind, sp.total_sessions, sp.used_sessions, sp.amount, sp.status, sp.purchased_on, sp.expires_on,
-      (sp.total_sessions - sp.used_sessions) AS remaining,
-      (sp.expires_on IS NOT NULL AND sp.expires_on < current_date AND sp.used_sessions < sp.total_sessions) AS vencido_con_saldo,
-      (sp.kind = 'package' AND sp.status = 'active' AND sp.purchased_on IS NOT NULL
-        AND sp.purchased_on + ${DIAS_RENOVACION_PAQUETE}::int <= current_date) AS renovacion_pendiente,
-      sp.origin_invoice_id,
-      oi.invoice_number AS origin_invoice_number, oi.concept AS origin_concept, oi.source_system AS origin_source,
-      COALESCE(oi.confirmed_at::date, oi.issued_on, oi.due_on) AS origin_date
-    FROM session_packages sp
-    LEFT JOIN invoices oi ON oi.id = sp.origin_invoice_id
-    WHERE sp.client_id = ${clientId} AND sp.status <> 'cancelled'
-    ORDER BY sp.purchased_on DESC, sp.created_at DESC
-  `;
-});
-
-// Borrar un saldo de sesiones. Sólo si nadie lo usó: con sesiones consumidas,
-// borrarlo escondería entrenamientos que sí ocurrieron y descuadraría el
-// cumplimiento. La factura que lo originó no se toca —el cobro existió— y su
-// referencia queda en nulo sola, por la clave foránea.
-app.delete('/api/packages/:id', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const [pack] = await sql`
-    SELECT sp.id, sp.label, sp.used_sessions FROM session_packages sp JOIN clients c ON c.id = sp.client_id
-    WHERE sp.id = ${id} AND c.owner_id = ${auth.sub}
-  `;
-  if (!pack) return reply.code(404).send({ error: 'Saldo no encontrado' });
-  if (Number(pack.used_sessions) > 0) {
-    return reply.code(409).send({ error: `Este saldo ya tiene ${pack.used_sessions} sesión(es) usada(s). Reprogramarlo o dejarlo vencer conserva el registro; borrarlo lo perdería.` });
-  }
-  await sql`DELETE FROM session_packages WHERE id = ${id}`;
-  return { deleted: true, label: pack.label };
-});
 
 const routineExerciseSchema = z.object({
   catalogId: z.string().max(80).optional(), name: z.string().min(1).max(120), english: z.string().max(120).optional(),
@@ -5720,7 +4522,7 @@ async function clienteAgendable(clientId: string, ownerId: string) {
   const [cliente] = await sql`SELECT c.id, c.full_name, c.status, c.service_mode, p.service_type FROM clients c LEFT JOIN service_plans p ON p.id = c.plan_id WHERE c.id = ${clientId} AND c.owner_id = ${ownerId}`;
   if (!cliente) return { error: 'Cliente no encontrado', code: 404 };
   if (cliente.service_mode === 'demo') return { error: 'Los clientes demo solo reciben rutinas gratuitas; no se les agendan sesiones.', code: 409 };
-  if (cliente.service_type === 'rutinas') return { error: 'Este cliente tiene un plan de rutinas mensuales; no se le agendan clases ni se abre saldo de sesiones.', code: 409 };
+  if (cliente.service_type === 'rutinas') return { error: 'Este cliente tiene un plan de rutinas mensuales; no se le agendan clases.', code: 409 };
   if (cliente.status !== 'active') {
     return { error: `${cliente.full_name} está ${cliente.status === 'paused' ? 'en pausa' : 'inactivo'}. Actívalo antes de agendarle sesiones.`, code: 409 };
   }
@@ -5734,15 +4536,12 @@ const sessionSchema = z.object({ clientId: z.string().uuid(), routineId: z.strin
 app.get('/api/sessions', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
   return sql`SELECT s.*, c.full_name, r.title AS routine_title,
-    charged.label AS charged_package_label, charged.used_sessions AS charged_package_used,
-    charged.total_sessions AS charged_package_total,
     sro.status AS routine_offer_status, sro.duration_seconds AS routine_offer_duration_seconds,
     (sro.status = 'offered' AND (s.starts_at AT TIME ZONE 'America/Panama')::date < (now() AT TIME ZONE 'America/Panama')::date) AS routine_offer_expired,
     sro.origin AS routine_offer_origin
     FROM sessions s
     JOIN clients c ON c.id = s.client_id
     LEFT JOIN routines r ON r.id = s.routine_id
-    LEFT JOIN session_packages charged ON charged.id = s.package_id
     LEFT JOIN session_routine_offers sro ON sro.session_id = s.id AND sro.status <> 'withdrawn'
     WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'demo' ORDER BY s.starts_at`;
 });
@@ -5919,47 +4718,6 @@ const HORIZONTE_DIAS = 56;
 // "rellena lo que falte", y entonces manda ella: si ese día está vacío a esa
 // hora, se crea, aunque quede una marca vieja apuntando a otra parte. La marca
 // suelta se libera antes, que si no el índice único rechazaría la nueva.
-// Bajar del cobro nuevo lo que se le debe al cliente por clases que no se
-// dieron. Se aplica sobre el cobro de quien entrena —el crédito es suyo—
-// aunque el cobro salga a nombre de quien paga, y nunca deja el cobro en
-// negativo: lo que sobre queda pendiente para el mes siguiente.
-type CobroGenerado = { id: string; billed_for_client_id: string | null; client_id: string; amount: string };
-
-async function aplicarCreditos(invoices: CobroGenerado[]) {
-  let aplicados = 0;
-  for (const invoice of invoices) {
-    const entrena = invoice.billed_for_client_id || invoice.client_id;
-    const creditos = await sql`
-      SELECT id, concept, amount FROM billing_credits
-      WHERE client_id = ${entrena} AND applied_invoice_id IS NULL
-      ORDER BY created_at
-    `;
-    if (!creditos.length) continue;
-    let restante = Number(invoice.amount);
-    const usados = [];
-    for (const credito of creditos) {
-      if (Number(credito.amount) > restante) break;
-      restante = redondearDinero(restante - Number(credito.amount));
-      usados.push(credito);
-    }
-    if (!usados.length) continue;
-    await sql`
-      UPDATE billing_credits SET applied_invoice_id = ${invoice.id}, applied_on = current_date
-      WHERE id IN ${sql(usados.map(c => c.id as string))}
-    `;
-    const detalle = usados.map(c => c.concept).join(' · ');
-    await sql`
-      UPDATE invoices
-      SET amount = ${restante}, subtotal = ${restante},
-        concept = concept || ' · menos ' || ${usados.length}::text || ' clase' || CASE WHEN ${usados.length} = 1 THEN '' ELSE 's' END || ' no dada' || CASE WHEN ${usados.length} = 1 THEN '' ELSE 's' END,
-        notes = COALESCE(notes || E'\n', '') || ${`Descuento aplicado: ${detalle}`}
-      WHERE id = ${invoice.id}
-    `;
-    aplicados += usados.length;
-  }
-  return aplicados;
-}
-
 async function extenderRecurrencias(ownerId?: string, forzar = false) {
   const reglas = await sql`
     SELECT r.id, r.client_id, r.routine_id, r.weekdays, r.time_of_day, r.duration_minutes,
@@ -6117,26 +4875,6 @@ app.post('/api/maintenance/reconciliar-agenda', { preHandler: requireStaff }, as
   `;
   const { creadas } = await extenderRecurrencias(auth.sub, true);
   return { borradas: borradas.length, creadas };
-});
-
-// Cerrar como pagadas las facturas de Zoho viejas que quedaron pendientes tras
-// la migración (se cobraron en Zoho en su momento). Sólo Zoho, pendientes y
-// vencidas hace más de 60 días —las recientes no se tocan—. No crea ingresos: el
-// dinero ya se registró en Zoho; sólo cierra el estado para que no aparezcan en
-// avisos ni en cuentas por cobrar.
-app.post('/api/maintenance/cerrar-zoho-viejas', { preHandler: requireStaff }, async request => {
-  const auth = request.user as AuthUser;
-  const cerradas = await sql`
-    UPDATE invoices i SET status = 'confirmed', balance = 0,
-      confirmed_at = COALESCE(i.confirmed_at, now()),
-      payment_reference = COALESCE(i.payment_reference, 'Cerrada por migración Zoho')
-    FROM clients c
-    WHERE c.id = i.client_id AND c.owner_id = ${auth.sub}
-      AND i.source_system = 'zoho_invoice' AND i.status = 'pending'
-      AND i.due_on < current_date - interval '60 days'
-    RETURNING i.id
-  `;
-  return { cerradas: cerradas.length };
 });
 
 // Por qué un día de un horario fijo sigue vacío después de rellenar.
@@ -6364,8 +5102,8 @@ app.patch('/api/sessions/:id', { preHandler: requireStaff }, async (request, rep
       FOR UPDATE
     `;
     if (!actual) return { error: 'Sesión no encontrada o cancelada', code: 404 };
-    // Una sesión ya completada descontó del saldo de quien la hizo; moverla a
-    // otra persona dejaría ese descuento colgado del cliente equivocado.
+    // Una sesión ya completada cuenta en el ciclo de quien la hizo; moverla a
+    // otra persona la contaría al cliente equivocado.
     if (input.clientId && actual.status === 'completed') {
       return { error: 'Esta sesión ya se marcó como realizada. Deshaz el cumplimiento antes de cambiar de cliente.', code: 409 };
     }
@@ -6392,7 +5130,7 @@ app.patch('/api/sessions/:id', { preHandler: requireStaff }, async (request, rep
   return updated;
 });
 
-const packagePauseSchema = z.object({ packageId: z.string().uuid().optional(), recurrenceId: z.string().uuid().optional(), startsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), endsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), reason: z.string().trim().max(300).optional() });
+const packagePauseSchema = z.object({ recurrenceId: z.string().uuid().optional(), startsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), endsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), reason: z.string().trim().max(300).optional() });
 app.post('/api/clients/:id/package-pause', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
   const clientId = z.string().uuid().parse((request.params as { id: string }).id);
@@ -6401,7 +5139,7 @@ app.post('/api/clients/:id/package-pause', { preHandler: requireStaff }, async (
     const [client] = await transaction`SELECT id, status FROM clients WHERE id = ${clientId} AND owner_id = ${auth.sub} FOR UPDATE`;
     if (!client) return { error: 'Cliente no encontrado', code: 404 };
     const [activePause] = await transaction`SELECT id FROM client_package_pauses WHERE client_id = ${clientId} AND status = 'active' LIMIT 1`;
-    if (activePause) return { error: 'El paquete ya está en pausa', code: 409 };
+    if (activePause) return { error: 'El cliente ya está en pausa', code: 409 };
     // "Hoy" en Panamá, no en UTC. El valor por defecto salía de toISOString()
     // —hora UTC—, y de madrugada eso ya marca el día siguiente: comparado
     // contra el hoy de Panamá, la pausa "de hoy" se leía como futura y el
@@ -6410,25 +5148,36 @@ app.post('/api/clients/:id/package-pause', { preHandler: requireStaff }, async (
     const startsOn = input.startsOn || todayPanama;
     if (startsOn > todayPanama) return { error: 'La fecha inicial de la pausa no puede ser futura', code: 400 };
     if (input.endsOn && input.endsOn < startsOn) return { error: 'La fecha fin no puede ser anterior al inicio de la pausa', code: 400 };
-    const [pack] = await transaction`SELECT id, total_sessions, used_sessions, expires_on FROM session_packages
-      WHERE client_id = ${clientId} AND status = 'active' AND used_sessions < total_sessions
-        AND (${input.packageId || null}::uuid IS NULL OR id = ${input.packageId || null})
-      ORDER BY expires_on ASC NULLS LAST, purchased_on DESC LIMIT 1 FOR UPDATE`;
-    // Con la facturación nueva no hay saldo de clases (D-14) y exigirlo dejaba a todos sin poder pausar.
     const [recurrence] = input.recurrenceId
       ? await transaction`SELECT id FROM session_recurrences WHERE id = ${input.recurrenceId} AND client_id = ${clientId} AND active FOR UPDATE`
       : await transaction`SELECT id FROM session_recurrences WHERE client_id = ${clientId} AND active ORDER BY created_at DESC LIMIT 1 FOR UPDATE`;
     const [pause] = await transaction`INSERT INTO client_package_pauses (client_id, package_id, recurrence_id, starts_on, ends_on, carried_sessions, reason, created_by)
-      VALUES (${clientId}, ${pack?.id ?? null}, ${recurrence?.id || null}, ${startsOn}::date, ${input.endsOn || null}::date, ${pack ? Number(pack.total_sessions) - Number(pack.used_sessions) : 0}, ${input.reason || null}, ${auth.sub}) RETURNING *`;
+      VALUES (${clientId}, NULL, ${recurrence?.id || null}, ${startsOn}::date, ${input.endsOn || null}::date, 0, ${input.reason || null}, ${auth.sub}) RETURNING *`;
     await transaction`UPDATE clients SET status = 'paused', updated_at = now() WHERE id = ${clientId}`;
     await transaction`UPDATE memberships SET status = 'paused' WHERE client_id = ${clientId} AND status = 'active'`;
     await transaction`UPDATE sessions SET paused_hold = true, updated_at = now()
       WHERE client_id = ${clientId} AND status = 'scheduled' AND starts_at >= now()`;
-    return { pause, package: pack ?? null };
+    return { pause };
   });
   if ('error' in result) return reply.code(result.code || 400).send({ error: result.error });
   return reply.code(201).send(result);
 });
+
+// Terminar una pausa: el cliente vuelve a activo, su membresía también, sus clases dejan de estar congeladas y el corte se
+// corre lo que duró la pausa. Se descongelan las clases desde el DÍA de la reanudación (en Panamá), no desde esta hora: una
+// clase de esa misma mañana se quedaba "Reservado (En Pausa)" para siempre (Iraida, 29-11-2026). Las de días anteriores, que sí
+// cayeron dentro de la pausa, siguen congeladas y fuera del cumplimiento.
+async function reanudarPausa(transaction: TransactionSql, pauseId: string, clientId: string, userId: string, ownerId: string) {
+  const [updatedPause] = await transaction`UPDATE client_package_pauses SET status = 'resumed', resumed_on = current_date,
+    days_frozen = GREATEST(0, current_date - starts_on), resumed_by = ${userId}, resumed_at = now() WHERE id = ${pauseId} RETURNING *`;
+  await transaction`UPDATE clients SET status = 'active', updated_at = now() WHERE id = ${clientId}`;
+  await transaction`UPDATE memberships SET status = 'active' WHERE client_id = ${clientId} AND status = 'paused'`;
+  await transaction`UPDATE sessions SET paused_hold = false, updated_at = now() WHERE client_id = ${clientId} AND paused_hold = true
+    AND (starts_at AT TIME ZONE 'America/Panama')::date >= (now() AT TIME ZONE 'America/Panama')::date`;
+  // El corte se corre lo que duró la pausa (en mantenimiento el generador no escribe).
+  const billing = billingEngine.newWrites ? await shiftCutAfterPause(transaction as any, ownerId, clientId) : null;
+  return { pause: updatedPause, billing };
+}
 
 app.post('/api/client-pauses/:id/resume', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
@@ -6438,23 +5187,15 @@ app.post('/api/client-pauses/:id/resume', { preHandler: requireStaff }, async (r
       WHERE pp.id = ${pauseId} AND c.owner_id = ${auth.sub} AND pp.status = 'active' FOR UPDATE`;
     if (!pause) return { error: 'Pausa no encontrada o ya reactivada', code: 404 };
     const [client] = await transaction`SELECT id FROM clients WHERE id = ${pause.client_id} FOR UPDATE`;
-    const [updatedPause] = await transaction`UPDATE client_package_pauses SET status = 'resumed', resumed_on = current_date,
-      days_frozen = GREATEST(0, current_date - starts_on), resumed_by = ${auth.sub}, resumed_at = now() WHERE id = ${pauseId} RETURNING *`;
-    await transaction`UPDATE clients SET status = 'active', updated_at = now() WHERE id = ${client.id}`;
-    await transaction`UPDATE memberships SET status = 'active' WHERE client_id = ${client.id} AND status = 'paused'`;
-    if (pause.package_id) await transaction`UPDATE session_packages SET expires_on = CASE WHEN expires_on IS NULL THEN NULL ELSE expires_on + GREATEST(0, current_date - ${pause.starts_on}::date) END WHERE id = ${pause.package_id}`;
-    await transaction`UPDATE sessions SET paused_hold = false, updated_at = now() WHERE client_id = ${client.id} AND paused_hold = true AND starts_at >= now()`;
-    // Facturación nueva: el corte se corre lo que duró la pausa (solo en estado `new`, donde el generador nuevo es la fuente).
-    const billing = billingEngine.newWrites ? await shiftCutAfterPause(transaction as any, auth.sub, client.id as string) : null;
-    return { pause: updatedPause, billing };
+    return reanudarPausa(transaction, pauseId, client.id as string, auth.sub, auth.sub);
   });
   if ('error' in result) return reply.code(result.code || 400).send({ error: result.error });
   await extenderRecurrencias(auth.sub, true);
   return result;
 });
 
-// Editar una cancelación recalcula el efecto de saldo sin crear descuentos o
-// débitos duplicados. Las compensaciones ya aplicadas quedan protegidas.
+// Editar una cancelación: quién canceló, si se reprograma y si cuenta como perdida. No hay bolsa de clases (D-14):
+// una clase perdida se cuenta del calendario en su ciclo, no se descuenta de un saldo.
 const cancellationEditSchema = z.object({ cancelledBy: z.enum(['client', 'trainer']), rescheduled: z.boolean(), resolution: z.enum(['discount', 'none', 'debit']).optional(), creditCharge: z.boolean().optional(), amount: z.coerce.number().positive().optional() });
 app.patch('/api/sessions/:id/cancellation', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id);
@@ -6463,49 +5204,25 @@ app.patch('/api/sessions/:id/cancellation', { preHandler: requireStaff }, async 
   if (input.creditCharge && (input.cancelledBy !== 'client' || input.rescheduled)) return reply.code(400).send({ error: 'Sólo una cancelación del cliente no reprogramada puede cobrarse a crédito.' });
   const resolution = requestedResolution;
   if (input.rescheduled && resolution !== 'none') return reply.code(400).send({ error: 'Una sesión reprogramada no puede descontar ni generar compensación.' });
-  if (!billingEngine.legacyWrites && input.cancelledBy === 'trainer' && resolution === 'discount') return reply.code(409).send({ error: DESCUENTO_NO_DISPONIBLE });
+  if (input.cancelledBy === 'trainer' && resolution === 'discount') return reply.code(409).send({ error: DESCUENTO_NO_DISPONIBLE });
   if (input.cancelledBy === 'client' && !input.rescheduled && !['debit', 'none'].includes(resolution)) return reply.code(400).send({ error: 'Para una cancelación del cliente solo se permite descontar la clase o dejarla sin efecto.' });
   if (input.cancelledBy === 'trainer' && resolution === 'debit') return reply.code(400).send({ error: 'Una cancelación de la entrenadora no puede descontar una clase del cliente.' });
   const result = await sql.begin(async transaction => {
     const [session] = await transaction`SELECT s.*, c.owner_id, c.payment_mode FROM sessions s JOIN clients c ON c.id = s.client_id WHERE s.id = ${id} AND c.owner_id = ${auth.sub} FOR UPDATE`;
     if (!session || session.status !== 'cancelled') return { error: 'La sesión no está cancelada', code: 409 };
-    if (session.cancellation_makeup_package_id) return { error: 'Esta compensación ya creó un paquete de reposición; edítala manualmente para no duplicar clases.', code: 409 };
-    if (session.package_debited && session.package_id) {
-      await transaction`UPDATE session_packages SET used_sessions = GREATEST(0, used_sessions - 1), status = CASE WHEN GREATEST(0, used_sessions - 1) >= total_sessions THEN 'exhausted' ELSE 'active' END WHERE id = ${session.package_id}`;
-      await transaction`UPDATE sessions SET package_id = NULL, package_debited = false, debited_group_id = NULL WHERE id = ${id}`;
-    }
-    if (session.cancellation_resolution === 'discount') {
-      const [credit] = await transaction`SELECT applied_invoice_id FROM billing_credits WHERE session_id = ${id} ORDER BY created_at DESC LIMIT 1`;
-      if (credit?.applied_invoice_id) return { error: 'El descuento ya fue aplicado a una factura; no se puede revertir automáticamente.', code: 409 };
-      // X-020: fuera de legacy no se tocan las filas heredadas de billing_credits.
-      if (billingEngine.legacyWrites) await transaction`DELETE FROM billing_credits WHERE session_id = ${id} AND applied_invoice_id IS NULL`;
-    }
     const isCreditClient = session.payment_mode === 'no_anticipado';
     if (isCreditClient && resolution === 'debit') return { error: 'Los clientes a crédito no descuentan una bolsa; decide si se cobra la cancelación.', code: 400 };
     const creditCharge = Boolean(isCreditClient && input.cancelledBy === 'client' && !input.rescheduled && input.creditCharge);
-    if (input.cancelledBy === 'client' && !input.rescheduled && resolution === 'debit') {
-      const [pack] = await transaction`SELECT id, total_sessions, used_sessions FROM session_packages WHERE client_id = ${session.client_id} AND status = 'active' AND used_sessions < total_sessions AND (expires_on IS NULL OR expires_on >= (${session.starts_at}::timestamptz AT TIME ZONE 'America/Panama')::date) ORDER BY expires_on ASC NULLS LAST, purchased_on LIMIT 1 FOR UPDATE`;
-      if (pack) { const used = Number(pack.used_sessions) + 1; await transaction`UPDATE session_packages SET used_sessions = ${used}, status = CASE WHEN ${used} >= total_sessions THEN 'exhausted' ELSE 'active' END WHERE id = ${pack.id}`; await transaction`UPDATE sessions SET package_id = ${pack.id}, package_debited = true, debited_group_id = ${session.client_id} WHERE id = ${id}`; }
-    }
-    if (input.cancelledBy === 'trainer' && resolution === 'discount') {
-      const [client] = await transaction`SELECT c.standard_price, COALESCE(p.sessions_included, c.monthly_session_target, 0)::int AS included FROM clients c LEFT JOIN service_plans p ON p.id = c.plan_id WHERE c.id = ${session.client_id}`;
-      const amount = input.amount || (Number(client?.included) ? Number(client.standard_price) / Number(client.included) : 0);
-      if (amount > 0) await transaction`INSERT INTO billing_credits (client_id, session_id, concept, amount) VALUES (${session.client_id}, ${id}, 'Clase cancelada por la entrenadora', ${redondearDinero(amount)})`;
-    }
     const [updated] = await transaction`UPDATE sessions SET cancellation_kind = ${input.rescheduled ? 'rescheduled' : 'not_rescheduled'}, cancelled_by = ${input.cancelledBy}, cancellation_resolution = ${isCreditClient ? 'none' : resolution}, credit_charge = ${creditCharge}, cancellation_edited_at = now(), updated_at = now() WHERE id = ${id} RETURNING *`;
     await transaction`INSERT INTO session_cancellation_edits (session_id, editor_user_id, previous_cancelled_by, previous_cancellation_kind, previous_resolution, previous_credit_charge, new_cancelled_by, new_cancellation_kind, new_resolution, new_credit_charge) VALUES (${id}, ${auth.sub}, ${session.cancelled_by || null}, ${session.cancellation_kind || null}, ${session.cancellation_resolution || null}, ${Boolean(session.credit_charge)}, ${input.cancelledBy}, ${input.rescheduled ? 'rescheduled' : 'not_rescheduled'}, ${isCreditClient ? 'none' : resolution}, ${creditCharge})`;
     return { session: updated };
   });
   if ('error' in result) return reply.code(result.code || 400).send({ error: result.error });
-  await recalcularFacturasNoAnticipadas(auth.sub);
   return result;
 });
 
-// Reactivar una sesión cancelada por equivocación: la devuelve a 'programada' y
-// deshace lo que la cancelación había hecho —el descuento del paquete, el
-// crédito pendiente o la clase de reposición—. Sin esto, la única salida a un
-// clic mal dado era borrarla y volver a agendarla a mano, que no repone el
-// consumo del saldo.
+// Reactivar una sesión cancelada por equivocación: la devuelve a 'programada'. Sin esto, la única salida a un
+// clic mal dado era borrarla y volver a agendarla a mano.
 //
 // No se toca una cancelación marcada como reprogramada: si ya se creó la clase
 // de reemplazo, reactivar ésta dejaría dos, y desde aquí no hay forma de saber
@@ -6518,28 +5235,6 @@ app.post('/api/sessions/:id/reactivate', { preHandler: requireStaff }, async (re
     const [session] = await transaction`SELECT s.* FROM sessions s JOIN clients c ON c.id = s.client_id WHERE s.id = ${id} AND c.owner_id = ${auth.sub} FOR UPDATE`;
     if (!session || session.status !== 'cancelled') return { error: 'La sesión no está cancelada', code: 409 };
     if (session.cancellation_kind === 'rescheduled') return { error: 'Esta cancelación está marcada como reprogramada; reactivarla podría dejar dos clases. Si no llegaste a crear la clase de reemplazo, edítala primero a «No, perdió la clase» y luego reactívala.', code: 409 };
-    // Devolver la clase que se había descontado del saldo.
-    if (session.package_debited && session.package_id) {
-      await transaction`UPDATE session_packages SET used_sessions = GREATEST(0, used_sessions - 1), status = CASE WHEN GREATEST(0, used_sessions - 1) >= total_sessions THEN 'exhausted' ELSE 'active' END WHERE id = ${session.package_id}`;
-    }
-    // Quitar el crédito pendiente, salvo que ya se aplicara a una factura: eso
-    // ya movió un cobro y no se puede deshacer solo desde aquí.
-    if (session.cancellation_resolution === 'discount') {
-      const [credit] = await transaction`SELECT applied_invoice_id FROM billing_credits WHERE session_id = ${id} ORDER BY created_at DESC LIMIT 1`;
-      if (credit?.applied_invoice_id) return { error: 'El descuento de esta cancelación ya se aplicó a una factura; no se puede reactivar automáticamente.', code: 409 };
-      // X-020: fuera de legacy no se tocan las filas heredadas de billing_credits.
-      if (billingEngine.legacyWrites) await transaction`DELETE FROM billing_credits WHERE session_id = ${id} AND applied_invoice_id IS NULL`;
-    }
-    // Deshacer la clase de reposición. Si ya se usó, quitarla descuadraría el
-    // saldo: se avisa y no se reactiva.
-    if (session.cancellation_makeup_package_id) {
-      const [makeup] = await transaction`SELECT id, total_sessions, used_sessions FROM session_packages WHERE id = ${session.cancellation_makeup_package_id} FOR UPDATE`;
-      if (makeup) {
-        if (Number(makeup.used_sessions) >= Number(makeup.total_sessions)) return { error: 'La clase de reposición que generó esta cancelación ya se usó; edítala manualmente para no descuadrar el saldo.', code: 409 };
-        if (Number(makeup.total_sessions) <= 1 && Number(makeup.used_sessions) === 0) await transaction`DELETE FROM session_packages WHERE id = ${makeup.id}`;
-        else await transaction`UPDATE session_packages SET total_sessions = GREATEST(0, total_sessions - 1), status = 'active' WHERE id = ${makeup.id}`;
-      }
-    }
     // Si quedó una reprogramación pendiente anotada, se retira con la cancelación.
     await transaction`DELETE FROM session_reschedules WHERE session_id = ${id} AND origin = 'cancelled'`;
     const [updated] = await transaction`
@@ -6564,8 +5259,7 @@ app.post('/api/sessions/:id/reactivate', { preHandler: requireStaff }, async (re
 //
 // Sólo se permite sobre canceladas: una sesión viva se cancela primero, y así
 // nunca se pierde por accidente una que estaba en pie. Las completadas tampoco
-// se tocan, porque descontaron una sesión del saldo y borrarlas descuadraría
-// el cumplimiento.
+// se tocan, porque borrarlas descuadraría el cumplimiento.
 // Clases DOBLES: días (futuros y de las últimas 2 semanas) en que una misma persona tiene dos o más clases vivas (programadas, realizadas o no cumplidas), aunque estén
 // todas marcadas (J-101: Sara/Susie/Reina quedaron dobles y realizadas). Solo las programadas se pueden quitar desde aquí. Solo lectura: sugiere quitar (a) la programada de un día que ya tiene otra REALIZADA o no cumplida y
 // (b) la creada por un horario fijo en las últimas 36 horas que no es la más antigua del día. Se borra con DELETE /api/sessions/:id/permanent (que anota la excepción para que
@@ -6615,7 +5309,7 @@ app.delete('/api/sessions/:id/permanent', { preHandler: requireStaff }, async (r
   // Una sesión creada por error se borra directamente. Obligarla a pasar por
   // "cancelada" la contaría como incumplida en el cumplimiento del cliente, y
   // una clase que nunca debió existir no es una clase que alguien perdió.
-  // Las realizadas no se tocan: descontaron del saldo.
+  // Las realizadas no se tocan: cuentan en el cumplimiento.
   if (!['cancelled', 'scheduled'].includes(String(sesion.status))) {
     return reply.code(409).send({ error: 'Sólo se borran las sesiones programadas o canceladas.' });
   }
@@ -6655,12 +5349,9 @@ app.delete('/api/sessions/:id', { preHandler: requireStaff }, async (request, re
   // cliente: es como se contaron todas las anteriores.
   const consulta = request.query as { by?: string; resolution?: string; amount?: string; creditCharge?: string };
   const laCancelaEllaSola = consulta.by === 'trainer';
-  // 'none' es una respuesta legítima: puede que lo hable con el cliente y
-  // decida después, o que no haya nada que compensar. Obligarla a elegir entre
-  // reponer y descontar la empujaría a marcar cualquiera de las dos por salir
-  // del paso, y eso ensucia el saldo o el cobro.
+  // El descuento en dinero por una clase que canceló ella ya no existe (X-019): se pide reprogramarla.
   const compensa = consulta.resolution === 'discount' ? 'discount' : 'none';
-  if (!billingEngine.legacyWrites && laCancelaEllaSola && compensa === 'discount') return reply.code(409).send({ error: DESCUENTO_NO_DISPONIBLE });
+  if (laCancelaEllaSola && compensa === 'discount') return reply.code(409).send({ error: DESCUENTO_NO_DISPONIBLE });
 
   const result = await sql.begin(async transaction => {
     const [actual] = await transaction`
@@ -6673,29 +5364,12 @@ app.delete('/api/sessions/:id', { preHandler: requireStaff }, async (request, re
     const esCredito = actual.payment_mode === 'no_anticipado';
     const cobraCancelacionCredito = Boolean(esCredito && !reprogramada && !laCancelaEllaSola && consulta.creditCharge === 'true');
 
-    // Una sesión ya completada consumió una clase. Si después se marca como
-    // reprogramada, deja de ser una clase consumida y ese débito debe revertirse
-    // dentro de la misma transacción que la cancelación. Antes sólo cambiaba el
-    // estado a "cancelled" y dejaba el vínculo con el saldo, creando los +1
-    // vivos de Michelle y Julieta.
-    if (reprogramada && actual.package_debited && actual.package_id) {
-      await transaction`
-        UPDATE session_packages
-        SET used_sessions = GREATEST(0, used_sessions - 1),
-            status = CASE WHEN GREATEST(0, used_sessions - 1) >= total_sessions THEN 'exhausted' ELSE 'active' END
-        WHERE id = ${actual.package_id}
-      `;
-    }
-
     const [session] = await transaction`
       UPDATE sessions SET status = 'cancelled',
         cancellation_kind = ${reprogramada ? 'rescheduled' : 'not_rescheduled'},
         cancelled_by = ${laCancelaEllaSola ? 'trainer' : 'client'},
         cancellation_resolution = ${laCancelaEllaSola || reprogramada || esCredito ? 'none' : 'debit'},
         credit_charge = ${cobraCancelacionCredito},
-        package_id = CASE WHEN ${reprogramada && Boolean(actual.package_debited)} THEN NULL ELSE package_id END,
-        package_debited = CASE WHEN ${reprogramada && Boolean(actual.package_debited)} THEN false ELSE package_debited END,
-        debited_group_id = CASE WHEN ${reprogramada && Boolean(actual.package_debited)} THEN NULL ELSE debited_group_id END,
         updated_at = now()
       WHERE id = ${id}
       RETURNING *
@@ -6711,62 +5385,17 @@ app.delete('/api/sessions/:id', { preHandler: requireStaff }, async (request, re
       `;
     }
 
-    // Si el cliente cancela y no solicita reprogramación, la clase contratada
-    // se consume igual. Si ya estaba marcada como realizada, el débito existente
-    // se conserva: no se vuelve a cobrar una segunda vez.
+    // Si el cliente cancela sin pedir otro día, la clase cuenta como perdida en su ciclo (se cuenta del calendario, D-14).
     let compensacion: { tipo: string; detalle: string } | null = null;
-    if (!reprogramada && !laCancelaEllaSola && !esCredito && !actual.package_debited) {
-      const pack = await seleccionarSaldoParaSesion(transaction, session.client_id as string, session.starts_at as Date | string);
-      if (pack) {
-        const siguiente = Number(pack.used_sessions) + 1;
-        await transaction`
-          UPDATE session_packages SET used_sessions = ${siguiente},
-            status = CASE WHEN ${siguiente} >= total_sessions THEN 'exhausted' ELSE 'active' END
-          WHERE id = ${pack.id}
-        `;
-        await transaction`
-          UPDATE sessions SET package_id = ${pack.id}, package_debited = true,
-            debited_group_id = ${session.client_id}, updated_at = now()
-          WHERE id = ${id}
-        `;
-        compensacion = { tipo: 'debit', detalle: 'Una sesión descontada del plan contratado' };
-      }
-    }
     if (cobraCancelacionCredito) {
       compensacion = { tipo: 'credit_charge', detalle: `Cancelación registrada para cobro a $${Number(actual.credit_session_price || 25).toFixed(2)} por sesión` };
     }
 
-    // Cuando cancela ella, el cliente no pierde una clase del plan. Si se
-    // reprograma, la nueva sesión se marca normalmente y consume el saldo
-    // mensual/paquete que corresponda a su fecha; no se abre una bolsa aparte.
-    if (laCancelaEllaSola && compensa !== 'none') {
-      const [cliente] = await transaction`
-        SELECT c.id, c.standard_price, COALESCE(p.sessions_included, c.monthly_session_target, 0)::int AS incluidas
-        FROM clients c LEFT JOIN service_plans p ON p.id = c.plan_id WHERE c.id = ${session.client_id}
-      `;
-      if (compensa === 'discount') {
-        // El valor de la clase sale del plan; si no se puede deducir, se toma lo
-        // que venga en la petición. Un descuento de cero no es un descuento.
-        const porClase = Number(consulta.amount) > 0
-          ? Number(consulta.amount)
-          : (Number(cliente?.incluidas) > 0 ? Number(cliente.standard_price) / Number(cliente.incluidas) : 0);
-        if (porClase > 0) {
-          await transaction`
-            INSERT INTO billing_credits (client_id, session_id, concept, amount)
-            VALUES (${session.client_id}, ${id},
-              ${`Clase no dada del ${new Intl.DateTimeFormat('es-PA', { day: 'numeric', month: 'long', timeZone: 'America/Panama' }).format(new Date(session.starts_at as string))}`},
-              ${redondearDinero(porClase)})
-          `;
-          compensacion = { tipo: 'discount', detalle: `Descuento de ${porClase.toFixed(2)} para el próximo cobro` };
-        }
-      }
-    }
     return { session, compensacion };
   });
   if (!result) return reply.code(404).send({ error: 'Sesión no encontrada o ya cancelada' });
   try { await cancelSessionInGoogle(auth.sub, id); }
   catch (error) { app.log.warn({ err: error, sessionId: id }, 'Session cancelled but Google Calendar deletion failed'); }
-  await recalcularFacturasNoAnticipadas(auth.sub);
   return { cancelled: true, session: result.session, compensacion: result.compensacion };
 });
 // El resultado de una sesión es de tres estados, no de dos. Antes se deducía
@@ -6776,81 +5405,6 @@ app.delete('/api/sessions/:id', { preHandler: requireStaff }, async (request, re
 // que ni siquiera había ocurrido todavía—. Volver a "programada" es su propio
 // estado, y se pide en claro.
 type ResultadoSesion = 'scheduled' | 'completed' | 'no_show';
-
-type SessionBillingNotice = {
-  action: 'debited' | 'returned' | 'not_debited';
-  packageId: string | null;
-  packageLabel: string | null;
-  usedSessions: number | null;
-  totalSessions: number | null;
-  remainingSessions: number | null;
-  message: string;
-};
-
-type SessionPackageBalance = {
-  id: string;
-  label: string;
-  total_sessions: number | string;
-  used_sessions: number | string;
-};
-
-// Devuelve el saldo que puede consumir una sesión en su fecha real. Para una
-// mensualidad, el día de corte compartido se resuelve a favor del ciclo que
-// vence ese día (el ciclo anterior); si no existe, el ciclo que empieza ese
-// día puede recibir la clase. Las clases sueltas y los paquetes conservan el
-// selector anterior: su vigencia no se convierte en un corte mensual.
-async function seleccionarSaldoParaSesion(
-  transaction: TransactionSql | typeof sql,
-  clientId: string,
-  startsAt: Date | string
-) {
-  const [pack] = await transaction`
-    SELECT sp.id, sp.label, sp.total_sessions, sp.used_sessions
-    FROM session_packages sp
-    JOIN clients c ON c.id = sp.client_id
-    WHERE sp.client_id = ${clientId} AND sp.status = 'active' AND sp.used_sessions < sp.total_sessions
-      AND c.payment_mode <> 'no_anticipado'
-      AND (
-        (
-          COALESCE(sp.kind, 'package') = 'monthly'
-          AND c.billing_model = 'monthly'
-          AND sp.purchased_on IS NOT NULL AND sp.expires_on IS NOT NULL
-          AND sp.purchased_on <= (${startsAt}::timestamptz AT TIME ZONE 'America/Panama')::date
-          AND sp.expires_on >= (${startsAt}::timestamptz AT TIME ZONE 'America/Panama')::date
-        )
-        OR (
-          (COALESCE(sp.kind, 'package') <> 'monthly' OR c.billing_model <> 'monthly')
-          AND (sp.expires_on IS NULL OR sp.expires_on >= (${startsAt}::timestamptz AT TIME ZONE 'America/Panama')::date)
-        )
-      )
-    ORDER BY sp.expires_on ASC NULLS LAST, sp.purchased_on, sp.created_at, sp.id
-    LIMIT 1 FOR UPDATE
-  `;
-  return pack as SessionPackageBalance | undefined;
-}
-
-function sessionBillingNotice(pack: Record<string, unknown> | null | undefined, action: SessionBillingNotice['action']): SessionBillingNotice {
-  if (!pack) {
-    return {
-      action, packageId: null, packageLabel: null, usedSessions: null, totalSessions: null, remainingSessions: null,
-      message: action === 'returned' ? 'La sesión volvió a estar sin marcar y no consume saldo.' : 'No había un saldo vigente para descontar.'
-    };
-  }
-  const used = Number(pack.used_sessions);
-  const total = Number(pack.total_sessions);
-  const remaining = Math.max(0, total - used);
-  return {
-    action,
-    packageId: pack.id as string,
-    packageLabel: pack.label as string,
-    usedSessions: used,
-    totalSessions: total,
-    remainingSessions: remaining,
-    message: action === 'returned'
-      ? `Se devolvió la clase a «${pack.label}». Quedan ${remaining} disponibles.`
-      : `Se descontó de «${pack.label}». Quedan ${remaining} disponibles.`
-  };
-}
 
 async function recordSessionCompliance(id: string, ownerId: string, markedBy: string, resultado: ResultadoSesion, completionPercent: number, opciones: { permitirAnticipada?: boolean } = {}) {
   return sql.begin(async transaction => recordSessionComplianceInTransaction(transaction, id, ownerId, markedBy, resultado, completionPercent, opciones));
@@ -6864,109 +5418,30 @@ async function recordSessionComplianceInTransaction(transaction: TransactionSql,
       sessionStateConflict('Una sesión cancelada debe reactivarse antes de registrar su resultado.');
     }
     // Una sesión futura sigue siendo una reserva, no una asistencia ni una
-    // falta. Permitir marcarla aquí hacía que un clic prematuro descontara una
-    // clase antes de que llegara su fecha —el caso que dejó a Julieta con una
-    // sesión usada pese a no haber entrenado—. Se compara contra now() de la
+    // falta: un clic prematuro la contaría antes de que llegara su fecha. Se compara contra now() de la
     // misma conexión para no depender del reloj del proceso ni de su zona horaria.
     // (Salvo la rutina ofrecida en lugar de la clase: ahí la prueba de que se entrenó es la propia rutina cumplida, aunque la hora de la clase no haya llegado.)
     if (current.status === 'scheduled' && resultado !== 'scheduled' && !opciones.permitirAnticipada
       && new Date(current.starts_at as Date | string) > new Date(current.database_now as Date | string)) {
       sessionStateConflict('No se puede marcar una sesión futura como realizada o no cumplida.');
     }
-    const grupo = current.client_id as string;
-    const descontarSaldo = async () => {
-      const pack = await seleccionarSaldoParaSesion(transaction, current.client_id as string, current.starts_at as Date | string);
-      if (!pack) return null;
-      const nextUsed = Number(pack.used_sessions) + 1;
-      const packageId = String(pack.id);
-      await transaction`UPDATE session_packages SET used_sessions = ${nextUsed}, status = ${nextUsed >= Number(pack.total_sessions) ? 'exhausted' : 'active'} WHERE id = ${packageId}`;
-      return { ...pack, id: packageId, used_sessions: nextUsed };
-    };
-    // Devolverla a programada: se deshace lo que la marca había hecho —incluido
-    // el descuento del saldo— y la sesión vuelve a estar por delante, sin
-    // contar ni a favor ni en contra.
+    // No hay bolsa de clases (D-14): marcar solo registra el resultado; el ciclo las cuenta del calendario.
+    // Devolverla a programada retira la marca y la sesión vuelve a estar por delante.
     if (resultado === 'scheduled') {
-      let billing: SessionBillingNotice = sessionBillingNotice(null, 'returned');
-      if (current.package_debited && current.package_id) {
-        const [pack] = await transaction`SELECT id, label, total_sessions, used_sessions FROM session_packages WHERE id = ${current.package_id} FOR UPDATE`;
-        if (pack) {
-          await transaction`UPDATE session_packages SET used_sessions = GREATEST(0, used_sessions - 1), status = 'active' WHERE id = ${current.package_id}`;
-          billing = sessionBillingNotice({ ...pack, used_sessions: Math.max(0, Number(pack.used_sessions || 0) - 1) } as Record<string, unknown>, 'returned');
-        }
-      }
       const [devuelta] = await transaction`
-        UPDATE sessions SET status = 'scheduled', completion_percent = 0, package_id = null, package_debited = false,
+        UPDATE sessions SET status = 'scheduled', completion_percent = 0,
           completed_by_user_id = null, completion_recorded_at = null, updated_at = now()
         WHERE id = ${id} RETURNING *
       `;
-      return { ...devuelta, billing };
+      return devuelta;
     }
-    if (!completed && current.status === 'no_show' && !current.package_debited) {
-      return { ...current, billing: sessionBillingNotice(null, 'not_debited') };
-    }
-    if (!completed && current.package_debited && current.package_id) {
-      const [pack] = await transaction`SELECT id, label, total_sessions, used_sessions FROM session_packages WHERE id = ${current.package_id} FOR UPDATE`;
-      const billing = sessionBillingNotice(pack as Record<string, unknown>, 'debited');
-      const [updated] = await transaction`
-        UPDATE sessions SET status = 'no_show', completion_percent = 0,
-          completed_by_user_id = ${markedBy}, completion_recorded_at = now(), updated_at = now()
-        WHERE id = ${id} RETURNING *
-      `;
-      return { ...updated, billing };
-    }
-    if (completed && !current.package_debited) {
-      // El saldo es de cada quien, aunque pague otro. Antes se descontaba del
-      // bolsillo del pagador y, si dos personas suyas entrenaban el mismo día,
-      // sólo se descontaba una vez: se asumía una bolsa compartida.
-      //
-      // Con un paquete configurado por persona eso falseaba la métrica del
-      // segundo, que entrenaba y no veía bajar su saldo. Entrenar juntos no
-      // hace que consuman una sola clase: cada uno gasta una de las suyas.
-      //
-      // Lo que sigue siendo del pagador es el dinero, no las clases.
-      // Se gasta el saldo que caduca antes. Se compara contra el día de la
-      // clase, no contra hoy, para que marcarla tarde no cambie el ciclo que
-      // realmente consumió.
-      const pack = await descontarSaldo();
-      if (!pack) {
-        const [updated] = await transaction`
-          UPDATE sessions SET status = 'completed', completion_percent = ${completionPercent}, debited_group_id = ${grupo}, completed_by_user_id = ${markedBy}, completion_recorded_at = now(), updated_at = now()
-          WHERE id = ${id} RETURNING *
-        `;
-        return { ...updated, billing: sessionBillingNotice(null, 'not_debited') };
-      }
-      const billing = sessionBillingNotice(pack, 'debited');
-      const [updated] = await transaction`
-        UPDATE sessions SET status = 'completed', completion_percent = ${completionPercent}, package_id = ${pack.id}, package_debited = true, debited_group_id = ${grupo},
-          completed_by_user_id = ${markedBy}, completion_recorded_at = now(), updated_at = now()
-        WHERE id = ${id} RETURNING *
-      `;
-      return { ...updated, billing };
-    }
-    if (!completed) {
-      // No cumplió no crea una clase nueva ni la deja flotando: la clase se
-      // pierde y consume el saldo que correspondía al día en que ocurrió.
-      const pack = await descontarSaldo();
-      const billing = sessionBillingNotice(pack, 'debited');
-      const [updated] = await transaction`
-        UPDATE sessions SET status = 'no_show', completion_percent = 0,
-          package_id = ${pack?.id || null}, package_debited = ${Boolean(pack)}, debited_group_id = ${pack ? grupo : null},
-          completed_by_user_id = ${markedBy}, completion_recorded_at = now(), updated_at = now()
-        WHERE id = ${id} RETURNING *
-      `;
-      return { ...updated, billing };
-    }
-    let billing = sessionBillingNotice(null, 'not_debited');
-    if (current.package_debited && current.package_id) {
-      const [pack] = await transaction`SELECT id, label, total_sessions, used_sessions FROM session_packages WHERE id = ${current.package_id}`;
-      billing = sessionBillingNotice(pack as Record<string, unknown>, 'debited');
-    }
+    if (!completed && current.status === 'no_show') return current;
     const [updated] = await transaction`
-      UPDATE sessions SET status = 'completed', completion_percent = ${completionPercent},
+      UPDATE sessions SET status = ${completed ? 'completed' : 'no_show'}, completion_percent = ${completed ? completionPercent : 0},
         completed_by_user_id = ${markedBy}, completion_recorded_at = now(), updated_at = now()
       WHERE id = ${id} RETURNING *
     `;
-    return { ...updated, billing };
+    return updated;
 }
 
 app.post('/api/sessions/:id/complete', { preHandler: requireStaff }, async (request, reply) => {
@@ -7001,7 +5476,6 @@ app.get('/api/trainings/daily', { preHandler: requireStaff }, async request => {
   const { date } = dailyDateSchema.parse(request.query);
   return sql`
     SELECT c.id AS client_id, c.full_name, c.status, c.billing_model,
-      COALESCE((SELECT sum(total_sessions - used_sessions) FROM session_packages sp WHERE sp.client_id = c.id AND sp.status = 'active' AND (sp.expires_on IS NULL OR sp.expires_on >= current_date)), 0)::integer AS available_sessions,
       ${clasesDelCicloSql('c')} AS ciclo_clases,
       s.id AS session_id, s.status AS session_status, s.completion_percent, s.quick_logged,
       COALESCE(r.title, '') AS routine_title
@@ -7058,71 +5532,16 @@ app.post('/api/trainings/daily', { preHandler: requireStaff }, async (request, r
         AND sessions.quick_logged = true
         AND sessions.starts_at::date = ${input.date}::date
         AND NOT (sessions.client_id = ANY(${ownedIds}::uuid[]))
-      RETURNING sessions.id, sessions.package_id, sessions.package_debited
+      RETURNING sessions.id
     `;
-    // Devolver al paquete lo que se había descontado al marcar.
-    for (const session of removed) {
-      if (session.package_debited && session.package_id) {
-        await transaction`UPDATE session_packages SET used_sessions = GREATEST(0, used_sessions - 1), status = 'active' WHERE id = ${session.package_id}`;
-      }
-    }
     return { created, removed: removed.length };
   });
 
-  // El descuento del paquete reutiliza la misma ruta que completar una sesión
-  // desde la agenda, para que no haya dos maneras distintas de consumirlo.
+  // Se registra por la misma ruta que completar una sesión desde la agenda, para que no haya dos maneras de marcarla.
   for (const sessionId of result.created) await recordSessionCompliance(sessionId, auth.sub, auth.sub, 'completed', 100);
 
   return reply.code(201).send({ date: input.date, registrados: result.created.length, eliminados: result.removed });
 });
-
-const invoiceSchema = z.object({ clientId: z.string().uuid(), packageId: z.string().uuid().optional(), concept: z.string().min(2), amount: z.coerce.number().min(0), dueOn: z.string().date(), confirmDuplicate: z.boolean().optional() });
-const statementQuerySchema = z.object({ clientId: z.string().uuid(), from: z.string().date(), to: z.string().date() }).refine(value => value.from <= value.to, { message: 'La fecha inicial debe ser anterior a la fecha final' });
-const receivablesQuerySchema = z.object({ asOf: z.string().date().default(() => fechaDeNegocioPanama()) });
-
-async function accountStatementData(ownerId: string, query: z.infer<typeof statementQuerySchema>) {
-  const [client] = await sql`SELECT id, full_name, email, phone FROM clients WHERE id = ${query.clientId} AND owner_id = ${ownerId}`;
-  if (!client) return null;
-  const rows = await sql`
-    SELECT i.id, COALESCE(i.issued_on, i.created_at::date) AS issued_on, i.due_on,
-      COALESCE(i.invoice_number, 'EIL-' || upper(substr(i.id::text, 1, 8))) AS invoice_number,
-      i.concept, i.amount,
-      CASE WHEN i.source_system = 'zoho_invoice' THEN GREATEST(i.amount - i.balance, 0)
-        ELSE COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END) END AS paid_amount,
-      CASE WHEN i.source_system = 'zoho_invoice' THEN i.balance
-        ELSE GREATEST(i.amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END), 0) END AS balance_amount,
-      i.status,
-      CASE WHEN i.source_system = 'zoho_invoice' THEN 'Zoho' ELSE 'Eileen' END AS source_label
-    FROM invoices i JOIN clients c ON c.id = i.client_id
-    WHERE c.owner_id = ${ownerId} AND c.id = ${query.clientId} AND i.status <> 'void'
-      AND COALESCE(i.issued_on, i.created_at::date) >= ${query.from}::date
-      AND COALESCE(i.issued_on, i.created_at::date) <= ${query.to}::date
-    ORDER BY issued_on, i.created_at
-  `;
-  return { client, rows };
-}
-
-async function receivablesData(ownerId: string, asOf: string) {
-  const rows = await sql`
-    SELECT i.id, i.client_id, c.full_name, i.due_on,
-      COALESCE(i.invoice_number, 'EIL-' || upper(substr(i.id::text, 1, 8))) AS invoice_number,
-      i.concept, CASE WHEN i.source_system = 'zoho_invoice' THEN i.balance
-        ELSE GREATEST(i.amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END), 0) END AS balance_amount,
-      (${asOf}::date - i.due_on)::integer AS days_overdue,
-      CASE WHEN i.source_system = 'zoho_invoice' THEN 'Zoho' ELSE 'Eileen' END AS source_label
-    FROM invoices i JOIN clients c ON c.id = i.client_id
-    WHERE c.owner_id = ${ownerId} AND i.status <> 'void'
-      AND CASE WHEN i.source_system = 'zoho_invoice' THEN i.balance
-        ELSE GREATEST(i.amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END), 0) END > 0
-      AND COALESCE(i.issued_on, i.created_at::date) <= ${asOf}::date
-    ORDER BY days_overdue DESC, c.full_name
-  ` as unknown as Record<string, any>[];
-  return rows.map((row: Record<string, any>): Record<string, any> => {
-    const days = Number(row.days_overdue);
-    const aging = days <= 0 ? 'Por vencer' : days <= 30 ? '1-30 días' : days <= 60 ? '31-60 días' : days <= 90 ? '61-90 días' : 'Más de 90 días';
-    return { ...row, days_overdue: days, balance_amount: Number(row.balance_amount), aging };
-  });
-}
 
 // Enlaces de documento con NOMBRE de archivo (J-100): un PDF protegido se abría desde un blob y el visor del navegador lo guardaba con un nombre
 // aleatorio (UUID). Aquí se canjea, con la sesión, un boleto de corta vida (5 min) por una URL cuyo último tramo ES el nombre del archivo y que responde con
@@ -7193,53 +5612,23 @@ async function newBillingInvoicesAsLegacy(ownerId: string) {
   });
 }
 
+// Lista de facturas para el tablero y el expediente: las del módulo nuevo en la forma de siempre, más el historial anterior al inicio en limpio.
 app.get('/api/invoices', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
-  if (billingEngine.state === 'new') {
-    const history = await sql`
-      SELECT i.id, i.client_id, i.package_id, i.concept, i.amount, i.currency, i.due_on, i.status, i.payment_method, i.payment_reference, i.confirmed_at, i.created_at, i.source_system,
-        i.external_id, i.invoice_number, i.issued_on, i.subtotal, i.tax_total, i.balance, i.line_items, i.external_status, i.notes, i.external_updated_at, i.billing_period, i.auto_generated,
-        i.billed_for_client_id, c.full_name, beneficiario.full_name AS billed_for_name, false AS credit_invoice, 0 AS coverage_applied,
-        CASE WHEN i.source_system = 'zoho_invoice' THEN GREATEST(i.amount - i.balance, 0)
-          ELSE COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END) END AS paid_amount,
-        CASE WHEN i.source_system = 'zoho_invoice' THEN i.balance
-          ELSE GREATEST(i.amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END), 0) END AS balance_amount,
-        COALESCE(i.issued_on, i.due_on) AS coverage_start
-      FROM invoices i JOIN clients c ON c.id = i.client_id LEFT JOIN clients beneficiario ON beneficiario.id = COALESCE(i.billed_for_client_id, i.client_id)
-      WHERE c.owner_id = ${auth.sub} AND COALESCE(i.issued_on, i.due_on, i.created_at::date) < ${NEW_BILLING_CLEAN_START}::date ORDER BY i.created_at DESC`;
-    return [...(await newBillingInvoicesAsLegacy(auth.sub)), ...history];
-  }
-  // Sin source_payload: es el JSON crudo que devolvió Zoho por cada factura y
-  // no se necesita para la lista. line_items sí se devuelve: las facturas a
-  // crédito deben mostrar qué sesiones y qué cancelaciones se cobraron.
-  return sql`
-    SELECT i.id, i.client_id, i.package_id, i.concept, i.amount, i.currency, i.due_on, i.status,
-      i.payment_method, i.payment_reference, i.confirmed_at, i.created_at, i.source_system,
-      i.external_id, i.invoice_number, i.issued_on, i.subtotal, i.tax_total, i.balance, i.line_items,
-      i.external_status, i.notes, i.external_updated_at, i.billing_period, i.auto_generated,
-      i.billed_for_client_id, c.full_name,
-      beneficiario.full_name AS billed_for_name,
-      (i.source_system IS NULL AND COALESCE(beneficiario.payment_mode, c.payment_mode) = 'no_anticipado'
-        AND COALESCE(beneficiario.billing_model, c.billing_model) = 'monthly') AS credit_invoice,
-      (SELECT count(*)::int FROM invoice_coverage cov WHERE cov.invoice_id = i.id) AS coverage_applied,
+  const history = await sql`
+    SELECT i.id, i.client_id, i.package_id, i.concept, i.amount, i.currency, i.due_on, i.status, i.payment_method, i.payment_reference, i.confirmed_at, i.created_at, i.source_system,
+      i.external_id, i.invoice_number, i.issued_on, i.subtotal, i.tax_total, i.balance, i.line_items, i.external_status, i.notes, i.external_updated_at, i.billing_period, i.auto_generated,
+      i.billed_for_client_id, c.full_name, beneficiario.full_name AS billed_for_name, false AS credit_invoice, 0 AS coverage_applied,
       CASE WHEN i.source_system = 'zoho_invoice' THEN GREATEST(i.amount - i.balance, 0)
         ELSE COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END) END AS paid_amount,
       CASE WHEN i.source_system = 'zoho_invoice' THEN i.balance
         ELSE GREATEST(i.amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END), 0) END AS balance_amount,
-      -- La fecha desde la que corre la validez de un paquete: el pago real, no la
-      -- emisión. Un cobro de Zoho no tiene confirmed_at pero sí un pago en
-      -- invoice_payments, y anclar a la emisión dejaba el tope de 6 semanas en el
-      -- pasado. Misma fórmula que usa la cobertura para no separarse.
-      COALESCE((SELECT min(ip.paid_on) FROM payment_allocations pa JOIN invoice_payments ip ON ip.id = pa.payment_id WHERE pa.invoice_id = i.id), i.issued_on, i.due_on) AS coverage_start
-    FROM invoices i
-    JOIN clients c ON c.id = i.client_id
-    LEFT JOIN clients beneficiario ON beneficiario.id = COALESCE(i.billed_for_client_id, i.client_id)
-    WHERE c.owner_id = ${auth.sub} ORDER BY i.created_at DESC
-  `;
+      COALESCE(i.issued_on, i.due_on) AS coverage_start
+    FROM invoices i JOIN clients c ON c.id = i.client_id LEFT JOIN clients beneficiario ON beneficiario.id = COALESCE(i.billed_for_client_id, i.client_id)
+    WHERE c.owner_id = ${auth.sub} AND COALESCE(i.issued_on, i.due_on, i.created_at::date) < ${NEW_BILLING_CLEAN_START}::date ORDER BY i.created_at DESC`;
+  return [...(await newBillingInvoicesAsLegacy(auth.sub)), ...history];
 });
 
-
-// Cobros sin saldo de sesiones vinculado, para cerrar la migración.
 
 // Archivo (solo lectura): SOLO el historial de Zoho anterior al inicio en limpio (01-09-2026) (J-069: lo hecho en la app antes de septiembre no se muestra).
 // No escribe nada. Desde septiembre todo vive en Facturas y Cobros; lo que se haya olvidado se ingresa a mano allí.
@@ -7311,133 +5700,6 @@ app.get('/api/invoices/:id/pdf', { preHandler: requireAuth }, async (request, re
   `;
   return sendPdf(reply, await invoicePdf(invoice, payments), `factura-${invoice.invoice_number || String(invoice.id).slice(0, 8)}.pdf`);
 });
-app.get('/api/reports/account-statement.pdf', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const query = statementQuerySchema.parse(request.query); const report = await accountStatementData(auth.sub, query);
-  if (!report) return reply.code(404).send({ error: 'Cliente no encontrado' });
-  return sendPdf(reply, await accountStatementPdf(report.client, report.rows, query.from, query.to), `estado-de-cuenta-${query.from}-${query.to}.pdf`);
-});
-app.get('/api/reports/account-statement.csv', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const query = statementQuerySchema.parse(request.query); const report = await accountStatementData(auth.sub, query);
-  if (!report) return reply.code(404).send({ error: 'Cliente no encontrado' });
-  const lines = [['Fecha', 'Factura', 'Concepto', 'Facturado USD', 'Pagado USD', 'Saldo USD', 'Estado', 'Origen'].map(csvCell).join(','), ...report.rows.map(row => [csvDate(row.issued_on), row.invoice_number, row.concept, Number(row.amount).toFixed(2), Number(row.paid_amount).toFixed(2), Number(row.balance_amount).toFixed(2), row.status, row.source_label].map(csvCell).join(','))];
-  reply.header('Content-Type', 'text/csv; charset=utf-8'); reply.header('Content-Disposition', `attachment; filename="estado-de-cuenta-${query.from}-${query.to}.csv"`);
-  return `\uFEFF${lines.join('\n')}`;
-});
-app.get('/api/reports/accounts-receivable.pdf', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const { asOf } = receivablesQuerySchema.parse(request.query); const rows = await receivablesData(auth.sub, asOf);
-  return sendPdf(reply, await accountsReceivablePdf(rows, asOf), `cuentas-por-cobrar-${asOf}.pdf`);
-});
-app.get('/api/reports/accounts-receivable.csv', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const { asOf } = receivablesQuerySchema.parse(request.query); const rows = await receivablesData(auth.sub, asOf);
-  const lines = [['Cliente', 'Factura', 'Concepto', 'Vencimiento', 'Días vencidos', 'Antigüedad', 'Saldo USD', 'Origen'].map(csvCell).join(','), ...rows.map(row => [row.full_name, row.invoice_number, row.concept, csvDate(row.due_on), row.days_overdue, row.aging, Number(row.balance_amount).toFixed(2), row.source_label].map(csvCell).join(','))];
-  reply.header('Content-Type', 'text/csv; charset=utf-8'); reply.header('Content-Disposition', `attachment; filename="cuentas-por-cobrar-${asOf}.csv"`);
-  return `\uFEFF${lines.join('\n')}`;
-});
-// Un cobro de mensualidad fija además el precio mensual del cliente y le abre
-// membresía si no tenía. Antes no hacía ninguna de las dos cosas: la ficha
-// seguía marcando $0.00 y, peor, la generación recurrente exige precio mayor
-// que cero y membresía activa, así que ese cliente no se volvía a cobrar solo.
-const esMensualidad = (concepto: string) => /mensual/i.test(concepto);
-
-async function asentarMensualidad(clientId: string, ownerId: string, amount: number) {
-  await sql.begin(async transaction => {
-    const [client] = await transaction`SELECT id, billing_cutoff_day, standard_price FROM clients WHERE id = ${clientId} AND owner_id = ${ownerId} FOR UPDATE`;
-    if (!client) return;
-    // El precio del expediente sólo se fija cuando todavía no tiene uno. Una
-    // mensualidad a mano con otro monto cambia lo que se factura, no la ficha:
-    // para eso están «Cambiar monto» y «Corregir monto» en la línea.
-    if (Number(client.standard_price) > 0) return;
-    await transaction`UPDATE clients SET standard_price = ${amount}, billing_model = 'monthly', updated_at = now() WHERE id = ${clientId}`;
-    const [membresia] = await transaction`SELECT id FROM memberships WHERE client_id = ${clientId} AND status = 'active' LIMIT 1`;
-    if (membresia) await transaction`UPDATE memberships SET amount = ${amount} WHERE id = ${membresia.id}`;
-    else await transaction`INSERT INTO memberships (client_id, amount, renewal_day, status) VALUES (${clientId}, ${amount}, ${Number(client.billing_cutoff_day) || 1}, 'active')`;
-  });
-}
-
-// Mismo criterio que el generador automático: una mensualidad que ya existe
-// en el mes de vencimiento haría doble cobro si se crea otra a mano.
-async function mensualidadesDelMes(ownerId: string, clientId: string, dueOn: string) {
-  return sql`
-    SELECT i.id, i.concept, i.amount, i.status, i.due_on::text AS due_on
-    FROM invoices i
-    JOIN clients c ON c.id = i.client_id AND c.owner_id = ${ownerId}
-    WHERE COALESCE(i.billed_for_client_id, i.client_id) = ${clientId}::uuid
-      AND i.status <> 'void'
-      AND date_trunc('month', COALESCE(i.billing_period, i.issued_on, i.due_on))::date = date_trunc('month', ${dueOn}::date)::date
-      AND (i.auto_generated = true OR lower(i.concept) LIKE '%mensual%')
-    ORDER BY i.due_on DESC
-    LIMIT 5`;
-}
-
-app.post('/api/invoices', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const input = invoiceSchema.parse(request.body);
-  if (esMensualidad(input.concept) && !input.confirmDuplicate) {
-    const conflicts = await mensualidadesDelMes(auth.sub, input.clientId, input.dueOn);
-    if (conflicts.length) return reply.code(409).send({ error: 'Ya hay una mensualidad de este cliente en ese mes', code: 'duplicate_monthly', conflicts });
-  }
-  const [invoice] = await sql`INSERT INTO invoices (client_id, package_id, concept, amount, due_on) SELECT c.id, ${input.packageId || null}, ${input.concept}, ${input.amount}, ${input.dueOn} FROM clients c WHERE c.id = ${input.clientId} AND c.owner_id = ${auth.sub} AND c.service_mode <> 'demo' RETURNING *`;
-  if (!invoice) return reply.code(404).send({ error: 'Cliente no encontrado' });
-  if (esMensualidad(input.concept) && input.amount > 0) await asentarMensualidad(input.clientId, auth.sub, input.amount);
-  return reply.code(201).send(invoice);
-});
-const invoiceEditSchema = z.object({ concept: z.string().min(2).max(180), amount: z.coerce.number().min(0), dueOn: z.string().date() });
-
-
-
-// Corregir uno suelto, cuando el reparto en bloque no acierta.
-
-app.patch('/api/invoices/:id', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id); const input = invoiceEditSchema.parse(request.body);
-  const [invoice] = await sql`UPDATE invoices i SET concept = ${input.concept}, amount = ${input.amount}, due_on = ${input.dueOn} FROM clients c WHERE i.id = ${id} AND c.id = i.client_id AND c.owner_id = ${auth.sub} AND i.status = 'pending' AND i.source_system IS DISTINCT FROM 'zoho_invoice' RETURNING i.*`;
-  if (!invoice) return reply.code(404).send({ error: 'Solo se pueden editar cobros locales pendientes' });
-  return invoice;
-});
-app.delete('/api/invoices/:id', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const [invoice] = await sql`UPDATE invoices i SET status = 'void' FROM clients c WHERE i.id = ${id} AND c.id = i.client_id AND c.owner_id = ${auth.sub} AND i.status = 'pending' AND i.source_system IS DISTINCT FROM 'zoho_invoice' RETURNING i.*`;
-  if (!invoice) return reply.code(404).send({ error: 'Solo se pueden anular cobros locales pendientes' });
-  return { deleted: true, voided: true, invoice };
-});
-
-// ---------------------------------------------------------------------------
-// Cobertura: a quién cubre un cobro cuando el cobro no lo dice.
-//
-// Las facturas de Zoho llegan como llegan —una línea de $350 a nombre de quien
-// paga— y no hay forma de editarlas: sobre lo suyo manda Zoho. Esto permite
-// anotar por fuera que esos $350 son la mensualidad de dos personas, y abrirle
-// a cada una sus sesiones sin emitir un cobro nuevo ni tocar la factura.
-// ---------------------------------------------------------------------------
-
-// El mes que cubre un cobro. La mensualidad se paga por adelantado, así que lo
-// normal es que el pago del 28 de agosto cubra septiembre. Es sólo la
-// propuesta: Eileen elige el mes en la pantalla y manda lo que elija.
-function mesCubiertoPorDefecto(dueOn: Date | string): string {
-  // El ciclo va del cobro al corte siguiente, así que casi siempre pisa dos
-  // meses. Se etiqueta con aquel donde cae la mayor parte: se mira el punto
-  // medio, quince días después del cobro.
-  //
-  // Suponer "el mes que viene" era cierto sólo para los cortes de fin de mes.
-  // Con corte el día 1, un pago del 1 de septiembre cubre septiembre —hasta el
-  // 1 de octubre—, y la aplicación proponía octubre.
-  const dia = mediodiaEnPanama(dueOn);
-  const medio = new Date(dia);
-  medio.setUTCDate(medio.getUTCDate() + 15);
-  return new Date(Date.UTC(medio.getUTCFullYear(), medio.getUTCMonth(), 1)).toISOString().slice(0, 10);
-}
-
-// Del corte al corte siguiente. Es el período que de verdad cubre un cobro
-// mensual, y el que hay que enseñar: decir "octubre" cuando se cubre del 1 de
-// octubre al 1 de noviembre es cierto a medias, y con corte el día 1 no es
-// cierto en absoluto.
-function rangoDelCiclo(inicio: Date | string, fin: Date | string): string {
-  // dd-mm-yyyy para mostrar, consistente con el resto de la aplicación.
-  const formato = (fecha: Date | string) => {
-    const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Panama', year: 'numeric', month: '2-digit', day: '2-digit' })
-      .format(mediodiaEnPanama(fecha)).split('-');
-    return `${d}-${m}-${y}`;
-  };
-  return `${formato(inicio)} – ${formato(fin)}`;
-}
 
 // El corte que cierra el ciclo abierto en `inicio`: el del mismo mes si aún no
 // ha llegado, y si no el del siguiente.
@@ -7504,542 +5766,6 @@ function cicloDelCorteDesplazado(referencia: string | Date, diaDeCorte: number, 
   }
   return ciclo;
 }
-
-async function coberturaDeCobro(ownerId: string, invoiceId: string) {
-  const [invoice] = await sql`
-    SELECT i.id, i.client_id, i.billed_for_client_id, i.concept, i.amount, i.due_on, i.billing_period, i.status,
-      i.source_system, i.issued_on, c.full_name,
-      COALESCE((SELECT min(ip.paid_on) FROM payment_allocations pa JOIN invoice_payments ip ON ip.id = pa.payment_id WHERE pa.invoice_id = i.id), i.issued_on, i.due_on) AS coverage_start
-    FROM invoices i JOIN clients c ON c.id = i.client_id
-    WHERE i.id = ${invoiceId} AND c.owner_id = ${ownerId}
-  `;
-  if (!invoice) return null;
-  // El titular del cobro y todas las personas a su cargo. Quien paga suele
-  // entrenar también, así que entra en la lista como uno más.
-  const candidates = await sql`
-    SELECT c.id, c.full_name, c.status, c.billing_cutoff_day,
-      COALESCE(p.price, c.standard_price, 0) AS suggested_amount,
-      -- Autocompletar sesiones: la meta del perfil, el plan, y de último el saldo
-      -- mensual vigente del cliente (así los que vienen de Zoho sin meta ni plan
-      -- también autocompletan, con lo que de verdad tienen abierto).
-      COALESCE(c.monthly_session_target, p.sessions_included,
-        (SELECT sp.total_sessions FROM session_packages sp
-          WHERE sp.client_id = c.id AND sp.kind = 'monthly' AND sp.status = 'active'
-          ORDER BY sp.expires_on DESC NULLS LAST, sp.created_at DESC LIMIT 1),
-        0)::integer AS suggested_sessions,
-      p.name AS plan_name
-    FROM clients c
-    LEFT JOIN service_plans p ON p.id = c.plan_id
-    WHERE c.owner_id = ${ownerId}
-      AND (c.id = ${invoice.client_id} OR c.billing_responsible_client_id = ${invoice.client_id})
-      -- Sólo mensuales: un cliente de clase suelta no se cubre con mensualidad
-      -- aunque lo pague un titular mensual.
-      AND c.billing_model = 'monthly'
-    ORDER BY (c.id = ${invoice.client_id}) DESC, c.full_name
-  `;
-  const applied = await sql`
-    SELECT cov.id, cov.client_id, cov.amount, cov.billing_period, cov.package_id,
-      c.full_name, sp.total_sessions, sp.used_sessions, sp.expires_on
-    FROM invoice_coverage cov
-    JOIN clients c ON c.id = cov.client_id
-    LEFT JOIN session_packages sp ON sp.id = cov.package_id
-    WHERE cov.invoice_id = ${invoiceId}
-    ORDER BY c.full_name
-  `;
-  const periodoSugerido = mesCubiertoPorDefecto(invoice.billing_period || invoice.due_on);
-  return { invoice, candidates, applied, suggestedPeriod: periodoSugerido, coverageStart: invoice.coverage_start };
-}
-
-// El período exacto que cubriría un mes elegido, para un corte dado. Lo usa la
-// pantalla de cobertura: enseñar "octubre" sin decir hasta cuándo es lo que
-// llevó a pensar que un pago del 1 de septiembre cubría octubre.
-app.get('/api/billing/cycle', { preHandler: requireStaff }, async request => {
-  const query = z.object({ from: z.string().date(), cutoffDay: z.coerce.number().int().min(1).max(31) }).parse(request.query);
-  const inicio = mediodiaEnPanama(query.from);
-  const fin = corteSiguiente(inicio, query.cutoffDay);
-  return { from: inicio.toISOString().slice(0, 10), to: fin.toISOString().slice(0, 10), label: rangoDelCiclo(inicio, fin) };
-});
-
-app.get('/api/invoices/:id/coverage', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const datos = await coberturaDeCobro(auth.sub, id);
-  if (!datos) return reply.code(404).send({ error: 'Cobro no encontrado' });
-  return datos;
-});
-
-const coverageSchema = z.object({
-  billingPeriod: z.string().date(),
-  entries: z.array(z.object({
-    clientId: z.string().uuid(),
-    amount: z.coerce.number().min(0),
-    sessions: z.coerce.number().int().min(0)
-  })).min(1)
-});
-
-// Abre el saldo mensual de cada entrada y anota la cobertura del cobro. Lo
-// comparten el botón "Aplicar a mensualidades" y la apertura automática al
-// confirmar el pago de una mensualidad, para que los dos abran el saldo con la
-// misma regla y no se separen con el tiempo.
-async function abrirCobertura(
-  transaction: TransactionSql,
-  ownerId: string,
-  invoice: { id: string; client_id: string; coverage_start: string | Date | null; due_on?: string | Date | null },
-  periodo: string,
-  entries: { clientId: string; amount: number; sessions: number }[]
-): Promise<{ abiertos: { clientId: string; fullName: string; sessions: number; packageId: string | null }[] } | { error: string; code: number }> {
-  const abiertos: { clientId: string; fullName: string; sessions: number; packageId: string | null }[] = [];
-  for (const entry of entries) {
-    await lockBillingClient(transaction, entry.clientId);
-    const [cliente] = await transaction`
-      SELECT c.id, c.full_name, c.billing_cutoff_day, c.billing_model
-      FROM clients c
-      WHERE c.id = ${entry.clientId} AND c.owner_id = ${ownerId}
-        AND (c.id = ${invoice.client_id} OR c.billing_responsible_client_id = ${invoice.client_id})
-    `;
-    // Sólo el titular del cobro y su gente: cubrir a un tercero desde aquí
-    // sería mover dinero de un expediente a otro sin dejar rastro.
-    if (!cliente) return { error: 'Esa persona no depende de quien paga este cobro', code: 400 };
-    // Salvaguarda: un cliente que no es mensual NUNCA recibe saldo de
-    // mensualidad, aunque lo cubra un pagador mensual. Las clases sueltas no
-    // salen de una bolsa —la entrenadora cobra cada clase aparte y el
-    // cumplimiento se marca a mano—, así que abrirles una mensualidad las
-    // convertiría en algo que no son. Se salta sin dejar rastro.
-    if (cliente.billing_model !== 'monthly') continue;
-
-    let packageId: string | null = null;
-    let creado = false;
-    if (entry.sessions > 0) {
-      // El ciclo se ancla al día de corte del cliente, no a la fecha del pago:
-      // un pago del 17 con corte 15 cae en el ciclo 15→15, no 17→17. Se toma la
-      // fecha real del pago para saber en qué ciclo cae, y el corte fija las
-      // fronteras.
-      // El ciclo lo fija el corte de la factura, no el día en que se registró
-      // el pago. Un pago anticipado del día 2 para un corte 28 cubre 28→28,
-      // no 2→28 del mes siguiente.
-      const referencia = invoice.due_on || invoice.coverage_start || periodo;
-      const { inicio: inicioCiclo, vence } = cicloDelCorte(referencia, Number(cliente.billing_cutoff_day) || 1);
-      // Si esta persona ya tiene un saldo mensual vigente del ciclo (abierto al
-      // asignar el plan o por la generación), no se abre otro: se reusa y se le
-      // enlaza este cobro. Así el cobro de grupo no le duplica el saldo al
-      // titular que ya lo tenía por su plan.
-      const [vigente] = await transaction`
-        SELECT id FROM session_packages
-        WHERE client_id = ${cliente.id} AND kind = 'monthly' AND status = 'active'
-          AND expires_on IS NOT NULL AND expires_on > ${inicioCiclo}::date
-          -- No se reusa el saldo de OTRO cobro (p. ej. unas clases que la persona
-          -- pagó aparte): ése es suyo y este cobro de grupo debe abrir su
-          -- mensualidad familiar en paralelo. Sólo se reusa el del plan o la
-          -- generación (sin origen) o el de este mismo cobro.
-          AND (origin_invoice_id IS NULL OR origin_invoice_id = ${invoice.id})
-        ORDER BY expires_on DESC LIMIT 1
-      `;
-      if (vigente) {
-        packageId = vigente.id;
-        await transaction`
-          UPDATE session_packages SET origin_invoice_id = COALESCE(origin_invoice_id, ${invoice.id})
-          WHERE id = ${vigente.id}
-        `;
-      } else {
-        const [pack] = await transaction`
-          INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on, kind, purchased_on, origin_invoice_id, status)
-          VALUES (${cliente.id},
-            ${'Mensualidad · ' + rangoDelCiclo(inicioCiclo, vence)},
-            ${entry.sessions}, ${entry.amount}, ${vence}::date, 'monthly', ${inicioCiclo}::date, ${invoice.id}, 'active')
-          RETURNING id
-        `;
-        packageId = pack.id;
-        creado = true;
-        await cobrarClasesYaDadas(transaction, pack.id, cliente.id, vence, entry.sessions);
-      }
-    }
-    // El índice único de (cliente, período) es lo que hace inofensivo pulsar
-    // dos veces: la segunda no abre otro saldo, la deja como estaba.
-    const [cov] = await transaction`
-      INSERT INTO invoice_coverage (invoice_id, client_id, package_id, amount, billing_period)
-      VALUES (${invoice.id}, ${cliente.id}, ${packageId}, ${entry.amount}, ${periodo}::date)
-      ON CONFLICT (client_id, billing_period) DO NOTHING
-      RETURNING id
-    `;
-    if (!cov) {
-      // Ya hay una cobertura de (cliente, período). Puede ser de tres formas:
-      const [otra] = await transaction`
-        SELECT id, invoice_id, package_id FROM invoice_coverage
-        WHERE client_id = ${cliente.id} AND billing_period = ${periodo}::date
-      `;
-      const [vivo] = otra?.package_id
-        ? await transaction`SELECT id FROM session_packages WHERE id = ${otra.package_id} AND status <> 'cancelled'`
-        : [];
-      if (otra && String(otra.invoice_id) === String(invoice.id)) {
-        // (a) De ESTE mismo cobro: es un reintento. Si su saldo sigue vivo, el
-        // que acabamos de abrir sobra y se deshace. Si el saldo se había perdido
-        // (cobertura huérfana), se re-enlaza el nuevo para no dejarla sin saldo.
-        if (vivo) {
-          if (packageId && creado) await transaction`DELETE FROM session_packages WHERE id = ${packageId}`;
-          continue;
-        }
-        await transaction`UPDATE invoice_coverage SET package_id = ${packageId} WHERE id = ${otra.id}`;
-      }
-      // (b) De OTRO cobro (unas clases que pagó aparte): su mensualidad familiar
-      // es un saldo legítimo en paralelo y se conserva; el índice sólo impide
-      // registrar una segunda cobertura del período, no abrir el saldo.
-      abiertos.push({ clientId: cliente.id, fullName: cliente.full_name as string, sessions: entry.sessions, packageId });
-      continue;
-    }
-    abiertos.push({ clientId: cliente.id, fullName: cliente.full_name as string, sessions: entry.sessions, packageId });
-  }
-  return { abiertos };
-}
-
-app.post('/api/invoices/:id/coverage', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const input = coverageSchema.parse(request.body);
-  const [invoice] = await sql`
-    SELECT i.id, i.client_id, i.billed_for_client_id, i.auto_generated, i.amount, i.status, i.source_system, i.due_on,
-      COALESCE((SELECT min(ip.paid_on) FROM payment_allocations pa JOIN invoice_payments ip ON ip.id = pa.payment_id WHERE pa.invoice_id = i.id), i.issued_on, i.due_on) AS coverage_start
-    FROM invoices i JOIN clients c ON c.id = i.client_id
-    WHERE i.id = ${id} AND c.owner_id = ${auth.sub} AND i.status <> 'void'
-  `;
-  if (!invoice) return reply.code(404).send({ error: 'Cobro no encontrado' });
-  if (invoice.auto_generated && invoice.billed_for_client_id && (input.entries.length !== 1
-    || input.entries[0].clientId !== invoice.billed_for_client_id
-    || Math.abs(Number(input.entries[0].amount) - Number(invoice.amount)) > 0.01)) {
-    return reply.code(400).send({ error: 'Esta línea corresponde a una sola persona y debe aplicarse por el importe completo de la línea.' });
-  }
-  // El mes se guarda siempre por su día uno: es la unidad con la que compara
-  // la generación, y un día suelto la haría fallar por un día de diferencia.
-  const periodo = input.billingPeriod.slice(0, 8) + '01';
-
-  // Zoho sólo cubre septiembre. Es el puente de la migración: los pagos que
-  // entraron en agosto (que viven en Zoho) cubren la mensualidad de septiembre,
-  // y de ahí en adelante Zoho es sólo consulta. Octubre y los meses que siguen
-  // se cobran por la vía normal de la app —el cobro se emite en el corte y se
-  // confirma con el pago recibido aquí—. Cubrir octubre con un pago de Zoho
-  // dejaría ese mes "ya cubierto" y la generación no lo emitiría: la clienta se
-  // quedaría sin cobrar. Por eso se corta de plano.
-  if (invoice.source_system === 'zoho_invoice' && periodo > '2026-09-01') {
-    return reply.code(400).send({ error: 'Los cobros de Zoho solo cubren hasta septiembre 2026. Para octubre en adelante, el cobro se emite y se confirma con el pago recibido en la app.' });
-  }
-
-  const resultado = await sql.begin(async transaction => {
-    const abierta = await abrirCobertura(transaction, auth.sub, { id: invoice.id, client_id: invoice.client_id, coverage_start: invoice.coverage_start, due_on: invoice.due_on }, periodo, input.entries);
-    // Aplicar una mensualidad a un cobro de Zoho pendiente lo salda también, igual
-    // que en paquetes: cierra la deuda congelada de la migración sin paso extra.
-    if (!('error' in abierta)) await saldarCobroZohoPendiente(transaction, { id: invoice.id as string, source_system: invoice.source_system as string | null, status: invoice.status as string, coverage_start: invoice.coverage_start as string | Date | null });
-    return abierta;
-  });
-  if ('error' in resultado) return reply.code(resultado.code || 400).send({ error: resultado.error });
-  return reply.code(201).send({ applied: resultado.abiertos, ...(await coberturaDeCobro(auth.sub, id)) });
-});
-
-app.delete('/api/invoices/:id/coverage/:coverageId', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const params = request.params as { id: string; coverageId: string };
-  const id = z.string().uuid().parse(params.id);
-  const coverageId = z.string().uuid().parse(params.coverageId);
-  const resultado = await sql.begin(async transaction => {
-    const [cov] = await transaction`
-      SELECT cov.id, cov.package_id, c.full_name
-      FROM invoice_coverage cov
-      JOIN clients c ON c.id = cov.client_id
-      WHERE cov.id = ${coverageId} AND cov.invoice_id = ${id} AND c.owner_id = ${auth.sub}
-      FOR UPDATE OF cov
-    `;
-    if (!cov) return { error: 'Cobertura no encontrada', code: 404 };
-    // El saldo se va con la cobertura, pero sólo si nadie lo usó. Con clases
-    // ya dadas encima, borrarlo dejaría a esas clases sin de dónde salieron.
-    let saldoBorrado = false;
-    if (cov.package_id) {
-      const [pack] = await transaction`SELECT id, used_sessions FROM session_packages WHERE id = ${cov.package_id} FOR UPDATE`;
-      if (pack && Number(pack.used_sessions) === 0) {
-        await transaction`DELETE FROM session_packages WHERE id = ${pack.id}`;
-        saldoBorrado = true;
-      }
-    }
-    await transaction`DELETE FROM invoice_coverage WHERE id = ${coverageId}`;
-    return { deleted: true, saldoBorrado, fullName: cov.full_name };
-  });
-  if ('error' in resultado) return reply.code(resultado.code || 400).send({ error: resultado.error });
-  return resultado;
-});
-
-// Zoho ya no sincroniza: un cobro suyo que se pagó DESPUÉS de la migración quedó
-// congelado en 'pendiente', y un cobro de Zoho no tiene "Confirmar pago" (mientras
-// vivió Zoho, sobre eso mandaba Zoho). Aplicarlo a un paquete o mensualidad es la
-// señal de que el dinero entró, así que se salda aquí mismo —transparente para la
-// entrenadora, sin un paso extra—. Sólo cobros de Zoho pendientes; los locales
-// tienen su propio "Confirmar pago". No toca el ingreso en finanzas: ese ya vino
-// con la migración (invoice_payments), y aquí sólo se cierra la deuda.
-// Postgres devuelve las fechas como Date, y String(Date) da "Thu Sep 24 2026…",
-// no ISO: al recortar a 10 caracteres queda "Thu Sep 24" (sin año) y Postgres lo
-// malinterpreta —de ahí paquetes "comprados en 2001". Se formatea sin ambigüedad.
-function soloFecha(valor: string | Date | null): string | null {
-  if (valor == null) return null;
-  return valor instanceof Date ? valor.toISOString().slice(0, 10) : String(valor).slice(0, 10);
-}
-
-async function saldarCobroZohoPendiente(transaction: TransactionSql, invoice: { id: string; source_system: string | null; status: string; coverage_start: string | Date | null }) {
-  if (invoice.source_system !== 'zoho_invoice' || invoice.status !== 'pending') return false;
-  await transaction`
-    UPDATE invoices SET status = 'confirmed', balance = 0,
-      confirmed_at = COALESCE(confirmed_at, ${`${soloFecha(invoice.coverage_start)}T12:00:00-05:00`}::timestamptz)
-    WHERE id = ${invoice.id}
-  `;
-  return true;
-}
-
-// Aplicar un cobro ya pagado a un paquete de clases. La cobertura mensual abre
-// saldos de mensualidad; esto abre uno de tipo 'package' —N clases con su propia
-// validez— sin emitir una factura nueva, para el caso de un pago que entró por
-// Zoho o a mano y que no es una mensualidad. Se liga por invoice.package_id: así
-// no se cobra de nuevo (el ingreso sigue siendo el del cobro) y no se puede
-// aplicar dos veces al mismo cobro.
-//
-// Regla de validez: un paquete no dura más de 6 semanas desde el pago; el
-// frontend avisa si se pasa del mes, y aquí se corta de plano lo que pase de las
-// 6 semanas, que es lo que no debe ocurrir de ninguna manera.
-const SEIS_SEMANAS_DIAS = 42;
-const packageFromInvoiceSchema = z.object({
-  totalSessions: z.coerce.number().int().positive(),
-  expiresOn: z.string().date()
-});
-app.post('/api/invoices/:id/package', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const input = packageFromInvoiceSchema.parse(request.body);
-  const resultado = await sql.begin(async transaction => {
-    const [invoice] = await transaction`
-      SELECT i.id, i.client_id, COALESCE(i.billed_for_client_id, i.client_id) AS billed_for_client_id,
-        i.amount, i.package_id, i.status, i.source_system,
-        beneficiario.billing_model, c.payment_mode,
-        COALESCE((SELECT min(ip.paid_on) FROM payment_allocations pa JOIN invoice_payments ip ON ip.id = pa.payment_id WHERE pa.invoice_id = i.id), i.issued_on, i.due_on) AS coverage_start
-      FROM invoices i
-      JOIN clients c ON c.id = i.client_id
-      JOIN clients beneficiario ON beneficiario.id = COALESCE(i.billed_for_client_id, i.client_id)
-      WHERE i.id = ${id} AND c.owner_id = ${auth.sub} AND i.status <> 'void'
-      FOR UPDATE OF i
-    `;
-    if (!invoice) return { error: 'Cobro no encontrado', code: 404 };
-    if (invoice.package_id) return { error: 'Este cobro ya tiene un paquete ligado.', code: 409 };
-    if (invoice.billing_model !== 'package') {
-      return { error: 'Este cobro no corresponde a un plan de paquete.', code: 409 };
-    }
-    const destinatarioId = invoice.billed_for_client_id as string;
-    await lockBillingClient(transaction, destinatarioId);
-    // Las clases del paquete cuelgan del día del pago: es cuando el cliente lo
-    // compró, y desde ahí corre su validez.
-    const inicio = mediodiaEnPanama(invoice.coverage_start || new Date());
-    const expira = mediodiaEnPanama(input.expiresOn);
-    if (expira < inicio) return { error: 'La validez no puede ser anterior a la fecha del pago.', code: 400 };
-    const tope = new Date(inicio); tope.setDate(tope.getDate() + SEIS_SEMANAS_DIAS);
-    if (expira > tope) return { error: 'Un paquete de clases no puede durar más de 6 semanas desde el pago.', code: 400 };
-    const [pack] = await transaction`
-      INSERT INTO session_packages (client_id, label, total_sessions, amount, expires_on, kind, purchased_on, origin_invoice_id, status)
-      VALUES (${destinatarioId}, ${`Paquete ${input.totalSessions} sesiones`}, ${input.totalSessions}, ${invoice.amount},
-        ${input.expiresOn}::date, 'package', ${soloFecha(invoice.coverage_start)}::date, ${id}, 'active')
-      RETURNING id, total_sessions, expires_on
-    `;
-    await transaction`UPDATE invoices SET package_id = ${pack.id} WHERE id = ${id}`;
-    const saldado = await saldarCobroZohoPendiente(transaction, { id: invoice.id as string, source_system: invoice.source_system as string | null, status: invoice.status as string, coverage_start: invoice.coverage_start as string | Date | null });
-    return { package: pack, saldado };
-  });
-  if ('error' in resultado) return reply.code(resultado.code || 400).send({ error: resultado.error });
-  return reply.code(201).send(resultado);
-});
-
-// Borrado definitivo, para cobros que nunca debieron existir: pruebas,
-// duplicados por error. Anular deja constancia de una transacción real; un
-// cobro de prueba no lo es y no tiene por qué ensuciar la contabilidad para
-// siempre.
-//
-// Se permite sólo si nada de dinero llegó a moverse: cobro local (Zoho manda
-// sobre lo suyo), sin pagos registrados y sin notas de crédito. Con un pago
-// encima, borrarlo escondería dinero recibido, y eso sí es un agujero.
-app.delete('/api/invoices/:id/permanent', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  // Misma trampa que arriba: "false" como cadena sería true con coerce.
-  const forzar = (request.query as { force?: string }).force === 'true';
-
-  const resultado = await sql.begin(async transaction => {
-    const [invoice] = await transaction`
-      SELECT i.* FROM invoices i JOIN clients c ON c.id = i.client_id
-      WHERE i.id = ${id} AND c.owner_id = ${auth.sub} FOR UPDATE OF i
-    `;
-    if (!invoice) return { error: 'Cobro no encontrado', code: 404 };
-    if (invoice.source_system === 'zoho_invoice') return { error: 'Los cobros de Zoho no se borran desde aquí: Zoho es su fuente', code: 409 };
-    // Un cobro ya pagado sólo se borra si se pide a conciencia: se lleva por
-    // delante el pago, y con él el ingreso que figura en finanzas. Antes esto
-    // era un callejón sin salida —el mensaje mandaba a "editar el pago
-    // primero", pero editarlo no lo borra— y un cobro de prueba confirmado por
-    // error se quedaba para siempre.
-    // payment_allocations tiene clave primaria compuesta y no columna id.
-    const pagos = await transaction`SELECT payment_id, amount FROM payment_allocations WHERE invoice_id = ${id}`;
-    if (pagos.length && !forzar) {
-      return { error: 'Este cobro tiene un pago registrado. Bórralo con la opción de borrado definitivo si de verdad quieres quitarlo', code: 409 };
-    }
-    if (invoice.status === 'confirmed' && !forzar) {
-      return { error: 'Este cobro está confirmado como pagado. Usa el borrado definitivo si de verdad quieres quitarlo', code: 409 };
-    }
-
-    let pagosBorrados = 0;
-    for (const asignacion of pagos) {
-      // Si ese pago cubre además otros cobros, no se toca: sería un movimiento
-      // de banco real y recortarlo aquí falsearía los otros cobros. Se dice y
-      // se para, en vez de arreglarlo por dentro a ojo.
-      const [otra] = await transaction`
-        SELECT invoice_id FROM payment_allocations
-        WHERE payment_id = ${asignacion.payment_id} AND invoice_id <> ${id} LIMIT 1
-      `;
-      if (otra) return { error: 'El pago de este cobro cubre también otros cobros. Sepáralos antes de borrarlo', code: 409 };
-      // Las asignaciones caen en cascada con el pago.
-      await transaction`DELETE FROM invoice_payments WHERE id = ${asignacion.payment_id}`;
-      pagosBorrados += 1;
-    }
-
-    // Si el cobro creó un saldo de sesiones y nadie lo usó, se va con él: era
-    // parte del mismo error. Si ya se consumieron sesiones, el saldo se queda.
-    let saldoBorrado = false;
-    if (invoice.package_id) {
-      const [pack] = await transaction`SELECT id, used_sessions FROM session_packages WHERE id = ${invoice.package_id} FOR UPDATE`;
-      if (pack && Number(pack.used_sessions) === 0) {
-        await transaction`DELETE FROM session_packages WHERE id = ${pack.id}`;
-        saldoBorrado = true;
-      }
-    }
-    await transaction`DELETE FROM invoices WHERE id = ${id}`;
-    return { deleted: true, saldoBorrado, pagosBorrados, concept: invoice.concept as string, error: undefined as string | undefined, code: 0 };
-  });
-
-  if (resultado.error) return reply.code(resultado.code || 400).send({ error: resultado.error });
-  return { deleted: true, saldoBorrado: resultado.saldoBorrado, pagosBorrados: resultado.pagosBorrados, concept: resultado.concept };
-});
-
-const paymentSchema = z.object({ method: z.enum(['Efectivo', 'Yappy', 'Transferencia bancaria', 'Tarjeta', 'Otro']), reference: z.string().max(160).optional(), paidOn: z.string().date(), amount: z.coerce.number().min(0).optional() });
-async function saveNativeInvoicePayment(ownerId: string, id: string, input: z.infer<typeof paymentSchema>) {
-  return sql.begin(async transaction => {
-    // El estado antes de cobrar: la apertura automática del saldo mensual sólo
-    // corre cuando el cobro pasa de pendiente a pagado, no al editar un pago
-    // que ya estaba registrado (ahí ella ya pudo haber ajustado la cobertura).
-    const [previo] = await transaction`
-      SELECT i.status, i.package_id, i.billing_period, i.due_on, i.amount,
-        COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), 0) AS paid_amount,
-        COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa JOIN invoice_payments ip ON ip.id = pa.payment_id
-          WHERE pa.invoice_id = i.id AND ip.source_system = 'eileen'), 0) AS native_paid_amount,
-        c.billing_model
-      FROM invoices i JOIN clients c ON c.id = i.client_id
-      WHERE i.id = ${id} AND c.owner_id = ${ownerId} AND i.source_system IS DISTINCT FROM 'zoho_invoice'
-      FOR UPDATE OF i
-    `;
-    if (!previo) return null;
-    const invoiceAmount = Number(previo.amount);
-    const paidAmount = input.amount === undefined
-      ? (Number(previo.native_paid_amount) > 0 ? Number(previo.native_paid_amount) : invoiceAmount)
-      : Number(input.amount);
-    if (paidAmount > invoiceAmount + 0.01) throw new Error('El pago no puede superar el monto de la factura');
-    const complete = paidAmount >= invoiceAmount - 0.01;
-    const remaining = complete ? 0 : Math.max(0, invoiceAmount - paidAmount);
-    const [invoice] = await transaction`
-      UPDATE invoices i SET status = ${complete ? 'confirmed' : 'pending'}, payment_method = ${input.method}, payment_reference = ${input.reference || null},
-        confirmed_at = ${complete ? `${input.paidOn}T12:00:00-05:00` : null}, balance = ${remaining}
-      FROM clients c WHERE i.id = ${id} AND c.id = i.client_id AND c.owner_id = ${ownerId} AND i.source_system IS DISTINCT FROM 'zoho_invoice'
-      RETURNING i.*
-    `;
-    if (!invoice) return null;
-    const externalId = `eileen-payment:${id}`;
-    const [payment] = await transaction`
-      INSERT INTO invoice_payments (client_id, source_system, external_id, payment_number, amount, paid_on, method, reference)
-      VALUES (${invoice.client_id}, 'eileen', ${externalId}, ${invoice.invoice_number || null}, ${paidAmount}, ${input.paidOn}, ${input.method}, ${input.reference || null})
-      ON CONFLICT (source_system, external_id) DO UPDATE SET amount = EXCLUDED.amount, paid_on = EXCLUDED.paid_on, method = EXCLUDED.method, reference = EXCLUDED.reference, updated_at = now()
-      RETURNING *
-    `;
-    await transaction`INSERT INTO payment_allocations (payment_id, invoice_id, amount) VALUES (${payment.id}, ${invoice.id}, ${paidAmount}) ON CONFLICT (payment_id, invoice_id) DO UPDATE SET amount = EXCLUDED.amount`;
-    // Un paquete ligado nace dormido y el pago lo despierta. Se devuelve lo que
-    // de verdad se activó —sólo si estaba pendiente, no al reconfirmar— para
-    // avisar a la entrenadora de que sus sesiones ya están disponibles.
-    let paqueteActivado: { kind: string; sessions: number } | null = null;
-    if (invoice.package_id) {
-      // Un paquete de clases empieza a correr su validez DESDE el pago: se
-      // reinicia el reloj a la fecha del pago + los días de validez del plan del
-      // cliente (si no hay plan, el tope de uso). Así, si un paquete se agota o
-      // vence y el cliente vuelve a pagar, sus semanas arrancan de cero desde ese
-      // nuevo pago. La mensualidad no se toca aquí: su ciclo lo fija el corte.
-      const [activado] = await transaction`
-        UPDATE session_packages sp SET status = 'active',
-          purchased_on = CASE WHEN sp.kind = 'package' THEN ${input.paidOn}::date ELSE sp.purchased_on END,
-          expires_on = CASE WHEN sp.kind = 'package'
-            THEN ${input.paidOn}::date + COALESCE(
-              (SELECT pl.validity_days FROM clients c LEFT JOIN service_plans pl ON pl.id = c.plan_id WHERE c.id = sp.client_id),
-              ${DIAS_USO_PAQUETE})::int
-            ELSE sp.expires_on END
-        WHERE sp.id = ${invoice.package_id} AND sp.status = 'pending'
-        RETURNING kind, total_sessions`;
-      if (activado) paqueteActivado = { kind: activado.kind as string, sessions: Number(activado.total_sessions) };
-    }
-
-    // Confirmar el pago de una mensualidad abre solo el saldo del ciclo, para
-    // el titular y su gente, con las sesiones del plan de cada uno: el paso que
-    // antes había que dar aparte en "Aplicar a mensualidades". Sólo mensualidad
-    // (cliente mensual y cobro sin paquete por sesiones ligado). Idempotente por
-    // el índice (cliente, período), así que no duplica lo ya cubierto. Se
-    // devuelve lo abierto para avisar a la entrenadora, que puede ajustarlo.
-    let coberturaAutomatica: { clientId: string; fullName: string; sessions: number; packageId: string | null }[] = [];
-    if (previo.status === 'pending' && previo.billing_model === 'monthly' && !previo.package_id) {
-      const periodo = String(mesCubiertoPorDefecto(previo.billing_period || previo.due_on)).slice(0, 8) + '01';
-      const candidatos = await transaction`
-        SELECT c.id,
-          COALESCE(p.price, c.standard_price, 0) AS suggested_amount,
-          COALESCE(c.monthly_session_target, p.sessions_included, 0)::integer AS suggested_sessions
-        FROM clients c LEFT JOIN service_plans p ON p.id = c.plan_id
-        WHERE c.owner_id = ${ownerId}
-          AND (c.id = ${invoice.client_id} OR c.billing_responsible_client_id = ${invoice.client_id})
-          -- Sólo mensuales: un dependiente de clase suelta no recibe mensualidad.
-          AND c.billing_model = 'monthly'
-          -- Ni a quien ya tiene el saldo del ciclo: la generación recurrente
-          -- abre el saldo mensual sin dejar fila en invoice_coverage, así que
-          -- el índice (cliente, período) no lo frenaría y saldría doble. Se
-          -- usa el mismo guard que la generación: un paquete mensual vigente.
-          AND NOT EXISTS (
-            SELECT 1 FROM session_packages sp
-            WHERE sp.client_id = c.id AND sp.kind = 'monthly' AND sp.status = 'active'
-              -- Estricto (>): un saldo que vence justo el día del pago (fin del
-              -- ciclo anterior) no bloquea el del ciclo nuevo. Mismo criterio que
-              -- la generación y la asignación de plan.
-              AND sp.expires_on IS NOT NULL AND sp.expires_on > ${input.paidOn}::date
-              -- Sólo cuenta como "ya cubierto" el saldo del plan/generación (sin
-              -- origen), el de este mismo cobro, o el de un cobro AUTOMÁTICO: si
-              -- la generación ya le abrió el saldo del ciclo, un cobro manual que
-              -- alguien registre aparte NO debe abrir un segundo (el duplicado de
-              -- Sally/Julieta). El saldo de OTRO cobro manual (clases pagadas
-              -- aparte) sí puede convivir con su mensualidad familiar.
-              AND (sp.origin_invoice_id IS NULL OR sp.origin_invoice_id = ${invoice.id}
-                OR EXISTS (SELECT 1 FROM invoices ai WHERE ai.id = sp.origin_invoice_id AND ai.auto_generated = true))
-          )
-      `;
-      const entries = candidatos
-        .filter(fila => Number(fila.suggested_sessions) > 0)
-        .map(fila => ({ clientId: fila.id as string, amount: Number(fila.suggested_amount), sessions: Number(fila.suggested_sessions) }));
-      if (entries.length) {
-        const res = await abrirCobertura(transaction, ownerId, { id: invoice.id, client_id: invoice.client_id, coverage_start: input.paidOn, due_on: invoice.due_on }, periodo, entries);
-        if (!('error' in res)) coberturaAutomatica = res.abiertos;
-      }
-    }
-    return { invoice, payment, coberturaAutomatica, paqueteActivado };
-  });
-}
-app.post('/api/invoices/:id/confirm', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id); const input = paymentSchema.parse(request.body);
-  const result = await saveNativeInvoicePayment(auth.sub, id, input);
-  if (!result) return reply.code(404).send({ error: 'Cobro local no encontrado' });
-  return { ...result.invoice, coberturaAutomatica: result.coberturaAutomatica, paqueteActivado: result.paqueteActivado };
-});
-app.patch('/api/invoices/:id/payment', { preHandler: requireStaff }, async (request, reply) => {
-  const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id); const input = paymentSchema.parse(request.body);
-  const result = await saveNativeInvoicePayment(auth.sub, id, input);
-  if (!result) return reply.code(404).send({ error: 'Pago local no encontrado' });
-  return result;
-});
 
 // ── Panel de finanzas ─────────────────────────────────────────────────────
 // Ingresos contra gastos, mes a mes.
@@ -8858,11 +6584,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
     if (!client) return reply.code(404).send({ error: 'Portal de cliente no encontrado' });
     if (client.service_mode === 'demo') return [];
     const sessions = await sql`SELECT starts_at, duration_minutes FROM sessions WHERE client_id = ${client.id} AND status = 'scheduled' AND NOT COALESCE(paused_hold, false) AND starts_at BETWEEN now() AND now() + ${`${sessionHours} hours`}::interval ORDER BY starts_at`;
-    const invoices = billingEngine.state === 'new'
-      ? await openNewInvoiceNotices(client.owner_id as string, paymentDays, client.id as string)
-      : await sql`SELECT due_on, amount, concept,
-      GREATEST(amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = invoices.id), CASE WHEN status = 'confirmed' THEN amount ELSE 0 END), 0) AS balance
-      FROM invoices WHERE client_id = ${client.id} AND status = 'pending' AND source_system IS DISTINCT FROM 'zoho_invoice' AND due_on <= current_date + (${paymentDays})::integer ORDER BY due_on`;
+    const invoices = await openNewInvoiceNotices(client.owner_id as string, paymentDays, client.id as string);
     return [
       ...sessions.map(session => ({ type: 'session', title: 'Próximo entrenamiento', body: `Tienes una sesión el ${new Date(session.starts_at).toLocaleString('es-PA', { timeZone: 'America/Panama' })}.`, scheduledFor: session.starts_at })),
       ...invoices.map(invoice => ({ type: 'payment', title: 'Recordatorio de pago', body: `${invoice.concept}: $${Number(invoice.balance).toFixed(2)} pendientes de $${Number(invoice.amount).toFixed(2)} · vence ${invoice.due_on}.`, scheduledFor: invoice.due_on }))
@@ -8872,24 +6594,11 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
     SELECT s.starts_at, c.full_name FROM sessions s JOIN clients c ON c.id = s.client_id
     WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'demo' AND s.status = 'scheduled' AND NOT COALESCE(s.paused_hold, false) AND s.starts_at BETWEEN now() AND now() + ${`${sessionHours} hours`}::interval ORDER BY s.starts_at
   `;
-  const invoices = billingEngine.state === 'new' ? await openNewInvoiceNotices(auth.sub, paymentDays) : await sql`
-    SELECT i.due_on, i.amount, i.concept, c.full_name,
-      GREATEST(i.amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END), 0) AS balance,
-      (i.due_on < current_date) AS atrasada,
-      (current_date - i.due_on) AS dias_atraso
-    FROM invoices i JOIN clients c ON c.id = i.client_id
-    WHERE c.owner_id = ${auth.sub} AND i.status = 'pending'
-      -- Un cliente en pausa no debe generar aviso de pago: no está entrenando.
-      AND c.status <> 'paused'
-      -- Las facturas de Zoho son sólo consulta de la migración: no se cobran por
-      -- la app, así que no deben generar avisos de pago.
-      AND i.source_system IS DISTINCT FROM 'zoho_invoice'
-      AND i.due_on <= current_date + (${paymentDays})::integer ORDER BY i.due_on
-  `;
+  const invoices = await openNewInvoiceNotices(auth.sub, paymentDays);
   // Clases cuya hora ya pasó y siguen sin resolverse. Una sesión que se quedó
   // en 'programada' después de su hora no dice nada: ni que se dio, ni que se
   // perdió, ni que se canceló. Y el cumplimiento del cliente la cuenta como
-  // incumplida en cuanto vence su saldo, sin que nadie lo haya decidido.
+  // incumplida, sin que nadie lo haya decidido.
   //
   // Se miran sólo los últimos siete días: más atrás es historial que ya no se
   // va a marcar de memoria, y una lista infinita no se revisa nunca.
@@ -9109,26 +6818,6 @@ async function dispatchReminders() {
     `,
     sql<ReminderCandidate[]>`
       SELECT u.id AS user_id, 'payment' AS kind, i.id AS reference_id, u.role, c.full_name,
-        i.due_on, i.amount, i.concept,
-        GREATEST(i.amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = i.id), CASE WHEN i.status = 'confirmed' THEN i.amount ELSE 0 END), 0) AS balance
-      FROM notification_preferences np
-      JOIN users u ON u.id = np.user_id AND u.active = true
-      JOIN clients c ON (u.role = 'client' AND c.portal_user_id = u.id)
-        OR (u.role IN ('admin', 'trainer', 'superadmin') AND c.owner_id = u.id)
-      JOIN invoices i ON i.client_id = c.id
-      WHERE np.browser_enabled = true AND i.status = 'pending'
-        AND c.service_mode <> 'demo'
-        -- Tras el corte (estado new) las facturas del sistema anterior ya no generan recordatorios: lo hacen las nuevas (consulta siguiente).
-        AND ${billingEngine.state === 'new' ? sql`false` : sql`true`}
-        AND i.due_on BETWEEN current_date - 30 AND current_date + np.payment_reminder_days
-        AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id AND ps.active = true)
-        AND NOT EXISTS (
-          SELECT 1 FROM notification_deliveries nd
-          WHERE nd.user_id = u.id AND nd.kind = 'payment' AND nd.reference_id = i.id
-      )
-    `,
-    sql<ReminderCandidate[]>`
-      SELECT u.id AS user_id, 'payment' AS kind, i.id AS reference_id, u.role, c.full_name,
         i.due_on, i.total AS amount, ('FAC-' || lpad(i.number::text, 4, '0')) AS concept,
         GREATEST(i.total - COALESCE((SELECT sum(a.amount) FROM billing_payment_applications a WHERE a.invoice_id = i.id AND a.reversed_at IS NULL), 0), 0) AS balance
       FROM notification_preferences np
@@ -9136,7 +6825,7 @@ async function dispatchReminders() {
       JOIN clients c ON (u.role = 'client' AND c.portal_user_id = u.id)
         OR (u.role IN ('admin', 'trainer', 'superadmin') AND c.owner_id = u.id)
       JOIN billing_invoices i ON i.payer_client_id = c.id
-      WHERE ${billingEngine.state === 'new' ? sql`true` : sql`false`} AND np.browser_enabled = true AND i.status IN ('pendiente', 'parcial') AND c.status <> 'paused' AND c.service_mode <> 'demo'
+      WHERE np.browser_enabled = true AND i.status IN ('pendiente', 'parcial') AND c.status <> 'paused' AND c.service_mode <> 'demo'
         AND i.due_on BETWEEN current_date - 30 AND current_date + np.payment_reminder_days
         AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id AND ps.active = true)
         AND NOT EXISTS (
@@ -9234,12 +6923,12 @@ async function dispatchReminders() {
       : reminder.kind === 'payment'
       ? {
           title: isClient ? 'Recordatorio de pago' : `Pago de ${reminder.full_name}`,
-          body: `${reminder.concept}: $${Number(reminder.balance).toFixed(2)} pendientes de $${Number(reminder.amount).toFixed(2)} · vence ${reminder.due_on}.`,
+          body: `${reminder.concept}: $${Number(reminder.balance).toFixed(2)} pendientes de $${Number(reminder.amount).toFixed(2)} · vence ${fechaDmy(reminder.due_on)}.`,
           url: new URL(isClient ? '/#portal-billing' : '/#billing', config.APP_URL).toString()
         }
       : {
           title: `Pausa por finalizar · ${reminder.full_name}`,
-          body: `La pausa del paquete termina el ${reminder.ends_on}. Revisa si debes reactivar su agenda.`,
+          body: `La pausa termina el ${fechaDmy(reminder.ends_on)}. Revisa si debes reactivar su agenda.`,
           url: new URL('/#clients', config.APP_URL).toString()
         };
     if (!(await sendPushToUser(reminder.user_id, payload))) {
@@ -9351,7 +7040,7 @@ async function portalDemoSummary(client: Record<string, any>) {
       demo_routines_used: total, demo_days_remaining: daysRemaining, demo_ended: ended, whatsapp_url: whatsappUrl
     },
     routines: numbered, routineHistory, routineCompletions, routineExerciseCompletions, exercises,
-    sessions: [], complianceSessions: [], busySlots: [], assessments: [], travel: [], invoices: [], packages: [], credits: [], weightLogs: [],
+    sessions: [], complianceSessions: [], busySlots: [], assessments: [], travel: [], invoices: [], weightLogs: [],
     billingNotice: null, contracts, demo: true
   };
 }
@@ -9407,19 +7096,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
     SELECT id, starts_on::text AS starts_on, ends_on::text AS ends_on, destination
     FROM client_travel WHERE client_id = ${client.id} AND COALESCE(ends_on, DATE '9999-12-31') >= (now() AT TIME ZONE 'America/Panama')::date - 60
     ORDER BY starts_on`;
-  const [invoices, routines, sessions, complianceSessions, busySlots, assessments, completions, exerciseCompletions, exercises, packages, credits, weightLogs, routineHistory] = await Promise.all([
-    sql`
-      SELECT id, concept, amount, currency, due_on, status, payment_method, invoice_number, issued_on, line_items,
-        -- Lo que de verdad falta por pagar. La columna balance sólo la mantiene
-        -- Zoho; en un cobro nacido aquí vale 0 por omisión, y el portal la
-        -- sumaba tal cual: un cliente con su mensualidad sin pagar veía
-        -- "Saldo pendiente $0.00" y se quedaba tan tranquilo.
-        CASE
-          WHEN source_system = 'zoho_invoice' THEN balance
-          ELSE GREATEST(amount - COALESCE((SELECT sum(pa.amount) FROM payment_allocations pa WHERE pa.invoice_id = invoices.id), CASE WHEN status = 'confirmed' THEN amount ELSE 0 END), 0)
-        END::numeric(12,2) AS balance
-      FROM invoices WHERE client_id = ${client.id} ORDER BY COALESCE(issued_on, due_on) DESC
-    `,
+  const [routines, sessions, complianceSessions, busySlots, assessments, completions, exerciseCompletions, exercises, weightLogs, routineHistory] = await Promise.all([
     sql`SELECT ra.id AS assignment_id, ra.entitlement_id, ra.starts_on, ra.due_on, r.id, r.title, r.description, r.version, r.root_routine_id, r.sessions_per_week, r.exercises
       FROM routine_assignments ra JOIN routines r ON r.id = ra.routine_id
       WHERE ra.client_id = ${client.id} AND ra.active = true AND r.archived_at IS NULL
@@ -9450,20 +7127,6 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
              (video_object_key IS NOT NULL OR EXISTS (SELECT 1 FROM exercise_videos ev WHERE ev.exercise_id = exercises.id)) AS has_video,
              (SELECT count(*)::int FROM exercise_videos ev WHERE ev.exercise_id = exercises.id) AS video_count
       FROM exercises WHERE owner_id = ${client.owner_id} AND archived = false
-    `,
-    // Su saldo de clases: es lo primero que quiere saber quien entrena y no
-    // estaba en ninguna parte del portal.
-    sql`
-      SELECT id, label, kind, total_sessions, used_sessions, expires_on, purchased_on, status
-      FROM session_packages
-      WHERE client_id = ${client.id} AND status <> 'cancelled'
-        AND NOT (${client.payment_mode} = 'no_anticipado' AND kind = 'monthly')
-      ORDER BY purchased_on DESC, expires_on DESC NULLS LAST
-      LIMIT 120
-    `,
-    sql`
-      SELECT concept, amount FROM billing_credits
-      WHERE client_id = ${client.id} AND applied_invoice_id IS NULL ORDER BY created_at
     `,
     sql`
       SELECT id, weight_kg, weight_value, unit, measured_at, note
@@ -9556,12 +7219,9 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
     : { starts_at: slot.starts_at, duration_minutes: slot.duration_minutes, is_mine: false });
   const [heroSettings] = await sql`SELECT hero_photo_key FROM account_settings WHERE owner_id = ${client.owner_id}`;
   const heroPhotoUrl = heroSettings?.hero_photo_key ? await createDownloadUrl(heroSettings.hero_photo_key) : null;
-  // Tras el corte (estado `new`) el portal lee la facturación nueva y ya no muestra saldos de clases (D-14).
-  if (billingEngine.state === 'new') {
-    const fromNew = await portalBillingFromNewSource(client.id as string, client.owner_id as string);
-    return { client: profile, travel: viajes, invoices: fromNew.invoices, billingNotice: fromNew.notice, routines: visibleRoutines, sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, packages: [], credits: [], weightLogs, contracts, heroPhotoUrl };
-  }
-  return { client: profile, travel: viajes, invoices, billingNotice: null, routines: visibleRoutines, sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, packages, credits, weightLogs, contracts, heroPhotoUrl };
+  // El portal lee la facturación nueva; no hay saldos de clases (D-14).
+  const fromNew = await portalBillingFromNewSource(client.id as string, client.owner_id as string);
+  return { client: profile, travel: viajes, invoices: fromNew.invoices, billingNotice: fromNew.notice, routines: visibleRoutines, sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, weightLogs, contracts, heroPhotoUrl };
 });
 
 const clientWeightLogSchema = z.object({
@@ -9643,9 +7303,7 @@ app.get('/api/portal/reports/account-statement.pdf', { preHandler: requireAuth }
     from: z.string().date().default(() => fechaPanamaDiasAtras(180)),
     to: z.string().date().default(() => fechaDeNegocioPanama())
   }).parse(request.query);
-  const report = billingEngine.state === 'new'
-    ? await newAccountStatementData(client.owner_id as string, client.id as string, rango.from, rango.to)
-    : await accountStatementData(client.owner_id as string, { clientId: client.id as string, ...rango });
+  const report = await newAccountStatementData(client.owner_id as string, client.id as string, rango.from, rango.to);
   if (!report) return reply.code(404).send({ error: 'Cliente no encontrado' });
   return sendPdf(reply, await accountStatementPdf(report.client, report.rows, rango.from, rango.to), `estado-de-cuenta-${rango.from}-${rango.to}.pdf`);
 });
@@ -10181,7 +7839,7 @@ app.post('/api/portal/routine-feedback', { preHandler: requireAuth }, async (req
 // Eileen puede ofrecerle al cliente una rutina para hacer por su cuenta en lugar de la clase (J-102/J-103/J-104) en dos casos, y SOLO VALE EL DÍA DE ESA CLASE (hora de Panamá):
 //  · origin 'trainer': ella no puede atender la clase. Si el cliente no la cumple, la clase sigue pendiente y ella decide (el cliente no tiene culpa).
 //  · origin 'client': el cliente canceló. Si no la cumple ese día, la clase SE DA POR PERDIDA (cancelación del cliente sin reprogramar), automáticamente. La clase NO se cancela: queda programada con la rutina ligada, y si el cliente
-// la cumple en el portal pasa a "realizada" (cuenta como su clase del día y descuenta de su saldo como cualquier clase dada). Si no la cumple, la clase sigue
+// la cumple en el portal pasa a "realizada" (cuenta como su clase del día, como cualquier clase dada). Si no la cumple, la clase sigue
 // apareciendo entre las que faltan por marcar y Eileen decide cómo cerrarla.
 const duracionTexto = (segundos: number | null) => {
   if (!segundos) return '';
@@ -10610,7 +8268,7 @@ async function ownedClient(clientId: string, ownerId: string) {
   return client;
 }
 
-// Cumplimiento de asistencia mensual contra el paquete contratado.
+// Cumplimiento de asistencia mensual contra la meta del cliente o su agenda.
 app.get('/api/clients/:clientId/attendance', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
   const clientId = z.string().uuid().parse((request.params as { clientId: string }).clientId);
@@ -10618,7 +8276,7 @@ app.get('/api/clients/:clientId/attendance', { preHandler: requireStaff }, async
   const client = await ownedClient(clientId, auth.sub);
   if (!client) return reply.code(404).send({ error: 'Cliente no encontrado' });
 
-  const [monthly, packages, cadence, agendaCadence] = await Promise.all([
+  const [monthly, cadence, agendaCadence] = await Promise.all([
     sql`
       SELECT to_char(date_trunc('month', starts_at), 'YYYY-MM') AS month,
              count(*)::int AS booked,
@@ -10630,10 +8288,6 @@ app.get('/api/clients/:clientId/attendance', { preHandler: requireStaff }, async
       WHERE client_id = ${clientId}
         AND starts_at >= date_trunc('month', current_date) - make_interval(months => ${months - 1})
       GROUP BY 1
-    `,
-    sql`
-      SELECT id, label, total_sessions, used_sessions, status, purchased_on, expires_on
-      FROM session_packages WHERE client_id = ${clientId} ORDER BY purchased_on
     `,
     sql`
       SELECT r.sessions_per_week
@@ -10654,7 +8308,6 @@ app.get('/api/clients/:clientId/attendance', { preHandler: requireStaff }, async
   ]);
 
   const byMonth = new Map(monthly.map(row => [row.month as string, row]));
-  const packageRows = packages as unknown as Array<{ id: string; label: string; total_sessions: number; used_sessions: number; status: string; purchased_on: string; expires_on: string | null }>;
   const sessionsPerWeek = Number(cadence[0]?.sessions_per_week) || null;
   const agendaSessionsPerWeek = Number(agendaCadence[0]?.por_semana) || null;
 
@@ -10669,31 +8322,20 @@ app.get('/api/clients/:clientId/attendance', { preHandler: requireStaff }, async
   // la interfaz lo dice.
   const clientTarget = Number(client.monthly_session_target) || null;
   function expectedFor(monthKey: string) {
-    if (clientTarget) return { expected: clientTarget, basis: 'client' as const, packageLabel: null };
+    if (clientTarget) return { expected: clientTarget, basis: 'client' as const };
     const monthStart = new Date(`${monthKey}-01T00:00:00Z`);
     const monthEnd = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0));
-    const covering = packageRows.find(row => {
-      const from = new Date(`${row.purchased_on}T00:00:00Z`);
-      const to = row.expires_on ? new Date(`${row.expires_on}T00:00:00Z`) : null;
-      return from <= monthEnd && (!to || to >= monthStart);
-    });
-    if (covering?.expires_on) {
-      const from = new Date(`${covering.purchased_on}T00:00:00Z`);
-      const to = new Date(`${covering.expires_on}T00:00:00Z`);
-      const span = Math.max(1, (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + (to.getUTCMonth() - from.getUTCMonth()) + 1);
-      return { expected: Math.round(covering.total_sessions / span), basis: 'package' as const, packageLabel: covering.label };
-    }
     // La agenda de horarios fijos: la cadencia real pactada. Va antes que la
     // rutina porque es cuándo entrena de verdad, no la cadencia nominal del plan.
     if (agendaSessionsPerWeek) {
       const daysInMonth = monthEnd.getUTCDate();
-      return { expected: Math.round(agendaSessionsPerWeek * (daysInMonth / 7)), basis: 'agenda' as const, packageLabel: null };
+      return { expected: Math.round(agendaSessionsPerWeek * (daysInMonth / 7)), basis: 'agenda' as const };
     }
     if (sessionsPerWeek) {
       const daysInMonth = monthEnd.getUTCDate();
-      return { expected: Math.round(sessionsPerWeek * (daysInMonth / 7)), basis: 'routine' as const, packageLabel: null };
+      return { expected: Math.round(sessionsPerWeek * (daysInMonth / 7)), basis: 'routine' as const };
     }
-    return { expected: null, basis: 'none' as const, packageLabel: covering?.label ?? null };
+    return { expected: null, basis: 'none' as const };
   }
 
   const today = new Date();
@@ -10705,7 +8347,7 @@ app.get('/api/clients/:clientId/attendance', { preHandler: requireStaff }, async
     const noShow = Number(row?.no_show ?? 0);
     const cancelled = Number(row?.cancelled ?? 0);
     const held = completed + noShow;
-    const { expected, basis, packageLabel } = expectedFor(month);
+    const { expected, basis } = expectedFor(month);
     return {
       month,
       booked: Number(row?.booked ?? 0),
@@ -10715,7 +8357,6 @@ app.get('/api/clients/:clientId/attendance', { preHandler: requireStaff }, async
       scheduled: Number(row?.scheduled ?? 0),
       expected,
       basis,
-      packageLabel,
       // Asistencia: de las sesiones que llegaron a su fecha, cuántas se cumplieron.
       attendanceRate: held ? Number((completed / held).toFixed(3)) : null,
       // Cumplimiento: cuánto de lo pactado se ejecutó de verdad.
@@ -10723,7 +8364,7 @@ app.get('/api/clients/:clientId/attendance', { preHandler: requireStaff }, async
     };
   });
 
-  return { timeline, packages: packageRows, sessionsPerWeek, agendaSessionsPerWeek, billingModel: client.billing_model, monthlySessionTarget: clientTarget };
+  return { timeline, sessionsPerWeek, agendaSessionsPerWeek, billingModel: client.billing_model, monthlySessionTarget: clientTarget };
 });
 
 const conditionSchema = z.object({
@@ -10867,16 +8508,11 @@ app.delete('/api/progress-photos/:id', { preHandler: requireStaff }, async (requ
 
 const firstReminderRun = setTimeout(() => dispatchReminders().catch(error => app.log.error(error)), 10_000);
 const reminderInterval = setInterval(() => dispatchReminders().catch(error => app.log.error(error)), config.REMINDER_INTERVAL_MINUTES * 60_000);
-// El generador viejo solo corre si el estado operativo lo permite (1B-0): en
-// `maintenance` y `new` no escribe, y con un conflicto de configuración tampoco.
-if (billingEngine.conflict) app.log.error({ billingEngine }, billingEngine.message);
-else app.log.info({ state: billingEngine.state }, 'Estado operativo de la facturación');
-// El generador nuevo solo escribe en el estado `new` (1B-6); en cualquier otro estado no corre.
+// El generador de facturas solo escribe en el estado `new`; en mantenimiento no corre.
+app.log.info({ state: billingEngine.state }, 'Estado operativo de la facturación');
 const firstNewBillingRun = setTimeout(() => { if (billingEngine.newWrites) runNewBillingGenerationForAll().catch(error => app.log.error(error)); }, 30_000);
 // Cada 15 minutos como máximo (J-081): el día del corte hay ~96 intentos y la factura de Julio (desde las 21:00) tiene ~12 en su ventana; cada intento es idempotente.
 const newBillingInterval = setInterval(() => { if (billingEngine.newWrites) runNewBillingGenerationForAll().catch(error => app.log.error(error)); }, Math.min(config.BILLING_INTERVAL_MINUTES, 15) * 60_000);
-const firstBillingRun = setTimeout(() => { if (billingEngine.legacyWrites) generateRecurringInvoices(undefined, 'startup').catch(error => app.log.error(error)); }, 15_000);
-const billingInterval = setInterval(() => { if (billingEngine.legacyWrites) generateRecurringInvoices(undefined, 'cron').catch(error => app.log.error(error)); }, config.BILLING_INTERVAL_MINUTES * 60_000);
 // Los intentos de acceso viejos no sirven para nada pasada la ventana; se
 // barren una vez al día para que la tabla no crezca sin fin.
 const purgaIntentos = setInterval(() => purgarIntentos().catch(error => app.log.error(error)), 24 * 60 * 60_000);
@@ -11206,14 +8842,6 @@ async function cancelarComoPerdidaPorElCliente(sessionId: string, despues?: (tra
       UPDATE sessions SET status = 'cancelled', cancellation_kind = 'not_rescheduled', cancelled_by = 'client',
         cancellation_resolution = ${esCredito ? 'none' : 'debit'}, credit_charge = ${esCredito}, updated_at = now()
       WHERE id = ${sessionId}`;
-    if (!esCredito && !actual.package_debited) {
-      const pack = await seleccionarSaldoParaSesion(transaction, actual.client_id as string, actual.starts_at as Date | string);
-      if (pack) {
-        const siguiente = Number(pack.used_sessions) + 1;
-        await transaction`UPDATE session_packages SET used_sessions = ${siguiente}, status = CASE WHEN ${siguiente} >= total_sessions THEN 'exhausted' ELSE 'active' END WHERE id = ${pack.id}`;
-        await transaction`UPDATE sessions SET package_id = ${pack.id}, package_debited = true, debited_group_id = ${actual.client_id}, updated_at = now() WHERE id = ${sessionId}`;
-      }
-    }
     if (despues) await despues(transaction as unknown as typeof sql);
     return { esCredito, ownerId: String(actual.owner_id) };
   });
@@ -11221,7 +8849,7 @@ async function cancelarComoPerdidaPorElCliente(sessionId: string, despues?: (tra
 
 // Una rutina ofrecida en lugar de una clase solo está disponible hasta el día
 // de esa clase. Cuando vence sin completarse, el servidor cierra la oferta y
-// la clase en una sola operación: anticipados consumen su saldo mensual y a
+// la clase en una sola operación: la clase cuenta como perdida en su ciclo y a
 // crédito queda registrada como sesión cobrable para la factura del ciclo.
 async function darPorPerdidasClasesConRutinaVencida(ownerId?: string) {
   const vencidas = await sql`
@@ -11244,7 +8872,7 @@ async function darPorPerdidasClasesConRutinaVencida(ownerId?: string) {
       const resultado = await sql.begin(async transaction => {
         const [actual] = await transaction`
           SELECT o.id AS offer_id, o.routine_id, o.client_id, s.id AS session_id, s.starts_at,
-            s.package_debited, s.status AS session_status, c.owner_id, c.full_name, c.payment_mode,
+            s.status AS session_status, c.owner_id, c.full_name, c.payment_mode,
             c.service_mode, p.service_type,
             COALESCE(c.credit_session_price, 25) AS credit_session_price, r.title AS routine_title
           FROM session_routine_offers o
@@ -11258,26 +8886,6 @@ async function darPorPerdidasClasesConRutinaVencida(ownerId?: string) {
         if (!actual) return null;
         if (actual.service_mode === 'demo' || actual.service_type === 'rutinas') return null;
         const esCredito = actual.payment_mode === 'no_anticipado';
-        let packageDebited = Boolean(actual.package_debited);
-        let packageLabel: string | null = null;
-        if (!esCredito && !packageDebited) {
-          const pack = await seleccionarSaldoParaSesion(transaction, String(actual.client_id), actual.starts_at as Date | string);
-          if (pack) {
-            const siguiente = Number(pack.used_sessions) + 1;
-            await transaction`
-              UPDATE session_packages
-              SET used_sessions = ${siguiente}, status = CASE WHEN ${siguiente} >= total_sessions THEN 'exhausted' ELSE 'active' END
-              WHERE id = ${pack.id}
-            `;
-            await transaction`
-              UPDATE sessions SET package_id = ${pack.id}, package_debited = true,
-                debited_group_id = ${actual.client_id}, updated_at = now()
-              WHERE id = ${actual.session_id}
-            `;
-            packageDebited = true;
-            packageLabel = String(pack.label || 'plan mensual');
-          }
-        }
         await transaction`
           UPDATE sessions SET status = 'cancelled', cancellation_kind = 'not_rescheduled', cancelled_by = 'client',
             cancellation_resolution = ${esCredito ? 'none' : 'debit'}, credit_charge = ${esCredito},
@@ -11291,21 +8899,16 @@ async function darPorPerdidasClasesConRutinaVencida(ownerId?: string) {
         return {
           ownerId: String(actual.owner_id), clientId: String(actual.client_id), routineId: String(actual.routine_id),
           clientName: String(actual.full_name), routineTitle: String(actual.routine_title), completedOn: String(fila.class_day),
-          esCredito, packageDebited, packageLabel, creditPrice: Number(actual.credit_session_price || 25)
+          esCredito, creditPrice: Number(actual.credit_session_price || 25)
         };
       });
       if (!resultado) continue;
-      const expirationMessage = resultado.esCredito
-        ? `se sumó a la factura a crédito por $${resultado.creditPrice.toFixed(2)}`
-        : resultado.packageDebited
-          ? `se descontó de tu plan mensual${resultado.packageLabel ? ` (${resultado.packageLabel})` : ''}`
-          : 'no había un saldo mensual vigente para descontar';
+      const expirationMessage = resultado.esCredito ? `se sumó a la factura a crédito por $${resultado.creditPrice.toFixed(2)}` : undefined;
       await notifyRoutineActivity({
         ownerId: resultado.ownerId, clientId: resultado.clientId, routineId: resultado.routineId,
         completedOn: resultado.completedOn, kind: 'expired', clientName: resultado.clientName,
         routineTitle: resultado.routineTitle, expirationMessage
       });
-      if (resultado.esCredito) await recalcularFacturasNoAnticipadas(resultado.ownerId);
       perdidas += 1;
     } catch (error) { app.log.warn({ err: error, sessionId: fila.session_id }, 'No se pudo dar por perdida una clase con rutina vencida'); }
   }
@@ -11343,10 +8946,7 @@ async function darPorPerdidasClasesDeViajeSinRutina(ownerId?: string) {
             notes = CASE WHEN COALESCE(notes, '') LIKE '%Cancelada automáticamente por viaje del cliente%' THEN notes ELSE COALESCE(notes || E'\n', '') || 'Cancelada automáticamente por viaje del cliente.' END
           WHERE id = ${fila.session_id}`;
       });
-      if (cerrada) {
-        if (cerrada.esCredito) await recalcularFacturasNoAnticipadas(cerrada.ownerId);
-        perdidas += 1;
-      }
+      if (cerrada) perdidas += 1;
     } catch (error) { app.log.warn({ err: error, sessionId: fila.session_id }, 'No se pudo cancelar una clase de viaje sin rutina'); }
   }
   return perdidas;
@@ -11381,63 +8981,8 @@ const primeraExtension = setTimeout(() => extenderRecurrencias().catch(error => 
 const extensionRecurrencias = setInterval(() => extenderRecurrencias().catch(error => app.log.error(error)), 6 * 60 * 60_000);
 primeraExtension.unref();
 extensionRecurrencias.unref();
-// Un paquete de clases vive 6 semanas. Pasado el tope, lo que no se tomó se
-// pierde: se marca 'expired' para que esas clases dejen de contar en el saldo
-// (agendar ya las excluía por fecha; esto alinea el número que se ve). Sólo
-// paquetes —la mensualidad tiene su propio ciclo—. Corre al arrancar y a diario.
-async function expirarPaquetesVencidos() {
-  await sql`
-    UPDATE session_packages SET status = 'expired'
-    WHERE kind = 'package' AND status = 'active'
-      AND expires_on IS NOT NULL AND expires_on < current_date`;
-}
-const primeraExpiracion = setTimeout(() => expirarPaquetesVencidos().catch(error => app.log.error(error)), 25_000);
-const expiracionPaquetes = setInterval(() => expirarPaquetesVencidos().catch(error => app.log.error(error)), 24 * 60 * 60_000);
-primeraExpiracion.unref();
-expiracionPaquetes.unref();
-
-// Reconciliación diaria: recupera las clases realizadas que quedaron sin
-// descontar. Una clase marcada cuando aún no había un saldo activo que la
-// recibiera se completaba sin mover el saldo, y nadie la recogía después. Esto
-// pasa una vez al día por cada saldo activo con cupo y descuenta las clases de
-// SU ventana que sigan sin descontar, hasta llenar su cupo. Es la misma lógica
-// que corre al renovar (cobrarClasesYaDadas), sólo que proactiva: así el "marqué
-// la clase y el saldo no bajó" se cura solo en menos de 24 h. No toca el pasado
-// cerrado (sólo la ventana del propio saldo) ni gasta más de lo que el saldo
-// tiene.
-async function reconciliarSaldos(ownerId?: string) {
-  const saldos = await sql`
-    SELECT sp.id, sp.client_id, sp.expires_on, sp.total_sessions, sp.used_sessions
-    FROM session_packages sp JOIN clients c ON c.id = sp.client_id
-    WHERE sp.status = 'active' AND sp.used_sessions < sp.total_sessions AND sp.expires_on IS NOT NULL AND c.service_mode <> 'demo'
-      AND (${ownerId ?? null}::uuid IS NULL OR c.owner_id = ${ownerId ?? null}::uuid)
-    ORDER BY sp.expires_on ASC`;
-  let descontadas = 0;
-  for (const saldo of saldos) {
-    descontadas += await sql.begin(async transaction => {
-      await lockBillingClient(transaction, saldo.client_id as string);
-      const [actual] = await transaction`
-        SELECT id, client_id, expires_on, total_sessions, used_sessions
-        FROM session_packages
-        WHERE id = ${saldo.id} AND status = 'active' AND used_sessions < total_sessions
-        FOR UPDATE
-      `;
-      if (!actual) return 0;
-      const cupo = Number(actual.total_sessions) - Number(actual.used_sessions);
-      if (cupo <= 0) return 0;
-      return cobrarClasesYaDadas(transaction, actual.id as string, actual.client_id as string, soloFecha(actual.expires_on)!, cupo);
-    });
-  }
-  return descontadas;
-}
-const primeraReconciliacion = setTimeout(() => reconciliarSaldos().catch(error => app.log.error(error)), 30_000);
-const reconciliacionSaldos = setInterval(() => reconciliarSaldos().catch(error => app.log.error(error)), 24 * 60 * 60_000);
-primeraReconciliacion.unref();
-reconciliacionSaldos.unref();
 firstReminderRun.unref();
 reminderInterval.unref();
-firstBillingRun.unref();
-billingInterval.unref();
 
 // ---------------------------------------------------------------------------
 // Alertas de ritmo de rutinas
@@ -11588,8 +9133,6 @@ app.addHook('onClose', async () => {
   clearInterval(timersHuerfanosInterval);
   clearTimeout(firstReminderRun);
   clearInterval(reminderInterval);
-  clearTimeout(firstBillingRun);
-  clearInterval(billingInterval);
   clearTimeout(firstNewBillingRun);
   clearInterval(newBillingInterval);
   clearTimeout(primeraAlertaRitmo);

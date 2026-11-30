@@ -104,12 +104,9 @@ test('Google: mover de día y luego solo de hora deja reprogramación y permite 
   assert.equal(isoDay(new Date(cancelled.datos.session.starts_at)), isoDay(movedHour));
 });
 
-test('Google: mover una clase cumplida y cobrada devuelve el saldo una sola vez', async () => {
+test('Google: mover una clase cumplida la reprograma una sola vez, sin bolsa de clases que tocar', async () => {
   const client = await api.post('/api/clients', { fullName: 'Google clase cobrada', billingModel: 'package', standardPrice: 25, cutoffDay: 15 });
   assert.equal(client.estado, 201, JSON.stringify(client.datos));
-  const paquete = await api.post('/api/packages', { clientId: client.datos.id, totalSessions: 2, amount: 50, kind: 'package' });
-  assert.equal(paquete.estado, 201, JSON.stringify(paquete.datos));
-  await api.post(`/api/invoices/${paquete.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: isoDay(new Date()) });
   const original = new Date(Date.now() - 72 * 3600_000);
   const movedDay = new Date(Date.now() - 48 * 3600_000);
   const created = await api.post('/api/sessions', {
@@ -118,8 +115,6 @@ test('Google: mover una clase cumplida y cobrada devuelve el saldo una sola vez'
   const sessionId = created.datos.id;
   const marked = await api.patch(`/api/sessions/${sessionId}/compliance`, { outcome: 'completed', completionPercent: 100 });
   assert.equal(marked.estado, 200, JSON.stringify(marked.datos));
-  let saldo = (await api.get('/api/packages')).datos.find(item => item.id === paquete.datos.id);
-  assert.equal(Number(saldo.used_sessions), 1, 'la clase inicialmente cumplida consume una sesión');
 
   const eventId = `google-paid-${sessionId}`;
   const owner = (await db`SELECT id FROM users WHERE email = ${CREDENCIALES.email}`)[0];
@@ -141,34 +136,22 @@ test('Google: mover una clase cumplida y cobrada devuelve el saldo una sola vez'
   const moved = await googlePull(owner.id, 'fake-access-token', connection);
   assert.equal(moved.updatedFromGoogle, 1);
   globalThis.fetch = originalFetch;
-  const paquetesTrasMover = await api.get('/api/packages');
-  assert.equal(paquetesTrasMover.estado, 200, JSON.stringify(paquetesTrasMover.datos));
-  assert.equal(Array.isArray(paquetesTrasMover.datos), true, JSON.stringify(paquetesTrasMover.datos));
-  saldo = paquetesTrasMover.datos.find(item => item.id === paquete.datos.id);
-  assert.equal(Number(saldo.used_sessions), 0, 'mover desde Google revierte el débito');
   let history = await db`SELECT * FROM session_reschedules WHERE session_id = ${sessionId}`;
   assert.equal(history.length, 1, 'registra el movimiento una vez');
   const current = (await api.get('/api/sessions')).datos.find(item => item.id === sessionId);
-  assert.equal(current.package_debited, false);
-  assert.equal(current.package_id, null);
+  assert.equal(new Date(current.starts_at).getTime(), movedDay.getTime(), 'la clase queda en el día nuevo');
 
   const movedHour = new Date(movedDay.getTime() + 45 * 60_000);
   eventUpdatedAt = new Date(eventUpdatedAt.getTime() + 2_000);
   globalThis.fetch = async () => new Response(JSON.stringify({ items: [event(movedHour)] }), { status: 200, headers: { 'content-type': 'application/json' } });
   await googlePull(owner.id, 'fake-access-token', connection);
   globalThis.fetch = originalFetch;
-  saldo = (await api.get('/api/packages')).datos.find(item => item.id === paquete.datos.id);
-  assert.equal(Number(saldo.used_sessions), 0, 'mover sólo la hora no devuelve otra sesión');
   history = await db`SELECT * FROM session_reschedules WHERE session_id = ${sessionId}`;
   assert.equal(history.length, 2, 'el segundo movimiento también queda trazado');
 
   const remarcar = await api.patch(`/api/sessions/${sessionId}/compliance`, { outcome: 'completed', completionPercent: 100 });
   assert.equal(remarcar.estado, 200, JSON.stringify(remarcar.datos));
-  saldo = (await api.get('/api/packages')).datos.find(item => item.id === paquete.datos.id);
-  assert.equal(Number(saldo.used_sessions), 1, 'al volver a marcar cobra una sola vez');
-  const repetir = await api.patch(`/api/sessions/${sessionId}/compliance`, { outcome: 'completed', completionPercent: 100 });
-  assert.equal(repetir.estado, 200);
-  saldo = (await api.get('/api/packages')).datos.find(item => item.id === paquete.datos.id);
-  assert.equal(Number(saldo.used_sessions), 1, 'volver a marcar no duplica el débito');
+  assert.equal(remarcar.datos.status, 'completed');
+  assert.equal((await db`SELECT count(*)::int AS n FROM session_packages WHERE client_id = ${client.datos.id}`)[0].n, 0, 'nada abre ni descuenta una bolsa');
   globalThis.fetch = originalFetch;
 });

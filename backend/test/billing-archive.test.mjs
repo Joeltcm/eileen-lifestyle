@@ -1,14 +1,9 @@
-// Tras el corte (J-067): el sistema anterior es SOLO de consulta (Archivo) y sus rutas de escritura están retiradas (410) fuera del estado legacy.
+// El sistema anterior es SOLO de consulta (Archivo): sus rutas de escritura se retiraron del código (29-11-2026).
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import postgres from 'postgres';
 import { CREDENCIALES, SETUP_TOKEN, cliente, levantar } from './harness.mjs';
 
-async function levantarCon(entorno) {
-  const previo = {};
-  for (const [k, v] of Object.entries(entorno)) { previo[k] = process.env[k]; process.env[k] = v; }
-  try { return await levantar(); } finally { for (const [k, v] of Object.entries(previo)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
-}
 async function preparar(servidor) {
   const api = cliente(servidor.base);
   const db = postgres(servidor.databaseUrl, { onnotice: () => {}, max: 4 });
@@ -20,11 +15,10 @@ async function preparar(servidor) {
   return { api, db, id };
 }
 
-let N; let L;
+let N;
 before(async () => {
-  const sN = await levantarCon({ LEGACY_BILLING_GENERATION: 'off', NEW_BILLING_GENERATION: 'on' });
-  const sL = await levantar();
-  N = { servidor: sN, ...(await preparar(sN)) }; L = { servidor: sL, ...(await preparar(sL)) };
+  const sN = await levantar();
+  N = { servidor: sN, ...(await preparar(sN)) };
   const { db, id } = N;
   // Historial: Zoho (agosto, pagada con cobro ligado), sistema viejo (julio, confirmada a mano), pendiente de Zoho (agosto) y una de septiembre (NO es archivo).
   const [z1] = await db`INSERT INTO invoices (client_id, billed_for_client_id, concept, amount, balance, due_on, issued_on, status, source_system, external_id, invoice_number)
@@ -38,7 +32,7 @@ before(async () => {
   await db`INSERT INTO invoices (client_id, billed_for_client_id, concept, amount, due_on, status, source_system) VALUES (${id.Ana}, ${id.Ana}, 'Mensualidad septiembre', 300, '2026-09-05', 'pending', 'eileen')`;
 }, { timeout: 120_000 });
 
-after(async () => { for (const x of [N, L]) { await x?.db?.end({ timeout: 1 }).catch(() => {}); await x?.servidor?.parar(); } });
+after(async () => { for (const x of [N]) { await x?.db?.end({ timeout: 1 }).catch(() => {}); await x?.servidor?.parar(); } });
 
 test('el archivo lista SOLO lo de Zoho anterior a septiembre (no lo hecho en la app), con sus cobros, y los totales', async () => {
   const r = (await N.api.get('/api/billing/archive')).datos;
@@ -62,22 +56,16 @@ test('filtra por mes, estado y cliente', async () => {
   assert.equal((await cliente(N.servidor.base).get('/api/billing/archive')).estado, 401);
 });
 
-test('estado new: las rutas que ESCRIBÍAN en el sistema anterior responden 410 y no cambian nada; las lecturas siguen', async () => {
+test('las rutas que ESCRIBÍAN en el sistema anterior ya no existen (404) y no cambian nada; las lecturas siguen', async () => {
   const antes = (await N.db`SELECT count(*)::int AS n FROM invoices`)[0].n;
   const intento = async (metodo, ruta, cuerpo) => (metodo === 'post' ? await N.api.post(ruta, cuerpo ?? {}) : metodo === 'patch' ? await N.api.patch(ruta, cuerpo ?? {}) : await N.api.delete(ruta));
   const [any] = await N.db`SELECT id FROM invoices LIMIT 1`;
   for (const [metodo, ruta] of [['post', '/api/invoices'], ['post', `/api/invoices/${any.id}/confirm`], ['patch', `/api/invoices/${any.id}`], ['patch', `/api/invoices/${any.id}/payment`],
     ['delete', `/api/invoices/${any.id}`], ['post', `/api/invoices/${any.id}/coverage`], ['post', '/api/maintenance/reconcile-monthly-billing']]) {
     const r = await intento(metodo, ruta, { clientId: N.id.Ana, concept: 'X', amount: 1, dueOn: '2026-10-01' });
-    assert.equal(r.estado, 410, `${metodo} ${ruta}`);
-    assert.match(r.datos.error, /Retirado/);
+    assert.equal(r.estado, 404, `${metodo} ${ruta}`);
   }
   assert.equal((await N.db`SELECT count(*)::int AS n FROM invoices`)[0].n, antes);
   assert.equal((await N.api.get('/api/invoices')).estado, 200);
   assert.equal((await N.api.get('/api/billing/engine-status')).datos.state, 'new');
-});
-
-test('estado legacy (el de siempre): las rutas del sistema anterior NO se retiran (reversible con LEGACY=on / NEW=off)', async () => {
-  const r = await L.api.post('/api/invoices', { clientId: L.id.Ana, concept: 'Prueba', amount: 10, dueOn: '2026-10-01' });
-  assert.equal(r.estado, 201, JSON.stringify(r.datos));
 });

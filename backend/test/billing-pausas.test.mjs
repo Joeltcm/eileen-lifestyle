@@ -5,11 +5,6 @@ import assert from 'node:assert/strict';
 import postgres from 'postgres';
 import { CREDENCIALES, SETUP_TOKEN, cliente, levantar } from './harness.mjs';
 
-async function levantarCon(entorno) {
-  const previo = {};
-  for (const [k, v] of Object.entries(entorno)) { previo[k] = process.env[k]; process.env[k] = v; }
-  try { return await levantar(); } finally { for (const [k, v] of Object.entries(previo)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
-}
 let servidor; let api; let db; let ownerId; let gen; let dbModulo; const id = {};
 const nuevo = async (nombre, corte, extra = {}) => { const r = await api.post('/api/clients', { fullName: nombre, cutoffDay: corte, ...extra }); assert.equal(r.estado, 201); id[nombre] = r.datos.id; };
 const linea = async (b, p, kind, price, startsOn, extra = {}) => { const r = await api.post(`/api/clients/${id[b]}/billing-subscriptions`, { beneficiaryClientId: id[b], payerClientId: id[p], kind, price, startsOn, ...extra }); assert.equal(r.estado, 201, JSON.stringify(r.datos)); };
@@ -17,7 +12,7 @@ const factura = async (payer, kind, a, b, lines, extra = {}) => { const r = awai
 const plan = (hoy, horizonte = 0, hora = 12) => db.begin(tx => gen.planBillingGeneration(tx, ownerId, hoy, horizonte, hora));
 
 before(async () => {
-  servidor = await levantarCon({ LEGACY_BILLING_GENERATION: 'off', NEW_BILLING_GENERATION: 'on' });
+  servidor = await levantar();
   process.env.DATABASE_URL = servidor.databaseUrl; process.env.JWT_SECRET = 'secreto-de-pruebas-con-mas-de-treinta-y-dos-caracteres'; process.env.SETUP_TOKEN = SETUP_TOKEN;
   api = cliente(servidor.base);
   db = postgres(servidor.databaseUrl, { onnotice: () => {}, max: 6 });

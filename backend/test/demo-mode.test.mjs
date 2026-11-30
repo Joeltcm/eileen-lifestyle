@@ -75,13 +75,11 @@ test('una demo vencida bloquea nuevos envíos y conserva un portal consultable c
   assert.equal(resumen.datos.invoices.length, 0); assert.equal(resumen.datos.sessions.length, 0);
 });
 
-test('demo no admite facturas, pagos, paquetes ni sesiones y puede convertirse sin cargo retroactivo', async () => {
+test('demo no admite facturas, pagos ni sesiones y puede convertirse sin cargo retroactivo', async () => {
   const invoice = await api.post('/api/billing/invoices', { payerClientId: demoId, kind: 'manual', issuedOn: '2026-10-08', lines: [{ beneficiaryClientId: demoId, unitAmount: 25 }] });
   assert.equal(invoice.estado, 409);
   const payment = await api.post('/api/billing/payments', { payerClientId: demoId, amount: 25, method: 'Yappy', paidOn: '2026-10-08' });
   assert.equal(payment.estado, 409);
-  const packageResult = await api.post('/api/packages', { clientId: demoId, totalSessions: 1, amount: 25, kind: 'package' });
-  assert.equal(packageResult.estado, 409);
   const session = await api.post('/api/sessions', { clientId: demoId, startsAt: '2026-10-12T14:00:00.000Z', durationMinutes: 45, mode: 'Virtual' });
   assert.equal(session.estado, 409);
 
@@ -98,9 +96,9 @@ test('demo no admite facturas, pagos, paquetes ni sesiones y puede convertirse s
 test('pasar un cliente existente a demo explica cada bloqueo con su cantidad y conserva el formulario reintentable', async () => {
   const standard = (await api.post('/api/clients', { fullName: 'Cliente con historial', email: 'demo.guardia@prueba.test', cutoffDay: 15 })).datos;
   const [owner] = await db`SELECT id FROM users LIMIT 1`;
-  await db`INSERT INTO invoices (client_id, concept, amount, due_on) VALUES (${standard.id}, 'Historial', 100, ${dia(1)}::date)`;
+  const factura = await api.post('/api/billing/invoices', { payerClientId: standard.id, kind: 'manual', issuedOn: dia(0), lines: [{ beneficiaryClientId: standard.id, unitAmount: 100 }] });
+  assert.equal(factura.estado, 201, JSON.stringify(factura.datos));
   await db`INSERT INTO invoice_payments (client_id, amount, paid_on, method) VALUES (${standard.id}, 100, ${dia(0)}::date, 'Yappy')`;
-  await db`INSERT INTO session_packages (client_id, label, total_sessions, used_sessions, amount, status) VALUES (${standard.id}, 'Saldo pendiente', 4, 1, 100, 'active')`;
   await db`INSERT INTO sessions (client_id, starts_at, duration_minutes, mode, status) VALUES (${standard.id}, ${new Date(`${dia(2)}T12:00:00-05:00`).toISOString()}, 45, 'Virtual', 'scheduled')`;
   await db`INSERT INTO billing_subscriptions (owner_id, beneficiary_client_id, payer_client_id, kind, starts_on, price) VALUES (${owner.id}, ${standard.id}, ${standard.id}, 'monthly', ${dia(0)}::date, 100)`;
 
@@ -111,7 +109,7 @@ test('pasar un cliente existente a demo explica cada bloqueo con su cantidad y c
   assert.match(mensaje, /1 factura pendiente de cobro/);
   assert.doesNotMatch(mensaje, /pago registrado/, 'los pagos ya cobrados son historial y no bloquean');
   assert.match(mensaje, /1 suscripción activa/);
-  assert.match(mensaje, /1 saldo con clases disponibles/);
+  assert.doesNotMatch(mensaje, /saldo/, 'ya no hay bolsa de clases que bloquee');
   assert.equal((await db`SELECT service_mode FROM clients WHERE id = ${standard.id}`)[0].service_mode, 'standard');
 });
 

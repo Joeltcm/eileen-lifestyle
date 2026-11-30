@@ -82,7 +82,7 @@ test('7) no se puede pasar a demo a quien ya tiene clases programadas o facturas
   assert.equal((await api.post('/api/sessions', { clientId: conClase, startsAt: new Date(Date.now() + 3 * 86400_000).toISOString(), durationMinutes: 45, mode: 'Presencial' })).estado, 201);
   assert.equal((await api.post(`/api/clients/${conClase}/demo`, { demoEndsOn: dia(14) })).estado, 409, 'clase programada');
   const conFactura = (await api.post('/api/clients', { fullName: 'Con factura', cutoffDay: 1, email: 'cf@prueba.test' })).datos.id;
-  assert.equal((await api.post('/api/invoices', { clientId: conFactura, concept: 'Sesión suelta', amount: 25, dueOn: dia(3) })).estado, 201);
+  assert.equal((await api.post('/api/billing/invoices', { payerClientId: conFactura, kind: 'manual', issuedOn: dia(0), lines: [{ beneficiaryClientId: conFactura, unitAmount: 25 }] })).estado, 201);
   assert.equal((await api.post(`/api/clients/${conFactura}/demo`, { demoEndsOn: dia(14) })).estado, 409, 'factura existente');
   const plan = (await api.post('/api/plans', { name: 'Plan demo', billingModel: 'monthly', price: 180, sessionsIncluded: 8 })).datos;
   const conPlan = (await api.post('/api/clients', { fullName: 'Con plan', cutoffDay: 5, email: 'cp@prueba.test', planId: plan.id })).datos.id;
@@ -115,7 +115,8 @@ test('9) una clienta que VUELVE (inactiva, con facturas y pagos viejos ya cobrad
   assert.equal(ok.estado, 200, JSON.stringify(ok.datos));
   assert.ok(factura);
   const d = (await api.post('/api/clients', { fullName: 'Debe', cutoffDay: 1, email: 'debe@prueba.test' })).datos.id;
-  await db`INSERT INTO invoices (client_id, concept, amount, due_on, status) VALUES (${d}, 'Mensualidad sin cobrar', 100, '2026-08-01', 'pending')`;
+  const sinCobrar = await api.post('/api/billing/invoices', { payerClientId: d, kind: 'manual', issuedOn: dia(0), lines: [{ beneficiaryClientId: d, unitAmount: 100, description: 'Mensualidad sin cobrar' }] });
+  assert.equal(sinCobrar.estado, 201, JSON.stringify(sinCobrar.datos));
   const no = await api.post(`/api/clients/${d}/demo`, { demoEndsOn: dia(14) });
   assert.equal(no.estado, 409);
   assert.match(String(no.datos.error || no.datos.message), /1 factura pendiente de cobro/);

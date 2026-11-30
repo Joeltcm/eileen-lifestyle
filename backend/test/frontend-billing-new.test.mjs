@@ -165,14 +165,6 @@ test('E2: las tarifas tienen zona/especial y el plan de facturación ofrece suge
   assert.match(app, /specialFor/);
 });
 
-test('cobro "Sesión individual": avisa y desmarca "La clase ya se dio" si la persona ya tiene clase ese día (evita dobles, J-101)', async () => {
-  const app = await leer('app.js');
-  assert.match(app, /const revisarClaseDelDia = /);
-  assert.match(app, /Registrar otra la deja doble/);
-  assert.match(app, /desmarcadaPorAviso/);
-  assert.match(app, /Registrar "La clase ya se dio" crea OTRA clase ese día/);
-});
-
 test('estado de la clase: solo Sin estado / Cumplió (verde) / Cancelar (rojo); "No asistió" ya no se ofrece (agenda ni recordatorios)', async () => {
   const app = await leer('app.js'); const css = await leer('styles.css');
   const form = app.slice(app.indexOf('const sessionComplianceForm'), app.indexOf('function renderDashboard'));
@@ -192,18 +184,18 @@ test('ajustes visuales iPhone 15 Plus / iPad Pro 11" (v271): tablas de Facturaci
   assert.match(css, /\.calendar-week \.day-col\{display:flex;flex-direction:column/);
 });
 
-test('cumplimiento del Resumen: "Últimos 7 días", "perdidas" y sin saldo del ciclo para quien entrena a crédito (v272)', async () => {
+test('cumplimiento del Resumen: "Últimos 7 días" y "perdidas" (v272)', async () => {
   const app = await leer('app.js'); const html = await leer('index.html');
   assert.match(html, /<option value="week">Últimos 7 días<\/option><option value="month">Último mes<\/option>/);
   assert.match(app, /perdida\$\{client\.missed === 1 \? '' : 's'\}/);
   assert.doesNotMatch(app, /sin hacer`/);
-  assert.match(app, /c\.paymentMode === 'no_anticipado'\)\) return ''/);
+  assert.doesNotMatch(app, /Saldo del ciclo:/, 'sin saldo de clases que mostrar (D-14)');
 });
 
 test('rutina en lugar de la clase (J-102): diálogo de cancelación, IA para el cliente, cronómetro del portal, tarjeta de rutinas cumplidas y aviso sonoro', async () => {
   const app = await leer('app.js'); const sw = await leer('sw.js'); const css = await leer('styles.css');
   assert.match(app, /id="proponer-rutina">Proponer rutina/);
-  assert.match(app, /Todo es opcional/); assert.match(app, /Se le descuenta automáticamente una clase/); assert.match(app, /también puedes <b>reprogramar<\/b>/);
+  assert.match(app, /Todo es opcional/); assert.match(app, /La clase se da por perdida<\/b> en su ciclo/); assert.match(app, /también puedes <b>reprogramar<\/b>/);
   assert.match(app, /ofrecerRutinaEnLugarDeClase\(sesion, 'client'\)/); assert.match(app, /ofrecerRutinaEnLugarDeClase\(sesion, 'trainer'\)/);
   assert.match(app, /la clase se da por perdida/);
   assert.match(app, /forClient: true, durationMinutes: sesion\.durationMinutes/);
@@ -223,7 +215,7 @@ test('guía de cancelaciones (J-106): enlace en la agenda y en el diálogo, con 
   assert.match(app, /dataset\.action === 'cancel-guide'\) guiaDeCancelaciones\(\)/);
   assert.match(app, /id="guia-cancelaciones"/);
   const guia = app.slice(app.indexOf('function guiaDeCancelaciones'), app.indexOf('function ofrecerRutinaEnLugarDeClase'));
-  for (const frase of ['se le descuenta automáticamente una clase', 'solo vale el día de la clase', 'no hay descuentos en dólares', 'Falta marcar']) assert.ok(guia.toLowerCase().includes(frase.toLowerCase()), frase);
+  for (const frase of ['la clase se da por perdida', 'solo vale el día de la clase', 'no hay descuentos en dólares', 'Falta marcar']) assert.ok(guia.toLowerCase().includes(frase.toLowerCase()), frase);
 });
 
 test('cliente de viaje y rutina por enlace (J-107): marcador en calendario, expediente, aviso, enlace temporal y página pública', async () => {
@@ -322,7 +314,7 @@ test('días de viaje visibles para el cliente en su portal (J-114): aviso, calen
 test('regresión v286/v287: el editor de rutinas existentes abre y el portal del cliente renderiza (J-115)', async () => {
   const app = await leer('app.js');
   // 1) Editar/Reutilizar: openModal MUEVE el fragmento al diálogo; el relleno debe hacerse sobre el formulario montado, no sobre el fragmento vacío.
-  const editor = app.slice(app.indexOf('function newRoutine('), app.indexOf('function mensajeDeSaldo'));
+  const editor = app.slice(app.indexOf('function newRoutine('), app.indexOf('async function completeSession('));
   assert.match(editor, /const formularioRutina = document\.getElementById\('routine-form'\);/);
   assert.doesNotMatch(editor, /content\.querySelector/, 'consultar el fragmento vacío rompía Editar y Reutilizar');
   // 2) Todo identificador de la tarjeta de rutina del portal que se llama debe estar definido (la v286 llamaba a portalRoutineCard sin definirla y tumbaba el portal entero).

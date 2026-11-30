@@ -249,8 +249,8 @@ describe('gastos y ámbito', () => {
     // formas y la prueba pasaría sin comprobar nada.
     const pagador = await api.post('/api/clients', { fullName: 'Ingreso Prueba', billingModel: 'monthly', standardPrice: 200, cutoffDay: 1 });
     const fechaIngreso = desplazarDiasPa(hoyPa(), -30);
-    const cobro = await api.post('/api/invoices', { clientId: pagador.datos.id, concept: 'Mensualidad', amount: 200, dueOn: fechaIngreso });
-    await api.post(`/api/invoices/${cobro.datos.id}/confirm`, { method: 'Efectivo', paidOn: fechaIngreso });
+    const cobro = await api.post('/api/billing/payments', { payerClientId: pagador.datos.id, amount: 200, method: 'Efectivo', paidOn: fechaIngreso });
+    assert.equal(cobro.estado, 201, JSON.stringify(cobro.datos));
 
     // Una categoría nueva (personal por defecto) con un gasto: no es operativo.
     const personal = await api.post('/api/expense-categories', { name: 'Compra personal' });
@@ -271,719 +271,6 @@ describe('gastos y ámbito', () => {
     const { estado, datos } = await api.get('/api/finance/summary?rango=todo');
     assert.equal(estado, 200);
     assert.ok(Array.isArray(datos.timeline));
-  });
-});
-
-describe('el saldo sale del plan sin tener que teclearlo', () => {
-  let clientId;
-  before(async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual con saldo', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    // El corte de hoy garantiza que el ciclo vigente ya comenzó. La prueba no
-    // debe depender de que el próximo corte esté dentro de la ventana de 7 días.
-    const dia = partesPanama().d;
-    const c = await api.post('/api/clients', { fullName: 'Hereda del plan', planId: plan.datos.id, cutoffDay: dia });
-    clientId = c.datos.id;
-  });
-
-  test('la primera renovación crea el saldo con las sesiones del plan', async () => {
-    const antes = (await api.get('/api/packages')).datos.filter(p => p.client_id === clientId);
-    assert.equal(antes.length, 0, 'arranca sin saldo');
-
-    await api.post('/api/billing/recurring/generate', {});
-
-    const despues = (await api.get('/api/packages')).datos.filter(p => p.client_id === clientId);
-    assert.equal(despues.length, 1, 'la mensualidad debe traer su saldo');
-    assert.equal(Number(despues[0].total_sessions), 12,
-      'declarar las sesiones en el plan no serviría de nada si hubiera que teclearlas otra vez');
-  });
-
-  test('un cobro que ya existía también estrena su saldo', async () => {
-    // El caso que se colaba: el cobro se emitió ayer, o llegó importado de
-    // Zoho. Nunca vuelve a salir del INSERT de generación, así que su cliente
-    // se quedaba sin saldo para siempre y nadie lo decía.
-    // El cobro ya existía y corresponde al ciclo vigente; no depende de que
-    // haya nacido en esta corrida del generador.
-    const vence = hoyPa();
-    const plan = await api.post('/api/plans', { name: 'Mensual ya cobrada', billingModel: 'monthly', price: 150, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Cobro previo', planId: plan.datos.id, cutoffDay: 15 });
-    await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad de antes', amount: 150, dueOn: vence });
-
-    await api.post('/api/billing/recurring/generate', {});
-
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id);
-    assert.equal(saldos.length, 1, 'el cobro vigente debe traer saldo aunque no naciera en esta generación');
-    assert.equal(Number(saldos[0].total_sessions), 8);
-  });
-
-  test('un cobro con vencimiento futuro cubre ese mes', async () => {
-    const finDeMes = new Date();
-    finDeMes.setMonth(finDeMes.getMonth() + 1, 15);
-    const vence = finDeMes.toISOString().slice(0, 10);
-    const p = await api.post('/api/packages', { clientId, totalSessions: 12, amount: 175, kind: 'monthly', dueOn: vence });
-    const factura = (await api.get('/api/invoices')).datos.find(i => i.id === p.datos.invoice_id);
-    assert.equal(String(factura.billing_period).slice(0, 7), vence.slice(0, 7),
-      'cubre el mes en que vence, no el mes en que se creó');
-  });
-
-  test('recupera el ciclo actual de un corte día 1 si la corrida del día faltó', async () => {
-    const plan = await api.post('/api/plans', { name: 'Recuperación corte uno', billingModel: 'monthly', price: 220, sessionsIncluded: 12 });
-    const c = await api.post('/api/clients', { fullName: 'Sandy Asis de prueba', planId: plan.datos.id, cutoffDay: 1 });
-    await db`UPDATE memberships SET starts_on = ${mesActualPa()}::date WHERE client_id = ${c.datos.id} AND status = 'active'`;
-
-    const primera = await api.post('/api/billing/recurring/generate', {});
-    assert.equal(primera.estado, 200);
-    const facturas = (await api.get('/api/invoices')).datos.filter(i => i.client_id === c.datos.id && i.auto_generated);
-    assert.equal(facturas.length, 1, 'el ciclo vigente se recupera sin intervención manual');
-    assert.equal(String(facturas[0].billing_period).slice(0, 10), mesActualPa());
-    assert.equal(String(facturas[0].due_on).slice(0, 10), `${mesActualPa().slice(0, 8)}01`);
-    assert.equal(String(facturas[0].issued_on).slice(0, 10), hoyPa());
-
-    const segunda = await api.post('/api/billing/recurring/generate', {});
-    assert.equal(segunda.datos.generated, 0, 'repetir la corrida no duplica la factura recuperada');
-  });
-
-  test('corrige el vencimiento de una factura automática ya generada sin tocar su pago', async () => {
-    const plan = await api.post('/api/plans', { name: 'Normaliza fechas existentes', billingModel: 'monthly', price: 180, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Fecha automática existente', planId: plan.datos.id, cutoffDay: 15 });
-    const fechaCorrecta = `${mesActualPa().slice(0, 8)}15`;
-    await db`
-      INSERT INTO invoices (client_id, concept, amount, due_on, issued_on, billing_period, auto_generated, status, confirmed_at)
-      VALUES (${c.datos.id}, 'Mensualidad · fecha existente', 180, ${desplazarDiasPa(fechaCorrecta, -4)}::date, current_date, ${mesActualPa()}::date, true, 'confirmed', now())
-    `;
-
-    const corrida = await api.post('/api/billing/recurring/generate', {});
-    assert.equal(corrida.estado, 200);
-    const [factura] = await db`
-      SELECT due_on::text, amount::numeric, status FROM invoices
-      WHERE client_id = ${c.datos.id} AND auto_generated = true
-    `;
-    assert.equal(factura.due_on, fechaCorrecta);
-    assert.equal(Number(factura.amount), 180);
-    assert.equal(factura.status, 'confirmed');
-    assert.ok(Number(corrida.datos.fechasCorregidas) >= 1);
-  });
-});
-
-describe('descuento de clases individual', () => {
-  let pagador, dependiente;
-  before(async () => {
-    const a = await api.post('/api/clients', { fullName: 'Paga por los dos', billingModel: 'monthly', standardPrice: 200, cutoffDay: 1 });
-    const b = await api.post('/api/clients', { fullName: 'Entrena tambien', billingModel: 'monthly', standardPrice: 200, cutoffDay: 1 });
-    pagador = a.datos.id; dependiente = b.datos.id;
-    await api.patch(`/api/clients/${dependiente}`, { fullName: 'Entrena tambien', billingResponsibleClientId: pagador });
-    // Cada uno con su propio saldo, como los configura Eileen.
-    for (const id of [pagador, dependiente]) {
-      const p = await api.post('/api/packages', { clientId: id, totalSessions: 8, amount: 200, kind: 'monthly' });
-      await api.post(`/api/invoices/${p.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: desplazarDiasPa(hoyPa(), -30) });
-    }
-  });
-
-  test('entrenar juntos descuenta una clase a cada uno', async () => {
-    // Dentro de la vigencia del saldo: una clase de dentro de dos meses no
-    // puede pagarse con un saldo que vence en el próximo corte.
-    const cuando = new Date(Date.now() - 3600_000).toISOString();
-    const s1 = await api.post('/api/sessions/batch', { clientId: pagador, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-    const s2 = await api.post('/api/sessions/batch', { clientId: dependiente, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-
-    await api.patch(`/api/sessions/${s1.datos.sesiones[0].id}/compliance`, { completed: true, completionPercent: 100 });
-    await api.patch(`/api/sessions/${s2.datos.sesiones[0].id}/compliance`, { completed: true, completionPercent: 100 });
-
-    const saldos = (await api.get('/api/packages')).datos;
-    const delPagador = saldos.find(p => p.client_id === pagador);
-    const delOtro = saldos.find(p => p.client_id === dependiente);
-    assert.equal(Number(delPagador.used_sessions), 1, 'el pagador gasta una de las suyas');
-    assert.equal(Number(delOtro.used_sessions), 1,
-      'y el otro también: entrenar juntos no hace que consuman una sola clase');
-  });
-});
-
-describe('la pareja que paga uno y entrenan los dos', () => {
-  // El caso real: Eduardo paga $350 —$175 por cabeza— y cada uno tiene su
-  // plan de 12 sesiones. Si hoy entrena sólo Beatris, sólo a ella le baja.
-  let eduardo, beatris;
-  before(async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensualidad en pareja (por persona)', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    const corte = partesPanama().d;
-    const a = await api.post('/api/clients', { fullName: 'Eduardo', planId: plan.datos.id, cutoffDay: corte });
-    const b = await api.post('/api/clients', { fullName: 'Beatris', planId: plan.datos.id, cutoffDay: corte });
-    eduardo = a.datos.id; beatris = b.datos.id;
-    await api.patch(`/api/clients/${beatris}`, { fullName: 'Beatris', billingResponsibleClientId: eduardo });
-    await api.post('/api/billing/recurring/generate', {});
-  });
-
-  test('cada uno estrena sus 12 sesiones, no 12 entre los dos', async () => {
-    const clientes = (await api.get('/api/clients')).datos;
-    assert.equal(Number(clientes.find(c => c.id === eduardo).available_sessions), 12);
-    assert.equal(Number(clientes.find(c => c.id === beatris).available_sessions), 12,
-      'quien no paga también entrena: su saldo es suyo');
-  });
-
-  test('si entrena sólo ella, sólo a ella le baja', async () => {
-    // El saldo de este caso empieza hoy porque el corte coincide con hoy.
-    // Usar ayer dejaba la sesión fuera del ciclo y no probaba el débito
-    // familiar; usar la medianoche de hoy la deja pasada y dentro del saldo.
-    const cuando = new Date(`${hoyPa()}T00:01:00-05:00`).toISOString();
-    const saldosAntes = (await api.get('/api/packages')).datos.filter(p => p.client_id === beatris);
-    assert.ok(saldosAntes.length > 0, JSON.stringify(saldosAntes));
-    assert.ok(saldosAntes.some(p => String(p.purchased_on).slice(0, 10) <= hoyPa()
-      && String(p.expires_on).slice(0, 10) >= hoyPa()), JSON.stringify(saldosAntes));
-    const s = await api.post('/api/sessions/batch', { clientId: beatris, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-    const marcada = await api.patch(`/api/sessions/${s.datos.sesiones[0].id}/compliance`, { completed: true, completionPercent: 100 });
-    assert.equal(marcada.estado, 200, JSON.stringify(marcada));
-    assert.equal(marcada.datos.status, 'completed', JSON.stringify(marcada.datos));
-    assert.equal(marcada.datos.billing?.action, 'debited', JSON.stringify(marcada.datos));
-
-    const clientes = (await api.get('/api/clients')).datos;
-    assert.equal(Number(clientes.find(c => c.id === beatris).available_sessions), 11, 'ella gastó una');
-    assert.equal(Number(clientes.find(c => c.id === eduardo).available_sessions), 12, 'él no entrenó');
-  });
-
-  test('una línea familiar queda ligada a una sola persona y a su importe completo', async () => {
-    const factura = (await api.get('/api/invoices')).datos.find(invoice => invoice.auto_generated
-      && invoice.client_id === eduardo && invoice.billed_for_client_id === beatris);
-    assert.ok(factura, 'la renovación crea una línea propia para quien paga la mensualidad de Beatris');
-    assert.equal(Number(factura.amount), 175);
-
-    const cobertura = await api.get(`/api/invoices/${factura.id}/coverage`);
-    assert.equal(cobertura.datos.invoice.billed_for_client_id, beatris);
-
-    const aplicada = await api.post(`/api/invoices/${factura.id}/coverage`, {
-      billingPeriod: String(factura.billing_period).slice(0, 10),
-      entries: [{ clientId: beatris, amount: 175, sessions: 12 }]
-    });
-    assert.equal(aplicada.estado, 201);
-
-    const enLista = (await api.get('/api/invoices')).datos.find(item => item.id === factura.id);
-    assert.equal(Number(enLista.coverage_applied), 1, 'la lista de cobros debe indicar que ya tiene cobertura aplicada');
-
-    const dividida = await api.post(`/api/invoices/${factura.id}/coverage`, {
-      billingPeriod: String(factura.billing_period).slice(0, 10),
-      entries: [{ clientId: eduardo, amount: 87.5, sessions: 12 }, { clientId: beatris, amount: 87.5, sessions: 12 }]
-    });
-    assert.equal(dividida.estado, 400, 'una línea de $175 no se puede repartir entre dos personas');
-  });
-});
-
-describe('aplicar un cobro a las mensualidades que cubre', () => {
-  // El caso de Zoho: una sola línea de $350 a nombre de quien paga. La factura
-  // no dice que son dos mensualidades de $175, y no se puede editar.
-  let eduardo, beatris, ajena, factura;
-  const mesQueCubre = (() => {
-    const d = new Date(); d.setMonth(d.getMonth() + 1, 1);
-    return d.toISOString().slice(0, 10);
-  })();
-
-  before(async () => {
-    const plan = await api.post('/api/plans', { name: 'Pareja por persona', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    const a = await api.post('/api/clients', { fullName: 'Paga los dos', planId: plan.datos.id, cutoffDay: 28 });
-    const b = await api.post('/api/clients', { fullName: 'La cubierta', planId: plan.datos.id, cutoffDay: 28 });
-    const c = await api.post('/api/clients', { fullName: 'Ajena a la pareja', planId: plan.datos.id, cutoffDay: 28 });
-    eduardo = a.datos.id; beatris = b.datos.id; ajena = c.datos.id;
-    await api.patch(`/api/clients/${beatris}`, { fullName: 'La cubierta', billingResponsibleClientId: eduardo });
-    const f = await api.post('/api/invoices', { clientId: eduardo, concept: 'Mensualidad', amount: 350, dueOn: hoyPa() });
-    factura = f.datos.id;
-  });
-
-  test('propone a quién cubre y con qué plan', async () => {
-    const { estado, datos } = await api.get(`/api/invoices/${factura}/coverage`);
-    assert.equal(estado, 200);
-    const nombres = datos.candidates.map(c => c.full_name);
-    assert.ok(nombres.includes('Paga los dos'), 'quien paga también entrena');
-    assert.ok(nombres.includes('La cubierta'), 'y la persona a su cargo');
-    assert.ok(!nombres.includes('Ajena a la pareja'), 'nadie más');
-    assert.equal(Number(datos.candidates[0].suggested_sessions), 12, 'las sesiones salen del plan');
-    assert.equal(Number(datos.candidates[0].suggested_amount), 175);
-  });
-
-  test('abre el saldo de cada uno sin emitir cobros nuevos', async () => {
-    const antes = (await api.get('/api/invoices')).datos.length;
-    const { estado } = await api.post(`/api/invoices/${factura}/coverage`, {
-      billingPeriod: mesQueCubre,
-      entries: [{ clientId: eduardo, amount: 175, sessions: 12 }, { clientId: beatris, amount: 175, sessions: 12 }]
-    });
-    assert.equal(estado, 201);
-    const clientes = (await api.get('/api/clients')).datos;
-    assert.equal(Number(clientes.find(c => c.id === eduardo).available_sessions), 12);
-    assert.equal(Number(clientes.find(c => c.id === beatris).available_sessions), 12);
-    assert.equal((await api.get('/api/invoices')).datos.length, antes, 'la cobertura no cobra nada nuevo');
-  });
-
-  test('aplicarlo dos veces no regala clases', async () => {
-    await api.post(`/api/invoices/${factura}/coverage`, {
-      billingPeriod: mesQueCubre,
-      entries: [{ clientId: beatris, amount: 175, sessions: 12 }]
-    });
-    const clientes = (await api.get('/api/clients')).datos;
-    assert.equal(Number(clientes.find(c => c.id === beatris).available_sessions), 12,
-      'la segunda vez no abre otro saldo');
-  });
-
-  test('no deja cubrir a quien no depende de quien paga', async () => {
-    const { estado } = await api.post(`/api/invoices/${factura}/coverage`, {
-      billingPeriod: mesQueCubre,
-      entries: [{ clientId: ajena, amount: 175, sessions: 12 }]
-    });
-    assert.equal(estado, 400, 'sería mover dinero de un expediente a otro');
-  });
-
-  test('a quien ya está cubierto no se le vuelve a cobrar el mes', async () => {
-    // La generación ocurre el día exacto del corte. Usar hoy evita que la
-    // prueba dependa de una ventana de días futuros.
-    const enVentana = hoyPa();
-    const corte = partesPanama().d;
-    const mesEnCurso = mesActualPa();
-    const plan = await api.post('/api/plans', { name: 'Pareja en ventana', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    const p = await api.post('/api/clients', { fullName: 'Paga ya', planId: plan.datos.id, cutoffDay: corte });
-    const d = await api.post('/api/clients', { fullName: 'Cubierta ya', planId: plan.datos.id, cutoffDay: corte });
-    await api.patch(`/api/clients/${d.datos.id}`, { fullName: 'Cubierta ya', billingResponsibleClientId: p.datos.id });
-    const t = await api.post('/api/clients', { fullName: 'Sin cobertura', planId: plan.datos.id, cutoffDay: corte });
-    const suelta = t.datos.id;
-    // El cobro compartido es de ESTE ciclo: vence en el corte del período que se
-    // está generando. Con 'hoy' cerca de fin de mes caía en el mes anterior al
-    // corte y parecía —correctamente— un cobro de otro ciclo.
-    const f = await api.post('/api/invoices', { clientId: p.datos.id, concept: 'Mensualidad de los dos', amount: 350, dueOn: enVentana });
-    await api.post(`/api/invoices/${f.datos.id}/coverage`, {
-      billingPeriod: mesEnCurso,
-      entries: [{ clientId: d.datos.id, amount: 175, sessions: 12 }]
-    });
-
-    await api.post('/api/billing/recurring/generate', {});
-
-    const facturas = (await api.get('/api/invoices')).datos;
-    const suyas = facturas.filter(i => i.billed_for_client_id === d.datos.id && i.auto_generated
-      && String(i.billing_period).slice(0, 7) === mesEnCurso.slice(0, 7));
-    assert.equal(suyas.length, 0,
-      'su mensualidad ya entró dentro de los $350: cobrarla otra vez la daría por impaga');
-    // Un testigo con el mismo corte y sin cobertura: si a él tampoco se le
-    // emitiera nada, la prueba de arriba no estaría demostrando nada.
-    const testigo = facturas.filter(i => i.billed_for_client_id === suelta && i.auto_generated
-      && String(i.billing_period).slice(0, 7) === mesEnCurso.slice(0, 7));
-    assert.equal(testigo.length, 1, 'a quien no está cubierto sí se le emite');
-  });
-
-  test('una cobertura de un ciclo ANTERIOR no bloquea el cobro del ciclo nuevo', async () => {
-    // El bug de Julieta/Eduardo/Gila: el cobro de agosto (corte tardío) dejaba
-    // una cobertura etiquetada "septiembre" (punto medio del ciclo) que suprimía
-    // el cobro NUEVO de septiembre —otro ciclo—. La supresión debe mirar el mes
-    // del COBRO ORIGEN, no la etiqueta.
-    const corte = partesPanama().d;
-    const periodoNuevo = partesPanama().ym; // el mes que se va a generar hoy
-    const dueAntes = desplazarDiasPa(hoyPa(), -30); // cobro del ciclo previo
-    const plan = await api.post('/api/plans', { name: 'Corte tardío mislabel', billingModel: 'monthly', price: 240, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Cubierto ciclo anterior', planId: plan.datos.id, cutoffDay: corte });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 240, dueOn: dueAntes });
-    // Cobertura MAL etiquetada al mes nuevo (como la migración de Zoho), pero su
-    // cobro origen es del ciclo anterior.
-    await api.post(`/api/invoices/${f.datos.id}/coverage`, {
-      billingPeriod: `${periodoNuevo}-01`, entries: [{ clientId: c.datos.id, amount: 240, sessions: 8 }]
-    });
-    await api.post('/api/billing/recurring/generate', {});
-    const facturas = (await api.get('/api/invoices')).datos;
-    const nueva = facturas.filter(i => i.client_id === c.datos.id && i.auto_generated
-      && String(i.billing_period).slice(0, 7) === periodoNuevo);
-    assert.equal(nueva.length, 1, 'el cobro del ciclo nuevo SÍ se genera aunque el ciclo anterior tenga cobertura etiquetada a este mes');
-  });
-
-  test('el saldo se hace cargo de las clases ya dadas del ciclo', async () => {
-    // El orden real: la clase se marcó dada esta mañana, cuando todavía no
-    // existía el saldo, y la cobertura se aplicó después. Sin esto el saldo
-    // nace en 12 y esa clase no se le descuenta a nadie nunca.
-    const plan = await api.post('/api/plans', { name: 'Mensual con clase previa', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    const c = await api.post('/api/clients', { fullName: 'Entrenó antes del saldo', planId: plan.datos.id, cutoffDay: 28 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 175, dueOn: hoyPa() });
-
-    const s = await api.post('/api/sessions/batch', { clientId: c.datos.id, startsAt: [new Date(Date.now() - 3600_000).toISOString()], durationMinutes: 60, mode: 'Presencial' });
-    await api.patch(`/api/sessions/${s.datos.sesiones[0].id}/compliance`, { completed: true, completionPercent: 100 });
-    const sinSaldo = (await api.get('/api/clients')).datos.find(x => x.id === c.datos.id);
-    assert.equal(Number(sinSaldo.available_sessions), 0, 'todavía no hay de dónde descontar');
-
-    // El mes en curso, no el siguiente: la clase de hoy pertenece a este ciclo
-    // y con el mes siguiente quedaría fuera de la ventana según el día del mes
-    // en que corra la prueba.
-    const mesEnCurso = mesActualPa();
-    await api.post(`/api/invoices/${f.datos.id}/coverage`, {
-      billingPeriod: mesEnCurso,
-      entries: [{ clientId: c.datos.id, amount: 175, sessions: 12 }]
-    });
-
-    const despues = (await api.get('/api/clients')).datos.find(x => x.id === c.datos.id);
-    assert.equal(Number(despues.available_sessions), 11,
-      'la clase de esta mañana ya se dio: el saldo nace con 11, no con 12');
-  });
-
-  test('pero no de las de un ciclo ya cerrado', async () => {
-    // El límite importa: si alcanzara hacia atrás sin fin, un saldo nuevo
-    // nacería consumido por clases de meses que ya se cobraron y se cerraron.
-    const plan = await api.post('/api/plans', { name: 'Mensual con clase vieja', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    const c = await api.post('/api/clients', { fullName: 'Entrenó hace meses', planId: plan.datos.id, cutoffDay: 28 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 175, dueOn: hoyPa() });
-    const haceTresMeses = new Date(); haceTresMeses.setMonth(haceTresMeses.getMonth() - 3);
-    const s = await api.post('/api/sessions/batch', { clientId: c.datos.id, startsAt: [haceTresMeses.toISOString()], durationMinutes: 60, mode: 'Presencial' });
-    await api.patch(`/api/sessions/${s.datos.sesiones[0].id}/compliance`, { completed: true, completionPercent: 100 });
-
-    await api.post(`/api/invoices/${f.datos.id}/coverage`, {
-      billingPeriod: mesQueCubre,
-      entries: [{ clientId: c.datos.id, amount: 175, sessions: 12 }]
-    });
-
-    const despues = (await api.get('/api/clients')).datos.find(x => x.id === c.datos.id);
-    assert.equal(Number(despues.available_sessions), 12,
-      'una clase de hace tres meses no sale del saldo de este mes');
-  });
-
-  test('cubrir a quien ya tiene saldo del plan no lo duplica: lo reusa y lo enlaza', async () => {
-    // El caso Ricardo: al asignarle el plan mensual ya se le abrió su saldo del
-    // ciclo. Cuando ese mismo cobro de grupo se reparte con "Aplicar a
-    // mensualidades", su línea no debe abrirle un segundo saldo; debe reusar el
-    // que ya tiene y dejarlo marcado con de qué cobro salió.
-    const plan = await api.post('/api/plans', { name: 'Mensual titular grupo', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    const c = await api.post('/api/clients', { fullName: 'Titular con saldo previo', cutoffDay: 1 });
-    // Asignar el plan abre el saldo del ciclo (como en el expediente de Ricardo).
-    await api.patch(`/api/clients/${c.datos.id}/plan`, { planId: plan.datos.id, cutoffDay: 1 });
-    const antes = (await api.get('/api/packages')).datos
-      .filter(p => p.client_id === c.datos.id && p.kind === 'monthly' && p.status === 'active');
-    assert.equal(antes.length, 1, 'el plan ya le abrió su único saldo del ciclo');
-    assert.ok(!antes[0].origin_invoice_id, 'todavía sin cobro de origen');
-
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad grupo', amount: 175, dueOn: hoyPa() });
-    const mesEnCurso = mesActualPa();
-    await api.post(`/api/invoices/${f.datos.id}/coverage`, {
-      billingPeriod: mesEnCurso,
-      entries: [{ clientId: c.datos.id, amount: 175, sessions: 12 }]
-    });
-
-    const despues = (await api.get('/api/packages')).datos
-      .filter(p => p.client_id === c.datos.id && p.kind === 'monthly' && p.status === 'active');
-    assert.equal(despues.length, 1, 'sigue habiendo un solo saldo, no dos');
-    assert.equal(despues[0].id, antes[0].id, 'es el mismo saldo del plan, reusado');
-    assert.equal(despues[0].origin_invoice_id, f.datos.id, 'ahora sí lleva de qué cobro salió');
-  });
-
-  test('un cliente de clase suelta no recibe mensualidad aunque lo cubra un pagador mensual', async () => {
-    const pagador = await api.post('/api/clients', { fullName: 'Paga por la familia', billingModel: 'monthly', standardPrice: 200, cutoffDay: 1 });
-    const suelto = await api.post('/api/clients', { fullName: 'Depende pero es suelto', billingModel: 'single', standardPrice: 25, cutoffDay: 1, billingResponsibleClientId: pagador.datos.id });
-    const f = await api.post('/api/invoices', { clientId: pagador.datos.id, concept: 'Mensualidad', amount: 200, dueOn: hoyPa() });
-    await api.post(`/api/invoices/${f.datos.id}/coverage`, {
-      billingPeriod: mesActualPa(),
-      entries: [
-        { clientId: pagador.datos.id, amount: 175, sessions: 12 },
-        { clientId: suelto.datos.id, amount: 25, sessions: 8 }
-      ]
-    });
-    const paquetes = (await api.get('/api/packages')).datos;
-    assert.ok(!paquetes.some(p => p.client_id === suelto.datos.id && p.kind === 'monthly'),
-      'al de clase suelta no se le abre bolsa de mensualidad, aunque venga en las entradas');
-    assert.ok(paquetes.some(p => p.client_id === pagador.datos.id && p.kind === 'monthly'),
-      'al titular mensual sí');
-  });
-
-  test('el ciclo se ancla al día de corte del cliente, no al día del pago', async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual corte 15', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    const c = await api.post('/api/clients', { fullName: 'Corte 15 paga 17', planId: plan.datos.id, cutoffDay: 15 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 175, dueOn: hoyPa() });
-    await api.post(`/api/invoices/${f.datos.id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-    const paquetes = await api.get('/api/packages');
-    assert.equal(paquetes.estado, 200, `la lista de saldos respondió ${JSON.stringify(paquetes)}`);
-    const saldo = paquetes.datos.find(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.ok(saldo, 'el pago abre el saldo del ciclo');
-    const ciclo15 = cicloCortePa(hoyPa(), 15);
-    assert.equal(String(saldo.expires_on).slice(0, 10), ciclo15.vence, 'vence en el corte configurado, no el día de pago');
-    assert.match(saldo.label, new RegExp(`${ciclo15.inicio.split('-').reverse().join('-')}.*${ciclo15.vence.split('-').reverse().join('-')}`), 'la etiqueta muestra el ciclo del corte, no la fecha de pago');
-
-    // Un pago anticipado puede caer mucho antes del corte. Debe abrir el ciclo
-    // 28→28 que dice la factura, no un ciclo que empiece el día del pago.
-    const anticipado = await api.post('/api/clients', { fullName: 'Corte 28 paga anticipado', planId: plan.datos.id, cutoffDay: 28 });
-    const facturaAnticipada = await api.post('/api/invoices', {
-      clientId: anticipado.datos.id,
-      concept: 'Mensualidad anticipada',
-      amount: 175,
-      dueOn: hoyPa()
-    });
-    await api.post(`/api/invoices/${facturaAnticipada.datos.id}/confirm`, { method: 'Yappy', paidOn: hoyPa() });
-    const saldoAnticipado = (await api.get('/api/packages')).datos.find(p => p.client_id === anticipado.datos.id && p.kind === 'monthly');
-    const ciclo28 = cicloCortePa(hoyPa(), 28);
-    assert.equal(String(saldoAnticipado.expires_on).slice(0, 10), ciclo28.vence, 'un pago anticipado respeta el corte 28');
-    assert.match(saldoAnticipado.label, new RegExp(`${ciclo28.inicio.split('-').reverse().join('-')}.*${ciclo28.vence.split('-').reverse().join('-')}`), 'la etiqueta anticipada usa el rango del corte');
-  });
-
-  // Criterio de cierre (auditoría Codex): el paquete manual conserva el mismo
-  // rango clampado que usa el worker. Los casos futuros también verifican la
-  // nueva regla: el worker puede ver el cobro, pero no abre todavía ese saldo.
-  const casosDeCorte = [
-    { corte: 15, due: '2027-01-15', vence: '2027-02-15' },
-    { corte: 28, due: '2027-01-28', vence: '2027-02-28' },
-    { corte: 30, due: '2027-01-30', vence: '2027-02-28' }, // febrero no tiene 30
-    { corte: 31, due: '2027-01-31', vence: '2027-02-28' }, // ni 31
-    { corte: 31, due: '2027-02-28', vence: '2027-03-31' }, // clampado atrás, marzo restaura el 31
-    { corte: 28, due: '2027-12-28', vence: '2028-01-28' }, // cambio de año
-  ];
-  for (const { corte, due, vence } of casosDeCorte) {
-    test(`ciclo de corte ${corte} (due ${due}): worker y paquete manual vencen ${vence}`, async () => {
-      // Ruta paquete manual (POST /packages)
-      const cm = await api.post('/api/clients', { fullName: `Manual ${corte} ${due}`, billingModel: 'monthly', standardPrice: 200, cutoffDay: corte });
-      const manual = await api.post('/api/packages', { clientId: cm.datos.id, totalSessions: 8, amount: 200, kind: 'monthly', dueOn: due });
-      const pm = (await api.get('/api/packages')).datos.find(p => p.id === manual.datos.id);
-      assert.equal(String(pm.expires_on).slice(0, 10), vence, `paquete manual vence ${vence}`);
-
-      // Un cobro futuro no debe abrir el saldo antes del inicio del ciclo.
-      const plan = await api.post('/api/plans', { name: `Plan ${corte} ${due}`, billingModel: 'monthly', price: 200, sessionsIncluded: 8 });
-      const cw = await api.post('/api/clients', { fullName: `Worker ${corte} ${due}`, planId: plan.datos.id, cutoffDay: corte });
-      const f = await api.post('/api/invoices', { clientId: cw.datos.id, concept: 'Mensualidad', amount: 200, dueOn: due });
-      await api.post('/api/billing/recurring/generate', {});
-      const pkgsCw = (await api.get('/api/packages')).datos.filter(p => p.client_id === cw.datos.id && p.kind === 'monthly');
-      assert.equal(pkgsCw.some(p => String(p.expires_on).slice(0, 10) === vence), false,
-        `el worker no debe abrir el ciclo futuro: ${JSON.stringify(pkgsCw)}`);
-    });
-  }
-
-  test('worker y paquete manual comparten el ciclo vigente, incluido corte 31', async () => {
-    const corte = 31;
-    const due = hoyPa();
-    const plan = await api.post('/api/plans', { name: 'Worker vigente corte 31', billingModel: 'monthly', price: 200, sessionsIncluded: 8 });
-    const cw = await api.post('/api/clients', { fullName: 'Worker vigente', planId: plan.datos.id, cutoffDay: corte });
-    const f = await api.post('/api/invoices', { clientId: cw.datos.id, concept: 'Mensualidad', amount: 200, dueOn: due });
-    await api.post('/api/billing/recurring/generate', {});
-    const pw = (await api.get('/api/packages')).datos.find(p => p.client_id === cw.datos.id && p.kind === 'monthly');
-    const ciclo = cicloCortePa(due, corte);
-    assert.ok(pw, 'el worker abre el ciclo vigente');
-    assert.equal(String(pw.purchased_on).slice(0, 10), ciclo.inicio);
-    assert.equal(String(pw.expires_on).slice(0, 10), ciclo.vence);
-    assert.match(pw.label, new RegExp(`${ciclo.inicio.slice(8, 10)}-${ciclo.inicio.slice(5, 7)}-${ciclo.inicio.slice(0, 4)}.*${ciclo.vence.slice(8, 10)}-${ciclo.vence.slice(5, 7)}-${ciclo.vence.slice(0, 4)}`));
-    assert.ok(f.datos.id, 'conserva el cobro que originó la prueba');
-  });
-
-  test('no colapsa dos saldos legítimos del mismo ciclo familiar', async () => {
-    const plan = await api.post('/api/plans', { name: 'Dos líneas mismo ciclo', billingModel: 'monthly', price: 175, sessionsIncluded: 4 });
-    const c = await api.post('/api/clients', { fullName: 'Beneficiario con dos líneas', planId: plan.datos.id, cutoffDay: partesPanama().d });
-    const primera = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad propia', amount: 175, dueOn: hoyPa() , confirmDuplicate: true });
-    const segunda = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad familiar', amount: 175, dueOn: hoyPa() , confirmDuplicate: true });
-    await api.post('/api/billing/recurring/generate', {});
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(saldos.length, 2, 'dos cobros del mismo ciclo pueden abrir dos saldos');
-    assert.deepEqual(saldos.map(p => p.origin_invoice_id).sort(), [primera.datos.id, segunda.datos.id].sort(),
-      'cada saldo conserva el cobro de su propia línea');
-  });
-
-  test('reutiliza y enlaza el saldo abierto por el plan al cobrar el mismo ciclo', async () => {
-    const corte = partesPanama().d;
-    const plan = await api.post('/api/plans', { name: 'Plan con cobro posterior', billingModel: 'monthly', price: 175, sessionsIncluded: 4 });
-    const c = await api.post('/api/clients', { fullName: 'Plan sin origen de cobro', billingModel: 'single', standardPrice: 25, cutoffDay: corte });
-    await api.patch(`/api/clients/${c.datos.id}/plan`, { planId: plan.datos.id, cutoffDay: corte });
-
-    const ciclo = cicloCortePa(hoyPa(), corte);
-    const antes = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(antes.length, 1, 'asignar el plan abre un solo saldo del ciclo');
-    assert.equal(String(antes[0].purchased_on).slice(0, 10), ciclo.inicio);
-    assert.equal(String(antes[0].expires_on).slice(0, 10), ciclo.vence);
-    assert.equal(antes[0].origin_invoice_id, null, 'el saldo del plan aún no tiene cobro de origen');
-
-    const factura = await api.post('/api/invoices', {
-      clientId: c.datos.id, concept: 'Mensualidad del ciclo', amount: 175, dueOn: hoyPa()
-    });
-    await api.post('/api/billing/recurring/generate', {});
-
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(saldos.length, 1, 'el cobro recurrente no debe duplicar el saldo del plan');
-    assert.equal(saldos[0].id, antes[0].id, 'se reutiliza el saldo que ya existía');
-    assert.equal(saldos[0].origin_invoice_id, factura.datos.id, 'el saldo queda enlazado al cobro recurrente');
-  });
-
-  test('las 4 rutas usan el mismo ciclo de corte (misma fuente de verdad)', async () => {
-    // Cierra el criterio de la auditoría: asignación de plan, paquete manual y
-    // confirmación de pago producen el MISMO ciclo (inicio, expires y etiqueta).
-    // El worker se compara con el paquete manual en los 6 casos de borde de
-    // arriba, así que por transitividad las 4 rutas comparten la fuente de verdad.
-    const corte = 31; // fin de mes: el caso que desbordaba
-    const plan = await api.post('/api/plans', { name: 'Cuatro rutas', billingModel: 'monthly', price: 200, sessionsIncluded: 8 });
-
-    // Ruta 1 — ASIGNACIÓN DE PLAN: abre el saldo del ciclo actual. Es la referencia.
-    const c1 = await api.post('/api/clients', { fullName: 'Ruta plan', billingModel: 'monthly', standardPrice: 200, cutoffDay: corte });
-    await api.patch(`/api/clients/${c1.datos.id}/plan`, { planId: plan.datos.id, cutoffDay: corte });
-    const sPlan = (await api.get('/api/packages')).datos.find(p => p.client_id === c1.datos.id && p.kind === 'monthly');
-    assert.ok(sPlan, 'asignar el plan abre el saldo del ciclo');
-    const inicio = String(sPlan.purchased_on).slice(0, 10);
-    const vence = String(sPlan.expires_on).slice(0, 10);
-    const etiqueta = sPlan.label;
-
-    // Ruta 2 — PAQUETE MANUAL con el mismo inicio de ciclo.
-    const c2 = await api.post('/api/clients', { fullName: 'Ruta manual', billingModel: 'monthly', standardPrice: 200, cutoffDay: corte });
-    const man = await api.post('/api/packages', { clientId: c2.datos.id, totalSessions: 8, amount: 200, kind: 'monthly', dueOn: inicio });
-    const sMan = (await api.get('/api/packages')).datos.find(p => p.id === man.datos.id);
-    assert.equal(String(sMan.expires_on).slice(0, 10), vence, 'paquete manual: mismo expires que asignar plan');
-    assert.equal(sMan.label, etiqueta, 'paquete manual: misma etiqueta que asignar plan');
-
-    // Ruta 3 — CONFIRMAR PAGO (cobertura) con el mismo inicio de ciclo. Con plan
-    // (para que la cobertura sepa cuántas sesiones abrir) pero sin saldo previo:
-    // crear el cliente con plan fija la meta pero no abre saldo; lo abre el pago.
-    const c3 = await api.post('/api/clients', { fullName: 'Ruta confirmar', planId: plan.datos.id, cutoffDay: corte });
-    const inv = await api.post('/api/invoices', { clientId: c3.datos.id, concept: 'Mensualidad', amount: 200, dueOn: inicio });
-    await api.post(`/api/invoices/${inv.datos.id}/confirm`, { method: 'Efectivo', paidOn: inicio });
-    const sConf = (await api.get('/api/packages')).datos.find(p => p.client_id === c3.datos.id && p.kind === 'monthly');
-    assert.ok(sConf, 'confirmar el pago abre el saldo del ciclo');
-    assert.equal(String(sConf.expires_on).slice(0, 10), vence, 'confirmar pago: mismo expires que asignar plan');
-    assert.equal(sConf.label, etiqueta, 'confirmar pago: misma etiqueta que asignar plan');
-  });
-
-  test('la mensualidad automática abre el saldo anclado al corte, no al 1° de mes', async () => {
-    // Antes el saldo automático vencía el 1° (mes calendario). Para un corte 15
-    // debe correr 15→15: era lo que dejaba el paquete "actual" desalineado y con
-    // las clases del ciclo cayendo en el saldo equivocado (caso Michelle).
-    const plan = await api.post('/api/plans', { name: 'Auto corte 15', billingModel: 'monthly', price: 200, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Auto corte quince', planId: plan.datos.id, cutoffDay: 15 });
-    // Un cobro vigente; la renovación de saldo usa el corte 15 aunque el pago
-    // se registre hoy, y no el día de ejecución como fecha de ciclo.
-    await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 200, dueOn: hoyPa() });
-    await api.post('/api/billing/recurring/generate', {});
-    const saldo = (await api.get('/api/packages')).datos.find(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.ok(saldo, 'la renovación abre el saldo del cobro');
-    const ciclo = cicloCortePa(hoyPa(), 15);
-    assert.equal(String(saldo.expires_on).slice(0, 10), ciclo.vence, 'vence el 15 (corte), no el 1° de noviembre');
-    assert.equal(String(saldo.purchased_on).slice(0, 10), ciclo.inicio, 'inicia en el corte configurado');
-  });
-
-  test('el saldo también descuenta las clases que el cliente canceló y perdió', async () => {
-    // Joel: si el cliente cancela sin pedir reagendar, la clase se consume igual.
-    // Si la canceló ANTES de que existiera el saldo (o con el saldo desalineado),
-    // la reconciliación la descuenta al abrir el saldo, igual que una clase dada.
-    const plan = await api.post('/api/plans', { name: 'Mensual con cancelada', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    const c = await api.post('/api/clients', { fullName: 'Canceló antes del saldo', planId: plan.datos.id, cutoffDay: 28 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 175, dueOn: hoyPa() });
-    // Una clase de esta mañana que el cliente canceló sin reagendar, cuando aún
-    // no había saldo del que descontar.
-    const s = await api.post('/api/sessions/batch', { clientId: c.datos.id, startsAt: [new Date(Date.now() - 3600_000).toISOString()], durationMinutes: 60, mode: 'Presencial' });
-    await api.delete(`/api/sessions/${s.datos.sesiones[0].id}?rescheduled=false`);
-    const sinSaldo = (await api.get('/api/clients')).datos.find(x => x.id === c.datos.id);
-    assert.equal(Number(sinSaldo.available_sessions), 0, 'todavía no hay saldo del que descontar');
-
-    const mesEnCurso = mesActualPa();
-    await api.post(`/api/invoices/${f.datos.id}/coverage`, {
-      billingPeriod: mesEnCurso,
-      entries: [{ clientId: c.datos.id, amount: 175, sessions: 12 }]
-    });
-    const despues = (await api.get('/api/clients')).datos.find(x => x.id === c.datos.id);
-    assert.equal(Number(despues.available_sessions), 11,
-      'la clase que canceló y perdió consume su cupo: el saldo nace en 11, no en 12');
-  });
-
-  test('no anticipado: entrena sin saldo mensual y la factura se calcula al cierre', async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual no anticipado', billingModel: 'monthly', price: 275, sessionsIncluded: 10 });
-    const fechaReferencia = hoyPa();
-    const cutoff = Number(fechaReferencia.slice(8, 10));
-    const c = await api.post('/api/clients', { fullName: 'Paga al final', planId: plan.datos.id, cutoffDay: cutoff, paymentMode: 'no_anticipado' });
-    const factura = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 0, dueOn: fechaReferencia });
-    await api.post('/api/billing/recurring/generate', {});
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly').length, 0);
-    const lote = await api.post('/api/sessions/batch', { clientId: c.datos.id, startsAt: [new Date(Date.now() - 30 * 60_000).toISOString()], durationMinutes: 60, mode: 'Presencial' });
-    const marcada = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    assert.equal(marcada.datos.billing.action, 'not_debited', 'entrena aunque no exista una bolsa mensual');
-    await api.post('/api/billing/recurring/generate', {});
-    const actualizada = (await api.get('/api/invoices')).datos.find(item => item.id === factura.datos.id);
-    assert.equal(Number(actualizada.amount), 25, 'la factura cobra la sesión impartida');
-  });
-
-  test('no anticipado: un cobro al corte no abre un saldo duplicado', async () => {
-    const fechaReferencia = hoyPa();
-    const cutoff = Number(fechaReferencia.slice(8, 10));
-    const fechaAnterior = desplazarDiasPa(fechaReferencia, -1);
-    const c = await api.post('/api/clients', {
-      fullName: 'Cobro enlazado al cierre', billingModel: 'monthly', standardPrice: 275,
-      cutoffDay: cutoff, paymentMode: 'no_anticipado'
-    });
-    assert.equal(c.estado, 201, JSON.stringify(c.datos));
-
-    const entrenamiento = await api.post('/api/sessions/batch', {
-      clientId: c.datos.id,
-      startsAt: [new Date(Date.now() - 15 * 60_000).toISOString()],
-      durationMinutes: 30,
-      mode: 'Presencial'
-    });
-    assert.equal(entrenamiento.estado, 201, JSON.stringify(entrenamiento.datos));
-    await api.patch(`/api/sessions/${entrenamiento.datos.sesiones[0].id}/compliance`, {
-      outcome: 'completed', completionPercent: 100
-    });
-    const cobro = await api.post('/api/invoices', {
-      clientId: c.datos.id, concept: 'Mensualidad actual', amount: 0, dueOn: fechaReferencia
-    });
-    await api.post('/api/billing/recurring/generate', {});
-
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(saldos.length, 0, 'el crédito por sesión no crea ningún saldo mensual');
-    const actualizada = (await api.get('/api/invoices')).datos.find(item => item.id === cobro.datos.id);
-    assert.equal(Number(actualizada.amount), 25, 'el cobro se recalcula desde la sesión realizada');
-  });
-
-  test('una factura de crédito pagada no cambia al corregir un ciclo cerrado', async () => {
-    const plan = await api.post('/api/plans', { name: 'Crédito congelable', billingModel: 'monthly', price: 275, sessionsIncluded: 10 });
-    const c = await api.post('/api/clients', {
-      fullName: 'Factura de crédito congelada', planId: plan.datos.id, cutoffDay: 15,
-      paymentMode: 'no_anticipado', creditSessionPrice: 25
-    });
-    const dueOn = ultimoCorte15();
-    const diaClase = desplazarDiasPa(dueOn, -1);
-    const primera = await api.post('/api/sessions/batch', {
-      clientId: c.datos.id, startsAt: [instantePa(diaClase, '10:00')], durationMinutes: 60, mode: 'Presencial'
-    });
-    await api.patch(`/api/sessions/${primera.datos.sesiones[0].id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    const factura = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Sesiones a crédito', amount: 25, dueOn });
-    await api.post(`/api/invoices/${factura.datos.id}/confirm`, { method: 'Efectivo', paidOn: dueOn });
-    const listadoAntes = await api.get('/api/invoices');
-    assert.equal(listadoAntes.estado, 200, JSON.stringify(listadoAntes.datos));
-    const antes = listadoAntes.datos.find(item => item.id === factura.datos.id);
-    assert.equal(Number(antes.amount), 25);
-    assert.equal(antes.status, 'confirmed');
-
-    const segunda = await api.post('/api/sessions/batch', {
-      clientId: c.datos.id, startsAt: [instantePa(diaClase, '12:00')], durationMinutes: 60, mode: 'Presencial'
-    });
-    await api.patch(`/api/sessions/${segunda.datos.sesiones[0].id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    await api.post('/api/billing/recurring/generate', {});
-    const despues = (await api.get('/api/invoices')).datos.find(item => item.id === factura.datos.id);
-    assert.equal(Number(despues.amount), 25, 'el recálculo automático no reescribe un ciclo cerrado pagado');
-    assert.equal(despues.status, 'confirmed', 'el estado pagado permanece confirmado');
-  });
-
-  test('la mensualidad familiar se abre aunque el dependiente ya tenga cobertura de otro cobro (clases extra)', async () => {
-    const pagador = await api.post('/api/clients', { fullName: 'Paga por el grupo', billingModel: 'monthly', standardPrice: 900, cutoffDay: 15 });
-    const dep = await api.post('/api/clients', { fullName: 'Dependiente con extra', billingModel: 'monthly', standardPrice: 240, cutoffDay: 15 });
-    await api.patch(`/api/clients/${dep.datos.id}`, { fullName: 'Dependiente con extra', billingResponsibleClientId: pagador.datos.id, cutoffDay: 15 });
-    // Clases que el dependiente pagó por su cuenta, aplicadas como cobertura de
-    // SU propio cobro: deja una fila invoice_coverage(dep, septiembre) que antes
-    // hacía chocar y borrar la mensualidad familiar.
-    const propio = await api.post('/api/invoices', { clientId: dep.datos.id, concept: 'Mensualidad', amount: 120, dueOn: hoyPa() });
-    await api.post(`/api/invoices/${propio.datos.id}/coverage`, {
-      billingPeriod: mesActualPa(), entries: [{ clientId: dep.datos.id, amount: 120, sessions: 4 }]
-    });
-    // El cobro de grupo del pagador cubre la mensualidad familiar del dependiente.
-    const f = await api.post('/api/invoices', { clientId: pagador.datos.id, concept: 'Mensualidad', amount: 900, dueOn: hoyPa() });
-    await api.post(`/api/invoices/${f.datos.id}/coverage`, {
-      billingPeriod: mesActualPa(), entries: [{ clientId: dep.datos.id, amount: 240, sessions: 8 }]
-    });
-    const activos = (await api.get('/api/packages')).datos.filter(p => p.client_id === dep.datos.id && p.kind === 'monthly' && p.status === 'active');
-    assert.equal(activos.length, 2, 'quedan dos saldos: las clases extra y la mensualidad familiar');
-    const cliente = (await api.get('/api/clients')).datos.find(x => x.id === dep.datos.id);
-    assert.equal(Number(cliente.available_sessions), 12, '4 extra + 8 de la mensualidad familiar');
-  });
-
-  test('la renovación usa las sesiones del perfil (Sesiones esperadas al mes), no del plan', async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual base 8', billingModel: 'monthly', price: 175, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Ajusta sesiones en perfil', planId: plan.datos.id, cutoffDay: 1 });
-    // La entrenadora ajusta en el perfil: ahora toma 10 clases al mes.
-    await api.patch(`/api/clients/${c.datos.id}`, { fullName: 'Ajusta sesiones en perfil', monthlySessionTarget: 10, cutoffDay: 1 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 175, dueOn: hoyPa() });
-    await api.post(`/api/invoices/${f.datos.id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-    const saldo = (await api.get('/api/packages')).datos.find(p => p.client_id === c.datos.id && p.kind === 'monthly' && p.status === 'active');
-    assert.ok(saldo, 'se abrió el saldo al confirmar');
-    assert.equal(Number(saldo.total_sessions), 10, 'toma las 10 del perfil, no las 8 del plan');
-  });
-
-  test('quitar la cobertura se lleva el saldo que nadie usó', async () => {
-    const { datos } = await api.get(`/api/invoices/${factura}/coverage`);
-    const suya = datos.applied.find(a => a.client_id === beatris);
-    const { estado } = await api.delete(`/api/invoices/${factura}/coverage/${suya.id}`);
-    assert.equal(estado, 200);
-    const clientes = (await api.get('/api/clients')).datos;
-    assert.equal(Number(clientes.find(c => c.id === beatris).available_sessions), 0,
-      'sin cobertura no hay sesiones: dejarlas sueltas sería regalarlas');
   });
 });
 
@@ -1051,75 +338,7 @@ describe('informe de asistencia flexible', () => {
   });
 });
 
-describe('integridad de saldos y concurrencia', () => {
-  test('dos generaciones simultáneas abren un solo saldo y no descuentan dos veces', async () => {
-    const plan = await api.post('/api/plans', { name: 'Concurrencia mensual', billingModel: 'monthly', price: 180, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Worker concurrente', planId: plan.datos.id, cutoffDay: 15 });
-    await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 180, dueOn: hoyPa() });
-    const lote = await api.post('/api/sessions/batch', { clientId: c.datos.id, startsAt: [new Date(Date.now() - 3600_000).toISOString()], durationMinutes: 60, mode: 'Presencial' });
-    await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-
-    const resultados = await Promise.all([
-      api.post('/api/billing/recurring/generate', {}),
-      api.post('/api/billing/recurring/generate', {})
-    ]);
-    assert.deepEqual(resultados.map(r => r.estado).sort(), [200, 200], 'las dos corridas terminan correctamente');
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(saldos.length, 1, 'dos workers no crean dos saldos del mismo ciclo');
-    assert.equal(Number(saldos[0].used_sessions), 1, 'la sesión no se descuenta dos veces');
-  });
-
-  test('un saldo mensual vencido no aparece como disponible', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Saldo vencido visible', billingModel: 'monthly', standardPrice: 180, cutoffDay: 15 });
-    const p = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 8, amount: 180, kind: 'monthly', expiresOn: enDiasPa(-2).iso });
-    await api.patch(`/api/packages/${p.datos.id}`, { markPaid: true });
-    const cliente = (await api.get('/api/clients')).datos.find(row => row.id === c.datos.id);
-    assert.equal(Number(cliente.available_sessions), 0, 'un saldo mensual vencido no suma disponibles');
-    const diario = (await api.get(`/api/trainings/daily?date=${hoyPa()}`)).datos.find(row => row.client_id === c.datos.id);
-    assert.equal(Number(diario.available_sessions), 0, 'el registro diario usa la misma regla');
-    const saldo = (await api.get('/api/packages')).datos.find(row => row.id === p.datos.id);
-    assert.equal(saldo.vencido_con_saldo, true, 'el saldo sigue visible como vencido para poder gestionarlo');
-  });
-});
-
 describe('modalidad de pago y cobros pendientes', () => {
-  test('la cancelación a crédito requiere decisión y se refleja en la factura', async () => {
-    const c = await api.post('/api/clients', {
-      fullName: 'Julio cancelación manual', billingModel: 'monthly', standardPrice: 275,
-      monthlySessionTarget: 12, creditSessionPrice: 25, cutoffDay: 31, paymentMode: 'no_anticipado'
-    });
-    const factura = await api.post('/api/invoices', {
-      clientId: c.datos.id, concept: 'Mensualidad', amount: 0, dueOn: hoyPa()
-    });
-    await api.post('/api/billing/recurring/generate', {});
-    const lote = await api.post('/api/sessions/batch', {
-      clientId: c.datos.id, startsAt: [new Date(Date.now() - 20 * 60_000).toISOString()],
-      durationMinutes: 30, mode: 'Presencial'
-    });
-    const cancelada = await api.delete(`/api/sessions/${lote.datos.sesiones[0].id}?rescheduled=false`);
-    assert.equal(cancelada.estado, 200);
-    assert.equal(cancelada.datos.compensacion, null, 'por defecto no se cobra una negociación pendiente');
-    let actualizada = (await api.get('/api/invoices')).datos.find(item => item.id === factura.datos.id);
-    assert.equal(Number(actualizada.amount), 0);
-
-    const editada = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/cancellation`, {
-      cancelledBy: 'client', rescheduled: false, resolution: 'none', creditCharge: true
-    });
-    assert.equal(editada.estado, 200);
-    assert.equal(editada.datos.session.credit_charge, true);
-    actualizada = (await api.get('/api/invoices')).datos.find(item => item.id === factura.datos.id);
-    assert.equal(Number(actualizada.amount), 25, 'la cancelación cobrada suma una sesión a $25');
-    assert.match(JSON.stringify(actualizada.line_items), /Cancelación cobrada/);
-  });
-
-  test('una mensualidad anticipada pendiente no abre un paquete activo manualmente', async () => {
-    const plan = await api.post('/api/plans', { name: 'Anticipado pendiente', billingModel: 'monthly', price: 180, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Anticipado sin pagar', planId: plan.datos.id, cutoffDay: 15, paymentMode: 'anticipado' });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 180, dueOn: hoyPa() });
-    const respuesta = await api.post(`/api/invoices/${f.datos.id}/package`, { totalSessions: 8, expiresOn: enDiasPa(21).iso });
-    assert.equal(respuesta.estado, 409, 'el saldo anticipado exige confirmar el pago');
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id).length, 0, 'no deja un saldo activo colgado');
-  });
 
   test('la modalidad se conserva al crear y cambiar el cliente', async () => {
     const c = await api.post('/api/clients', { fullName: 'Modalidad editable', billingModel: 'monthly', standardPrice: 180, cutoffDay: 15 });
@@ -1130,12 +349,11 @@ describe('modalidad de pago y cobros pendientes', () => {
     assert.equal(row.payment_mode, 'no_anticipado');
   });
 
-  test('el monto mensual propio actualiza la membresía y deja auditoría sin tocar plan, saldos ni facturas', async () => {
+  test('el monto mensual propio actualiza la membresía y deja auditoría sin tocar plan ni facturas', async () => {
     const plan = await api.post('/api/plans', { name: 'Catálogo para monto propio', billingModel: 'monthly', price: 460, sessionsIncluded: 12 });
     const creado = await api.post('/api/clients', { fullName: 'Monto propio auditable', planId: plan.datos.id, cutoffDay: 15 });
     assert.equal(creado.estado, 201);
     const clientId = creado.datos.id;
-    const saldosAntes = (await api.get('/api/packages')).datos.filter(item => item.client_id === clientId);
     const facturasAntes = (await api.get('/api/invoices')).datos.filter(item => item.client_id === clientId);
 
     const actualizado = await api.patch(`/api/clients/${clientId}`, {
@@ -1148,8 +366,6 @@ describe('modalidad de pago y cobros pendientes', () => {
     assert.equal(row.plan_id, plan.datos.id, 'el plan comercial no cambia');
     const [membership] = await db`SELECT amount FROM memberships WHERE client_id = ${clientId} AND status = 'active'`;
     assert.equal(Number(membership.amount), 450, 'la membresía activa sigue el monto propio');
-    assert.deepEqual((await api.get('/api/packages')).datos.filter(item => item.client_id === clientId), saldosAntes,
-      'editar el monto no abre ni modifica saldos');
     assert.deepEqual((await api.get('/api/invoices')).datos.filter(item => item.client_id === clientId), facturasAntes,
       'editar el monto no toca facturas existentes');
 
@@ -1199,387 +415,6 @@ describe('modalidad de pago y cobros pendientes', () => {
     assert.match(rechazado.datos.error, /membresía activa/i);
     const row = (await api.get('/api/clients')).datos.find(item => item.id === clientId);
     assert.equal(Number(row.standard_price), 460, 'un cambio sin membresía no altera el precio');
-  });
-});
-
-describe('cobertura end-to-end de facturación y modalidad de pago', () => {
-  async function saldoGeneradoPorWorker(paymentMode, nombre, sessions = 3) {
-    const plan = await api.post('/api/plans', {
-      name: `${nombre} plan`, billingModel: 'monthly', price: 180, sessionsIncluded: sessions
-    });
-    assert.equal(plan.estado, 201);
-    const c = await api.post('/api/clients', {
-      fullName: nombre, planId: plan.datos.id, cutoffDay: 1, paymentMode
-    });
-    assert.equal(c.estado, 201);
-    const factura = await api.post('/api/invoices', {
-      clientId: c.datos.id, concept: 'Mensualidad', amount: paymentMode === 'no_anticipado' ? 0 : 180, dueOn: hoyPa()
-    });
-    assert.equal(factura.estado, 201);
-    const generado = await api.post('/api/billing/recurring/generate', {});
-    assert.equal(generado.estado, 200);
-    const saldo = (await api.get('/api/packages')).datos.find(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    if (paymentMode === 'no_anticipado') {
-      assert.equal(saldo, undefined, 'el crédito por sesión no abre una bolsa mensual');
-    } else {
-      assert.ok(saldo, `${paymentMode}: el worker debe abrir el saldo del ciclo`);
-      assert.equal(saldo.status, 'active', `${paymentMode}: el saldo debe permitir entrenar`);
-    }
-    return { clientId: c.datos.id, invoiceId: factura.datos.id, packageId: saldo?.id || null, saldo };
-  }
-
-  test('un cliente nuevo recorre cliente → plan → saldo → sesión → descuento', async () => {
-    const plan = await api.post('/api/plans', {
-      name: 'Alta completa', billingModel: 'monthly', price: 210, sessionsIncluded: 3
-    });
-    const creado = await api.post('/api/clients', {
-      fullName: 'Cliente nuevo e2e', billingModel: 'single', standardPrice: 35, cutoffDay: 1
-    });
-    assert.equal(creado.estado, 201);
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === creado.datos.id).length, 0,
-      'un cliente recién creado aún no tiene saldo mensual');
-
-    const asignado = await api.patch(`/api/clients/${creado.datos.id}/plan`, { planId: plan.datos.id, cutoffDay: 1 });
-    assert.equal(asignado.estado, 200);
-    const antes = (await api.get('/api/packages')).datos.find(p => p.client_id === creado.datos.id && p.kind === 'monthly');
-    assert.ok(antes, 'asignar el plan abre el saldo del ciclo');
-    assert.equal(Number(antes.total_sessions), 3);
-
-    const lote = await api.post('/api/sessions/batch', {
-      clientId: creado.datos.id,
-      startsAt: [new Date(Date.now() - 45 * 60_000).toISOString()],
-      durationMinutes: 45,
-      mode: 'Presencial'
-    });
-    assert.equal(lote.estado, 201);
-    const marcada = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, {
-      outcome: 'completed', completionPercent: 100
-    });
-    assert.equal(marcada.estado, 200);
-    assert.equal(marcada.datos.billing.action, 'debited');
-    assert.equal(marcada.datos.billing.packageId, antes.id);
-    assert.equal(marcada.datos.billing.remainingSessions, 2);
-
-    const despues = (await api.get('/api/packages')).datos.find(p => p.id === antes.id);
-    assert.equal(Number(despues.used_sessions), 1, 'el flujo completo debe consumir una sesión del saldo contratado');
-  });
-
-  test('una mensualidad anticipada pendiente sí permite entrenar por el worker, aunque la ruta manual esté bloqueada', async () => {
-    const flujo = await saldoGeneradoPorWorker('anticipado', 'Anticipado pendiente que entrena', 2);
-    assert.equal(flujo.saldo.origin_invoice_id, flujo.invoiceId,
-      'el saldo anticipado queda ligado al cobro que ya existe');
-
-    const lote = await api.post('/api/sessions/batch', {
-      clientId: flujo.clientId,
-      startsAt: [new Date(Date.now() - 30 * 60_000).toISOString()],
-      durationMinutes: 30,
-      mode: 'Presencial'
-    });
-    const marcada = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, {
-      outcome: 'completed', completionPercent: 100
-    });
-    assert.equal(marcada.estado, 200);
-    assert.equal(marcada.datos.billing.packageId, flujo.packageId,
-      'el cliente puede entrenar aunque la factura anticipada siga pendiente');
-    assert.equal(marcada.datos.billing.remainingSessions, 1);
-  });
-
-  test('una cobertura familiar liga el cobro al expediente de cada persona y descuenta al dependiente que entrenó', async () => {
-    const plan = await api.post('/api/plans', {
-      name: 'Familiar e2e', billingModel: 'monthly', price: 120, sessionsIncluded: 2
-    });
-    const pagador = await api.post('/api/clients', {
-      fullName: 'Pagador e2e', planId: plan.datos.id, cutoffDay: 1
-    });
-    const dependiente = await api.post('/api/clients', {
-      fullName: 'Dependiente e2e', planId: plan.datos.id, cutoffDay: 1
-    });
-    await api.patch(`/api/clients/${dependiente.datos.id}`, {
-      fullName: 'Dependiente e2e', billingResponsibleClientId: pagador.datos.id
-    });
-    const factura = await api.post('/api/invoices', {
-      clientId: pagador.datos.id, concept: 'Mensualidad familiar', amount: 240, dueOn: hoyPa()
-    });
-    const cobertura = await api.post(`/api/invoices/${factura.datos.id}/coverage`, {
-      billingPeriod: mesActualPa(),
-      entries: [
-        { clientId: pagador.datos.id, amount: 120, sessions: 2 },
-        { clientId: dependiente.datos.id, amount: 120, sessions: 2 }
-      ]
-    });
-    assert.equal(cobertura.estado, 201);
-
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.kind === 'monthly');
-    const saldoPagador = saldos.find(p => p.client_id === pagador.datos.id);
-    const saldoDependiente = saldos.find(p => p.client_id === dependiente.datos.id);
-    assert.ok(saldoPagador && saldoDependiente, 'la cobertura debe abrir un saldo por expediente');
-    assert.equal(saldoPagador.origin_invoice_id, factura.datos.id);
-    assert.equal(saldoDependiente.origin_invoice_id, factura.datos.id);
-
-    const lote = await api.post('/api/sessions/batch', {
-      clientId: dependiente.datos.id,
-      startsAt: [new Date(Date.now() - 20 * 60_000).toISOString()],
-      durationMinutes: 30,
-      mode: 'Presencial'
-    });
-    const marcada = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, {
-      outcome: 'completed', completionPercent: 100
-    });
-    assert.equal(marcada.datos.billing.packageId, saldoDependiente.id,
-      'el débito pertenece a quien entrenó, no a quien pagó');
-
-    const finales = (await api.get('/api/packages')).datos;
-    assert.equal(Number(finales.find(p => p.id === saldoPagador.id).used_sessions), 0);
-    assert.equal(Number(finales.find(p => p.id === saldoDependiente.id).used_sessions), 1);
-  });
-
-  test('la renovación de ambas modalidades conserva la regla de origen del saldo', async () => {
-    for (const paymentMode of ['anticipado', 'no_anticipado']) {
-      const flujo = await saldoGeneradoPorWorker(paymentMode, `Renovación ${paymentMode}`);
-      if (paymentMode === 'anticipado') {
-        assert.equal(flujo.saldo.origin_invoice_id, flujo.invoiceId,
-          'anticipado: el cobro emitido abre su propio saldo');
-      } else {
-        assert.equal(flujo.saldo, undefined,
-          'no anticipado: no se crea saldo mensual, sólo se factura lo impartido');
-      }
-    }
-  });
-
-  test('la cancelación del cliente descuenta el saldo contratado en ambas modalidades', async () => {
-    for (const paymentMode of ['anticipado', 'no_anticipado']) {
-      const flujo = await saldoGeneradoPorWorker(paymentMode, `Cancelación ${paymentMode}`);
-      const lote = await api.post('/api/sessions/batch', {
-        clientId: flujo.clientId,
-        startsAt: [new Date(Date.now() - 15 * 60_000).toISOString()],
-        durationMinutes: 30,
-        mode: 'Presencial'
-      });
-      const cancelada = await api.delete(`/api/sessions/${lote.datos.sesiones[0].id}?rescheduled=false`);
-      assert.equal(cancelada.estado, 200);
-      if (paymentMode === 'anticipado') {
-        assert.equal(cancelada.datos.compensacion.tipo, 'debit');
-        const saldo = (await api.get('/api/packages')).datos.find(p => p.id === flujo.packageId);
-        assert.equal(Number(saldo.used_sessions), 1, `${paymentMode}: cancelar sin reprogramar consume la clase`);
-      } else {
-        assert.equal(cancelada.datos.compensacion, null, 'a crédito la cancelación queda pendiente de decisión');
-        const sesion = (await api.get('/api/sessions')).datos.find(s => s.id === lote.datos.sesiones[0].id);
-        assert.equal(sesion.credit_charge, false);
-      }
-    }
-  });
-
-  test('la reconciliación al abrir el saldo recoge clases ya marcadas en ambas modalidades', async () => {
-    for (const paymentMode of ['anticipado', 'no_anticipado']) {
-      const plan = await api.post('/api/plans', {
-        name: `Reconciliación ${paymentMode}`, billingModel: 'monthly', price: 180, sessionsIncluded: 2
-      });
-      const c = await api.post('/api/clients', {
-        fullName: `Reconciliación ${paymentMode}`, planId: plan.datos.id, cutoffDay: 1, paymentMode
-      });
-      const lote = await api.post('/api/sessions/batch', {
-        clientId: c.datos.id,
-        startsAt: [new Date(Date.now() - 10 * 60_000).toISOString()],
-        durationMinutes: 30,
-        mode: 'Presencial'
-      });
-      const marcadaAntes = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, {
-        outcome: 'completed', completionPercent: 100
-      });
-      assert.equal(marcadaAntes.datos.billing.action, 'not_debited',
-        `${paymentMode}: antes de abrir el saldo no hay de dónde descontar`);
-      await api.post('/api/invoices', {
-        clientId: c.datos.id, concept: 'Mensualidad', amount: 180, dueOn: hoyPa()
-      });
-      await api.post('/api/billing/recurring/generate', {});
-      const saldo = (await api.get('/api/packages')).datos.find(p => p.client_id === c.datos.id && p.kind === 'monthly');
-      if (paymentMode === 'anticipado') {
-        assert.ok(saldo, `${paymentMode}: el worker debe crear el saldo`);
-        assert.equal(Number(saldo.used_sessions), 1,
-          `${paymentMode}: la reconciliación debe recoger la clase marcada antes`);
-      } else {
-        assert.equal(saldo, undefined, 'a crédito la sesión ya marcada no abre saldo mensual');
-        const factura = (await api.get('/api/invoices')).datos.find(i => i.client_id === c.datos.id);
-        assert.equal(Number(factura.amount), 25, 'la factura cobra la sesión realizada a $25');
-      }
-    }
-  });
-
-});
-
-describe('el saldo dice de qué cobro salió', () => {
-  test('POST /api/packages enlaza el saldo con su cobro, visible en Paquetes y en el expediente', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Origen del saldo', billingModel: 'package', standardPrice: 200, cutoffDay: 15 });
-    const p = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 10, amount: 200, kind: 'package' });
-    const saldo = (await api.get('/api/packages')).datos.find(x => x.id === p.datos.id);
-    assert.equal(saldo.origin_invoice_id, p.datos.invoice_id, 'el saldo apunta a su cobro');
-    const balances = await api.get(`/api/clients/${c.datos.id}/balances`);
-    const b = balances.datos.find(x => x.id === p.datos.id);
-    assert.equal(b.origin_invoice_id, p.datos.invoice_id, 'y el expediente muestra el mismo origen');
-  });
-});
-
-describe('asignar un plan mensual abre el saldo del ciclo', () => {
-  test('al asignar la mensualidad se abre el saldo activo con las sesiones del plan, sin duplicar', async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual saldo al asignar', billingModel: 'monthly', price: 480, sessionsIncluded: 12 });
-    const c = await api.post('/api/clients', { fullName: 'Nuevo mensual', billingModel: 'single', standardPrice: 25, cutoffDay: 15 });
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id).length, 0, 'arranca sin saldo');
-
-    await api.patch(`/api/clients/${c.datos.id}/plan`, { planId: plan.datos.id, cutoffDay: 15 });
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(saldos.length, 1, 'abre el saldo del ciclo al asignar la mensualidad');
-    assert.equal(saldos[0].status, 'active', 'nace activo para poder descontar clases');
-    assert.equal(Number(saldos[0].total_sessions), 12, 'con las sesiones del plan');
-
-    await api.patch(`/api/clients/${c.datos.id}/plan`, { planId: plan.datos.id, cutoffDay: 15 });
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly').length, 1, 'reasignar no duplica el saldo');
-  });
-});
-
-describe('marcar un saldo pendiente como pagado a mano', () => {
-  test('markPaid activa un paquete pendiente sin crear un cobro nuevo', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Pagó por fuera', billingModel: 'package', standardPrice: 200, cutoffDay: 15 });
-    const p = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 10, amount: 200, kind: 'package' });
-    assert.equal((await api.get('/api/packages')).datos.find(x => x.id === p.datos.id).status, 'pending', 'nace pendiente');
-    const facturasAntes = (await api.get('/api/invoices')).datos.length;
-
-    const marcado = await api.patch(`/api/packages/${p.datos.id}`, { markPaid: true });
-    assert.equal(marcado.datos.status, 'active', 'marcarlo pagado lo activa');
-    assert.equal((await api.get('/api/invoices')).datos.length, facturasAntes, 'no crea un cobro nuevo');
-
-    const devuelto = await api.patch(`/api/packages/${p.datos.id}`, { markPaid: false });
-    assert.equal(devuelto.datos.status, 'pending', 'y se puede devolver a pendiente');
-  });
-});
-
-describe('confirmar una mensualidad abre sola su cobertura', () => {
-  const hoy = new Date().toISOString().slice(0, 10);
-  let planId;
-  before(async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual autocobertura', billingModel: 'monthly', price: 120, sessionsIncluded: 8 });
-    planId = plan.datos.id;
-  });
-
-  test('al confirmar el pago se abre el saldo mensual con las sesiones del plan, y lo informa', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Paga y entrena', planId, cutoffDay: 15 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad manual', amount: 120, dueOn: hoy });
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id).length, 0, 'sin pagar no hay saldo');
-
-    const { datos } = await api.post(`/api/invoices/${f.datos.id}/confirm`, { method: 'Efectivo', paidOn: hoy });
-    assert.ok(Array.isArray(datos.coberturaAutomatica) && datos.coberturaAutomatica.length === 1, 'devuelve lo abierto para avisar a la entrenadora');
-    assert.equal(datos.coberturaAutomatica[0].sessions, 8);
-
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(saldos.length, 1, 'el pago abre el saldo mensual sin un segundo paso');
-    assert.equal(Number(saldos[0].total_sessions), 8);
-  });
-
-  test('no duplica el saldo si la generación ya lo había abierto', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Ya tenía saldo', planId, cutoffDay: new Date(Date.now() + 3 * 24 * 3600_000).getDate() });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad manual', amount: 120, dueOn: hoy });
-    // La generación abre el saldo sin dejar fila en invoice_coverage.
-    await api.post('/api/billing/recurring/generate', {});
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly').length, 1, 'la generación ya lo abrió');
-
-    const { datos } = await api.post(`/api/invoices/${f.datos.id}/confirm`, { method: 'Efectivo', paidOn: hoy });
-    assert.equal(datos.coberturaAutomatica.length, 0, 'no vuelve a abrir lo que ya está abierto');
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly').length, 1, 'sigue habiendo un solo saldo');
-  });
-
-  test('un cobro que no es mensualidad no abre saldo mensual', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Paga por sesiones', billingModel: 'single', standardPrice: 25, cutoffDay: 15 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Clase suelta', amount: 25, dueOn: hoy });
-    const { datos } = await api.post(`/api/invoices/${f.datos.id}/confirm`, { method: 'Efectivo', paidOn: hoy });
-    assert.equal(datos.coberturaAutomatica.length, 0, 'un cobro que no es mensualidad no dispara la apertura');
-    assert.equal((await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly').length, 0, 'y no crea un saldo mensual');
-  });
-
-  test('un pago parcial conserva el saldo real y no bloquea las clases', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Pago parcial y entrena', planId, cutoffDay: 15 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad parcial', amount: 120, dueOn: hoy });
-    const parcial = await api.post(`/api/invoices/${f.datos.id}/confirm`, { amount: 50, method: 'Efectivo', paidOn: hoy });
-    assert.equal(parcial.datos.status, 'pending', 'un pago incompleto sigue pendiente');
-    assert.equal(Number(parcial.datos.balance), 70, 'la factura conserva el saldo por cobrar');
-    const listado = (await api.get('/api/invoices')).datos.find(item => item.id === f.datos.id);
-    assert.equal(Number(listado.paid_amount), 50, 'la lista muestra lo recibido');
-    assert.equal(Number(listado.balance_amount), 70, 'la lista muestra lo que falta');
-    assert.equal(Number((await api.get('/api/clients')).datos.find(item => item.id === c.datos.id).deuda_pendiente), 70, 'el expediente muestra sólo la deuda restante');
-    assert.equal((await api.get('/api/packages')).datos.filter(item => item.client_id === c.datos.id && item.kind === 'monthly').length, 1, 'la mensualidad queda disponible aunque el pago sea parcial');
-  });
-
-  test('el saldo se puede completar y luego corregir sin quitar las clases', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Corrección de pago', planId, cutoffDay: 15 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad editable', amount: 120, dueOn: hoy });
-    await api.post(`/api/invoices/${f.datos.id}/confirm`, { amount: 50, method: 'Efectivo', paidOn: hoy });
-    const completa = await api.patch(`/api/invoices/${f.datos.id}/payment`, { amount: 120, method: 'Transferencia bancaria', paidOn: hoy });
-    assert.equal(completa.datos.invoice.status, 'confirmed', 'al completar pasa a confirmada');
-    assert.equal(Number(completa.datos.invoice.balance), 0);
-    const corregida = await api.patch(`/api/invoices/${f.datos.id}/payment`, { amount: 50, method: 'Efectivo', paidOn: hoy });
-    assert.equal(corregida.datos.invoice.status, 'pending', 'al corregirla vuelve a mostrar pago parcial');
-    assert.equal(Number(corregida.datos.invoice.balance), 70);
-    assert.equal((await api.get('/api/packages')).datos.filter(item => item.client_id === c.datos.id && item.kind === 'monthly').length, 1, 'corregir el cobro no revoca el saldo ni las clases');
-  });
-
-  test('confirmar un paquete avisa que se activó, y no reavisa al reconfirmar', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Compra paquete', billingModel: 'package', standardPrice: 200, cutoffDay: 15 });
-    const p = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 10, amount: 200, kind: 'package' });
-    // El paquete nace dormido: sus sesiones no cuentan hasta confirmar el pago.
-    assert.equal((await api.get('/api/packages')).datos.find(x => x.id === p.datos.id).status, 'pending');
-
-    const primero = await api.post(`/api/invoices/${p.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: hoy });
-    assert.ok(primero.datos.paqueteActivado, 'avisa que el paquete se activó');
-    assert.equal(primero.datos.paqueteActivado.kind, 'package');
-    assert.equal(primero.datos.paqueteActivado.sessions, 10);
-    assert.equal((await api.get('/api/packages')).datos.find(x => x.id === p.datos.id).status, 'active', 'y de verdad queda activo');
-
-    // Editar el pago ya registrado no vuelve a "activar" ni a avisar.
-    const otra = await api.patch(`/api/invoices/${p.datos.invoice_id}/payment`, { method: 'Yappy', paidOn: hoy });
-    assert.equal(otra.datos.paqueteActivado, null, 'no reavisa sobre un paquete que ya estaba activo');
-  });
-});
-
-describe('aplicar un cobro ya pagado a un paquete de clases', () => {
-  const hoy = new Date().toISOString().slice(0, 10);
-  const enDias = n => new Date(Date.now() + n * 24 * 3600_000).toISOString().slice(0, 10);
-  let clienteId, facturaId;
-  before(async () => {
-    const c = await api.post('/api/clients', { fullName: 'Compró un paquete suelto', billingModel: 'package', standardPrice: 200, cutoffDay: 15 });
-    clienteId = c.datos.id;
-    const f = await api.post('/api/invoices', { clientId: clienteId, concept: 'Paquete 10 clases', amount: 200, dueOn: hoy });
-    facturaId = f.datos.id;
-  });
-
-  test('abre un saldo de paquete ligado al cobro, sin emitir factura nueva', async () => {
-    const antes = (await api.get('/api/invoices')).datos.length;
-    const { estado, datos } = await api.post(`/api/invoices/${facturaId}/package`, { totalSessions: 10, expiresOn: enDias(21) });
-    assert.equal(estado, 201);
-    assert.equal(Number(datos.package.total_sessions), 10);
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === clienteId && p.kind === 'package');
-    assert.equal(saldos.length, 1, 'abre el saldo del paquete');
-    assert.equal(saldos[0].status, 'active', 'y queda disponible al momento');
-    assert.equal((await api.get('/api/invoices')).datos.length, antes, 'no cobra nada nuevo: el ingreso sigue siendo el del cobro');
-    // Un cobro local NO se salda solo al aplicar: eso es sólo para los de Zoho
-    // congelados de la migración. El local tiene su propio "Confirmar pago".
-    assert.equal(datos.saldado, false, 'un cobro local no se marca pagado al aplicar el paquete');
-    assert.equal((await api.get('/api/invoices')).datos.find(x => x.id === facturaId).status, 'pending', 'sigue pendiente hasta confirmar el pago');
-  });
-
-  test('no permite aplicar a paquete un cobro de una mensualidad', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Cliente mensual sin paquete', billingModel: 'monthly', standardPrice: 200, cutoffDay: 15 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 200, dueOn: hoy });
-    const respuesta = await api.post(`/api/invoices/${f.datos.id}/package`, { totalSessions: 8, expiresOn: enDias(21) });
-    assert.equal(respuesta.estado, 409, 'la opción de paquete no aplica a una mensualidad');
-  });
-
-  test('no se puede aplicar dos veces al mismo cobro', async () => {
-    const { estado } = await api.post(`/api/invoices/${facturaId}/package`, { totalSessions: 5, expiresOn: enDias(21) });
-    assert.equal(estado, 409, 'el cobro ya tiene su paquete');
-  });
-
-  test('rechaza una validez de más de 6 semanas', async () => {
-    const f = await api.post('/api/invoices', { clientId: clienteId, concept: 'Otro paquete', amount: 100, dueOn: hoy });
-    const { estado } = await api.post(`/api/invoices/${f.datos.id}/package`, { totalSessions: 8, expiresOn: enDias(60) });
-    assert.equal(estado, 400, 'un paquete no puede durar más de 6 semanas');
   });
 });
 
@@ -1641,8 +476,6 @@ describe('el resultado de una sesión se dice, no se deduce', () => {
     const plan = await api.post('/api/plans', { name: 'Mensual para marcar', billingModel: 'monthly', price: 100, sessionsIncluded: 8 });
     const c = await api.post('/api/clients', { fullName: 'Se marcó por error', planId: plan.datos.id, cutoffDay: 1 });
     clientId = c.datos.id;
-    const p = await api.post('/api/packages', { clientId, totalSessions: 8, amount: 100, kind: 'monthly' });
-    await api.post(`/api/invoices/${p.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: desplazarDiasPa(hoyPa(), -30) });
     // Mañana: todavía no ha ocurrido, así que no puede haberse cumplido ni incumplido.
     const manana = new Date(Date.now() + 24 * 3600_000).toISOString();
     const lote = await api.post('/api/sessions/batch', { clientId, startsAt: [manana], durationMinutes: 60, mode: 'Presencial' });
@@ -1653,8 +486,6 @@ describe('el resultado de una sesión se dice, no se deduce', () => {
     const respuesta = await api.patch(`/api/sessions/${sesionFutura.id}/compliance`, { outcome: 'completed', completionPercent: 100 });
     assert.equal(respuesta.estado, 409);
     assert.match(respuesta.datos.error, /futura/i);
-    const marcada = (await api.get('/api/packages')).datos.find(p => p.client_id === clientId);
-    assert.equal(Number(marcada.used_sessions), 0, 'una futura no descuenta');
     const agenda = (await api.get('/api/sessions')).datos.find(s => s.id === sesionFutura.id);
     assert.equal(agenda.status, 'scheduled');
   });
@@ -1678,14 +509,13 @@ describe('el resultado de una sesión se dice, no se deduce', () => {
     const pasada = new Date(Date.now() - 24 * 3600_000).toISOString();
     const lote = await api.post('/api/sessions/batch', { clientId, startsAt: [pasada], durationMinutes: 60, mode: 'Presencial' });
     const sesion = lote.datos.sesiones[0];
-    await api.patch(`/api/sessions/${sesion.id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    const marcada = (await api.get('/api/packages')).datos.find(p => p.client_id === clientId);
-    assert.equal(Number(marcada.used_sessions), 1, 'una pasada sí descuenta');
+    const marcada = await api.patch(`/api/sessions/${sesion.id}/compliance`, { outcome: 'completed', completionPercent: 100 });
+    assert.equal(marcada.datos.status, 'completed', 'una pasada sí se marca');
+    assert.equal(marcada.datos.billing, undefined, 'marcar ya no habla de un saldo (D-14)');
 
     const { datos } = await api.patch(`/api/sessions/${sesion.id}/compliance`, { outcome: 'scheduled', completionPercent: 0 });
     assert.equal(datos.status, 'scheduled');
-    const devuelta = (await api.get('/api/packages')).datos.find(p => p.client_id === clientId);
-    assert.equal(Number(devuelta.used_sessions), 0, 'al desmarcar devuelve la sesión al saldo');
+    assert.equal(datos.completed_by_user_id, null, 'al desmarcar se retira la marca');
   });
 
   test('el contrato viejo sigue funcionando', async () => {
@@ -1710,14 +540,11 @@ describe('transiciones de estado de sesiones', () => {
 });
 
 describe('una clase cancelada por equivocación se puede reactivar', () => {
-  let clientId, packageId;
+  let clientId;
   before(async () => {
     const plan = await api.post('/api/plans', { name: 'Mensual para reactivar', billingModel: 'monthly', price: 120, sessionsIncluded: 8 });
     const c = await api.post('/api/clients', { fullName: 'Cancelé sin querer', planId: plan.datos.id, cutoffDay: 1 });
     clientId = c.datos.id;
-    const p = await api.post('/api/packages', { clientId, totalSessions: 8, amount: 120, kind: 'monthly' });
-    packageId = p.datos.id;
-    await api.post(`/api/invoices/${p.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: desplazarDiasPa(hoyPa(), -30) });
   });
 
   const nuevaClase = async () => {
@@ -1725,22 +552,19 @@ describe('una clase cancelada por equivocación se puede reactivar', () => {
     const lote = await api.post('/api/sessions/batch', { clientId, startsAt: [manana], durationMinutes: 60, mode: 'Presencial' });
     return lote.datos.sesiones[0];
   };
-  const saldoUsado = async () => Number((await api.get('/api/packages')).datos.find(p => p.id === packageId).used_sessions);
 
-  test('reactivar la devuelve a programada y le regresa la clase al saldo', async () => {
+  test('reactivar la devuelve a programada', async () => {
     const sesion = await nuevaClase();
-    // El cliente cancela sin reprogramar: la clase se descuenta del paquete.
-    await api.delete(`/api/sessions/${sesion.id}?rescheduled=false`);
-    assert.equal(await saldoUsado(), 1, 'cancelar sin reprogramar descuenta la clase');
+    // El cliente cancela sin reprogramar: la clase cuenta como perdida en su ciclo.
+    const cancelada = await api.delete(`/api/sessions/${sesion.id}?rescheduled=false`);
+    assert.equal(cancelada.datos.session.cancellation_resolution, 'debit');
 
     const { estado, datos } = await api.post(`/api/sessions/${sesion.id}/reactivate`);
     assert.equal(estado, 200);
     assert.equal(datos.session.status, 'scheduled', 'vuelve a estar programada');
-    assert.equal(await saldoUsado(), 0, 'y le devuelve la clase al saldo');
 
     const enAgenda = (await api.get('/api/sessions')).datos.find(x => x.id === sesion.id);
     assert.equal(enAgenda.cancellation_resolution, null, 'no quedan rastros de la cancelación');
-    assert.equal(enAgenda.package_debited, false);
   });
 
   test('sólo se reactiva una sesión cancelada', async () => {
@@ -2087,8 +911,6 @@ describe('cumplimiento canónico contra el calendario completo', () => {
 
   test('una pausa se informa, pero no se convierte en cumplimiento ni en falta', async () => {
     const c = await api.post('/api/clients', { fullName: 'Métrica en pausa', billingModel: 'package', standardPrice: 50, cutoffDay: 15 });
-    const paquete = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 2, amount: 50, kind: 'package' });
-    await api.post(`/api/invoices/${paquete.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
     const futura = await api.post('/api/sessions', { clientId: c.datos.id, startsAt: instantePa(desplazarDiasPa(hoyPa(), 1), '10:00'), durationMinutes: 60, mode: 'Presencial' });
     const pausada = await api.post(`/api/clients/${c.datos.id}/package-pause`, { reason: 'Prueba de pausa' });
     assert.equal(pausada.estado, 201);
@@ -2122,38 +944,6 @@ describe('cumplimiento canónico contra el calendario completo', () => {
     const resumen = await api.get('/api/compliance/summary?period=week');
     const resumenCliente = resumen.datos.clients.find(item => item.clientId === c.datos.id);
     assert.deepEqual({ activities: resumenCliente.activities, compliancePercent: resumenCliente.compliancePercent }, { activities: 1, compliancePercent: 0 });
-  });
-});
-
-describe('con dos saldos, se gasta el que vence antes', () => {
-  // El caso de Ernesto: su mensualidad la paga otro, y él se compra aparte un
-  // paquete de clases sueltas que no caduca. Al mes siguiente ese paquete es
-  // el más antiguo, y gastarlo primero dejaría vencer sin usar las clases de
-  // la mensualidad —que sí caducan— y se las contaría como incumplidas.
-  let clientId;
-  before(async () => {
-    const c = await api.post('/api/clients', { fullName: 'Mensualidad y extra', billingModel: 'monthly', standardPrice: 280, cutoffDay: 28 });
-    clientId = c.datos.id;
-    // Primero el paquete suelto, sin vencimiento.
-    const extra = await api.post('/api/packages', { clientId, totalSessions: 4, amount: 140, kind: 'package' });
-    await api.post(`/api/invoices/${extra.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: desplazarDiasPa(hoyPa(), -30) });
-    // Después la mensualidad, que vence en el corte.
-    const vence = new Date(Date.now() + 10 * 24 * 3600_000).toISOString().slice(0, 10);
-    const mensual = await api.post('/api/packages', { clientId, totalSessions: 8, amount: 280, kind: 'monthly', expiresOn: vence });
-    await api.post(`/api/invoices/${mensual.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: desplazarDiasPa(hoyPa(), -30) });
-  });
-
-  test('la clase sale de la mensualidad, no del paquete sin vencimiento', async () => {
-    const cuando = new Date(Date.now() - 3600_000).toISOString();
-    const lote = await api.post('/api/sessions/batch', { clientId, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-    await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === clientId);
-    const mensual = saldos.find(p => p.kind === 'monthly');
-    const extra = saldos.find(p => p.kind === 'package');
-    assert.equal(Number(mensual.used_sessions), 1,
-      'se gasta lo que caduca primero, o se pierde y encima cuenta como incumplida');
-    assert.equal(Number(extra.used_sessions), 0, 'el paquete sin vencimiento puede esperar');
   });
 });
 
@@ -2210,51 +1000,6 @@ describe('cancelar y reprogramar se cuentan por separado', () => {
     await api.patch(`/api/sessions/${s.id}`, { startsAt: masTarde.toISOString(), durationMinutes: 60, mode: 'Presencial' });
     const despues = await conteo();
     assert.equal(despues.reprogramaciones, 3, 'cualquier cambio de horario es una reprogramación');
-  });
-});
-
-describe('saldo al marcar una clase', () => {
-  let clientId;
-  let packageId;
-  const saldos = async () => (await api.get('/api/packages')).datos.filter(p => p.client_id === clientId);
-
-  before(async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual sin reposición automática', billingModel: 'monthly', price: 280, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Marca y descuenta', planId: plan.datos.id, cutoffDay: 15 });
-    clientId = c.datos.id;
-    const p = await api.post('/api/packages', { clientId, totalSessions: 8, amount: 280, kind: 'monthly', expiresOn: enDiasPa(21).iso });
-    packageId = p.datos.id;
-    await api.post(`/api/invoices/${p.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-  });
-
-  test('una reprogramación no crea un saldo de reposición suelto', async () => {
-    const cuando = new Date(Date.now() - 24 * 3600_000).toISOString();
-    const lote = await api.post('/api/sessions/batch', { clientId, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-    await api.delete(`/api/sessions/${lote.datos.sesiones[0].id}?rescheduled=true`);
-    await api.post('/api/billing/recurring/generate', {});
-    assert.equal((await saldos()).filter(p => p.kind === 'makeup').length, 0,
-      'reprogramar conserva la sesión; no abre una bolsa nueva');
-  });
-
-  test('marcar como no cumplida consume el paquete y dice de dónde salió', async () => {
-    const cuando = new Date(Date.now() - 3600_000).toISOString();
-    const lote = await api.post('/api/sessions/batch', { clientId, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-    const respuesta = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, { outcome: 'no_show', completionPercent: 0 });
-    assert.equal(respuesta.datos.status, 'no_show');
-    assert.equal(respuesta.datos.billing.action, 'debited');
-    assert.match(respuesta.datos.billing.packageLabel, /Mensualidad/);
-    assert.equal(respuesta.datos.billing.remainingSessions, 7);
-    const saldo = (await saldos()).find(p => p.id === packageId);
-    assert.equal(Number(saldo.used_sessions), 1, 'la clase perdida consume su sesión contratada');
-  });
-
-  test('marcar como cumplida consume el mismo paquete y devuelve el aviso', async () => {
-    const cuando = new Date(Date.now() - 1800_000).toISOString();
-    const lote = await api.post('/api/sessions/batch', { clientId, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-    const respuesta = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    assert.equal(respuesta.datos.billing.action, 'debited');
-    assert.equal(respuesta.datos.billing.packageId, packageId);
-    assert.equal(respuesta.datos.billing.remainingSessions, 6);
   });
 });
 
@@ -2404,128 +1149,6 @@ describe('cuando cancela la entrenadora', () => {
     assert.equal(Number(despues), Number(antes), 'ese contador mide al cliente, no a ella');
   });
 
-  test('reprogramar no crea un saldo separado y la nueva clase consume el plan', async () => {
-    const paquete = await api.post('/api/packages', {
-      clientId, totalSessions: 8, amount: 280, kind: 'monthly', expiresOn: enDiasPa(21).iso
-    });
-    await api.post(`/api/invoices/${paquete.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-    const s = await agendarPasada();
-    const { datos } = await api.delete(`/api/sessions/${s.id}?rescheduled=true&by=trainer&resolution=makeup`);
-    assert.equal(datos.compensacion, null, 'reprogramar no abre una bolsa aparte');
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === clientId);
-    assert.equal(saldos.filter(p => p.kind === 'makeup').length, 0, 'no crea un saldo makeup');
-    const reemplazo = await api.post('/api/sessions/batch', {
-      clientId, startsAt: [new Date(Date.now() - 90 * 60_000).toISOString()], durationMinutes: 60, mode: 'Presencial'
-    });
-    const realizada = await api.patch(`/api/sessions/${reemplazo.datos.sesiones[0].id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    assert.equal(realizada.datos.billing.packageId, paquete.datos.id, 'la nueva clase usa el saldo del corte');
-    const saldo = (await api.get('/api/packages')).datos.find(p => p.id === paquete.datos.id);
-    assert.equal(Number(saldo.used_sessions), 1, 'la clase reprogramada consume el paquete contratado');
-  });
-
-  test('reprogramar después de marcar como realizada devuelve el débito al saldo', async () => {
-    const plan = await api.post('/api/plans', { name: 'Revierte reprogramación', billingModel: 'monthly', price: 280, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Reprogramó después de entrenar', planId: plan.datos.id, cutoffDay: 1 });
-    const paquete = await api.post('/api/packages', {
-      clientId: c.datos.id, totalSessions: 8, amount: 280, kind: 'monthly', expiresOn: enDiasPa(21).iso
-    });
-    await api.post(`/api/invoices/${paquete.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-
-    const lote = await api.post('/api/sessions/batch', {
-      clientId: c.datos.id,
-      startsAt: [new Date(Date.now() - 45 * 60_000).toISOString()],
-      durationMinutes: 60,
-      mode: 'Presencial'
-    });
-    const marcada = await api.patch(`/api/sessions/${lote.datos.sesiones[0].id}/compliance`, {
-      outcome: 'completed', completionPercent: 100
-    });
-    assert.equal(marcada.datos.billing.action, 'debited');
-    let saldo = (await api.get('/api/packages')).datos.find(p => p.id === paquete.datos.id);
-    assert.equal(Number(saldo.used_sessions), 1, 'marcarla como realizada descuenta una clase');
-
-    const reprogramada = await api.delete(`/api/sessions/${lote.datos.sesiones[0].id}?rescheduled=true&by=client`);
-    assert.equal(reprogramada.estado, 200);
-    assert.equal(reprogramada.datos.session.package_debited, false, 'la sesión reprogramada deja de apuntar al saldo');
-    assert.equal(reprogramada.datos.session.package_id, null);
-    saldo = (await api.get('/api/packages')).datos.find(p => p.id === paquete.datos.id);
-    assert.equal(Number(saldo.used_sessions), 0, 'reprogramar devuelve la clase al saldo');
-  });
-
-  test('mover de día una sesión realizada también devuelve el débito', async () => {
-    const plan = await api.post('/api/plans', { name: 'Mover realizada', billingModel: 'monthly', price: 280, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Movida después de entrenar', planId: plan.datos.id, cutoffDay: 1 });
-    const paquete = await api.post('/api/packages', {
-      clientId: c.datos.id, totalSessions: 8, amount: 280, kind: 'monthly', expiresOn: enDiasPa(21).iso
-    });
-    await api.post(`/api/invoices/${paquete.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-    const original = new Date(Date.now() - 26 * 3600_000);
-    const lote = await api.post('/api/sessions/batch', {
-      clientId: c.datos.id, startsAt: [original.toISOString()], durationMinutes: 60, mode: 'Presencial'
-    });
-    const id = lote.datos.sesiones[0].id;
-    await api.patch(`/api/sessions/${id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    const nuevaFecha = new Date(Date.now() - 45 * 60_000);
-    const movida = await api.patch(`/api/sessions/${id}`, {
-      startsAt: nuevaFecha.toISOString(), durationMinutes: 60, mode: 'Presencial'
-    });
-    assert.equal(movida.estado, 200);
-    assert.equal(movida.datos.package_debited, false, 'mover la realizada la convierte en reprogramada sin débito');
-    const saldo = (await api.get('/api/packages')).datos.find(p => p.id === paquete.datos.id);
-    assert.equal(Number(saldo.used_sessions), 0, 'moverla de día devuelve la clase al saldo');
-  });
-
-  test('mover de hora una sesión realizada también la reprograma y devuelve el débito', async () => {
-    const plan = await api.post('/api/plans', { name: 'Mover hora realizada', billingModel: 'monthly', price: 280, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Movida de hora después de entrenar', planId: plan.datos.id, cutoffDay: 1 });
-    const paquete = await api.post('/api/packages', {
-      clientId: c.datos.id, totalSessions: 8, amount: 280, kind: 'monthly', expiresOn: enDiasPa(21).iso
-    });
-    await api.post(`/api/invoices/${paquete.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-    const original = new Date(Date.now() - 26 * 3600_000);
-    const lote = await api.post('/api/sessions/batch', {
-      clientId: c.datos.id, startsAt: [original.toISOString()], durationMinutes: 60, mode: 'Presencial'
-    });
-    const id = lote.datos.sesiones[0].id;
-    await api.patch(`/api/sessions/${id}/compliance`, { outcome: 'completed', completionPercent: 100 });
-    const nuevaHora = new Date(original); nuevaHora.setUTCMinutes(nuevaHora.getUTCMinutes() + 90);
-    const movida = await api.patch(`/api/sessions/${id}`, {
-      startsAt: nuevaHora.toISOString(), durationMinutes: 60, mode: 'Presencial'
-    });
-    assert.equal(movida.estado, 200);
-    assert.equal(movida.datos.status, 'completed', 'moverla conserva que fue cumplida');
-    assert.equal(movida.datos.package_debited, false, 'moverla devuelve el débito aunque sólo cambie la hora');
-    const saldo = (await api.get('/api/packages')).datos.find(p => p.id === paquete.datos.id);
-    assert.equal(Number(saldo.used_sessions), 0, 'el saldo recupera la clase reprogramada');
-    const cliente = (await api.get('/api/clients')).datos.find(x => x.id === c.datos.id);
-    assert.equal(Number(cliente.reprogramaciones_ciclo), 1, 'el movimiento queda en el contador de reprogramaciones');
-  });
-
-  test('el descuento baja el cobro del mes siguiente', async () => {
-    // El corte vigente ya comenzó; la prueba sólo depende de que el cobro
-    // actual se genere, no de adelantar el próximo ciclo.
-    const corte = partesPanama().d;
-    const c = await api.post('/api/clients', { fullName: 'Le deben dos clases', planId, cutoffDay: corte });
-    for (let i = 1; i <= 2; i += 1) {
-      const cuando = new Date(Date.now() - i * 2 * 3600_000).toISOString();
-      const lote = await api.post('/api/sessions/batch', { clientId: c.datos.id, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-      await api.delete(`/api/sessions/${lote.datos.sesiones[0].id}?rescheduled=false&by=trainer&resolution=discount`);
-    }
-
-    const { datos } = await api.post('/api/billing/recurring/generate', {});
-    assert.equal(datos.descuentos, 2, 'los dos créditos se aplican');
-
-    const suyas = (await api.get('/api/invoices')).datos.filter(x => x.client_id === c.datos.id);
-    assert.equal(suyas.length, 1);
-    assert.equal(Number(suyas[0].amount), 210, '280 menos dos clases de 35');
-    assert.match(suyas[0].concept, /menos 2 clases no dadas/, 'y el cobro dice por qué es menor');
-
-    // Y se consumen: un crédito que sigue pendiente después de aplicarse
-    // volvería a bajar el cobro del mes siguiente, regalando el doble.
-    const cliente = (await api.get('/api/clients')).datos.find(x => x.id === c.datos.id);
-    assert.equal(Number(cliente.credito_pendiente), 0, 'aplicado es aplicado, no se cobra dos veces');
-  });
-
   test('puede cancelar sin compensar, y tampoco le afecta al cliente', async () => {
     const otro = await api.post('/api/clients', { fullName: 'Sin compensacion', planId, cutoffDay: 1 });
     const cuando = new Date(Date.now() - 2 * 3600_000).toISOString();
@@ -2533,10 +1156,8 @@ describe('cuando cancela la entrenadora', () => {
     const { datos } = await api.delete(`/api/sessions/${lote.datos.sesiones[0].id}?rescheduled=false&by=trainer&resolution=none`);
     assert.equal(datos.compensacion, null, 'ni saldo a favor ni crédito: se decidirá luego o no hay nada que compensar');
 
-    const cliente = (await api.get('/api/clients')).datos.find(x => x.id === otro.datos.id);
-    assert.equal(Number(cliente.credito_pendiente), 0, 'no se le inventa un descuento');
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === otro.datos.id);
-    assert.equal(saldos.length, 0, 'ni una clase a favor');
+    const [{ creditos }] = await db`SELECT count(*)::int AS creditos FROM billing_credits WHERE client_id = ${otro.datos.id}`;
+    assert.equal(creditos, 0, 'no se le inventa un descuento');
 
     const fila = (await api.get('/api/compliance/summary?period=month')).datos.clients.find(x => x.clientId === otro.datos.id);
     assert.equal(fila, undefined, 'y su cumplimiento sigue intacto: la canceló ella');
@@ -2561,16 +1182,6 @@ describe('cuando cancela la entrenadora', () => {
       { act: noPresentada.activities, miss: noPresentada.missed, pct: noPresentada.compliancePercent },
       'cancelar sin reponer y no presentarse pesan lo mismo');
     assert.equal(cancelada.compliancePercent, 0);
-  });
-
-  test('descontar deja el crédito por el valor de la clase', async () => {
-    const otro = await api.post('/api/clients', { fullName: 'Prefiere descuento', planId, cutoffDay: 1 });
-    const cuando = new Date(Date.now() - 2 * 3600_000).toISOString();
-    const lote = await api.post('/api/sessions/batch', { clientId: otro.datos.id, startsAt: [cuando], durationMinutes: 60, mode: 'Presencial' });
-    const { datos } = await api.delete(`/api/sessions/${lote.datos.sesiones[0].id}?rescheduled=false&by=trainer&resolution=discount`);
-    assert.equal(datos.compensacion.tipo, 'discount');
-    // 280 entre 8 clases: 35 la clase.
-    assert.match(datos.compensacion.detalle, /35\.00/, 'el valor sale del plan, no se teclea');
   });
 });
 
@@ -2602,56 +1213,6 @@ describe('la clase suelta se registra ya dada', () => {
 });
 
 describe('lo que el portal dice que se debe', () => {
-  test('un cobro local sin pagar sí suma en el saldo pendiente', async () => {
-    // La columna balance sólo la mantiene Zoho; en un cobro nacido aquí vale 0
-    // por omisión, y el portal la sumaba tal cual: el cliente veía "$0.00" con
-    // su mensualidad sin pagar. Se comprueba entrando al portal de verdad, que
-    // es donde estaba el fallo.
-    const c = await api.post('/api/clients', { fullName: 'Debe la mensualidad', billingModel: 'monthly', standardPrice: 175, cutoffDay: 1, email: 'debe@prueba.test' });
-    await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 175, dueOn: hoyPa() });
-
-    const enlace = await api.post(`/api/clients/${c.datos.id}/access-link`, {});
-    const token = String(enlace.datos.url).split('acceso=')[1];
-    const acceso = await api.post(`/api/auth/access-link/${token}`, { password: 'clave-del-portal-larga' });
-    assert.equal(acceso.estado, 200, 'el cliente entra a su portal');
-
-    const portal = cliente(servidor.base);
-    portal.usarToken(acceso.datos.token);
-    const resumen = await portal.get('/api/portal/summary');
-    const pendiente = resumen.datos.invoices
-      .filter(i => i.status === 'pending')
-      .reduce((suma, i) => suma + Number(i.balance || 0), 0);
-    assert.equal(pendiente, 175, 'debe 175, no 0');
-  });
-
-  test('el portal explica una cancelación a crédito dentro de la factura', async () => {
-    const c = await api.post('/api/clients', {
-      fullName: 'Portal crédito por sesión', billingModel: 'monthly', standardPrice: 275,
-      cutoffDay: partesPanama().d, paymentMode: 'no_anticipado', creditSessionPrice: 25,
-      email: 'portal-credito@prueba.test'
-    });
-    const factura = await api.post('/api/invoices', {
-      clientId: c.datos.id, concept: 'Mensualidad a crédito', amount: 0, dueOn: hoyPa()
-    });
-    const lote = await api.post('/api/sessions', {
-      clientId: c.datos.id, startsAt: new Date(Date.now() - 60 * 60_000).toISOString(), durationMinutes: 60, mode: 'Presencial'
-    });
-    const cancelada = await api.delete(`/api/sessions/${lote.datos.id}?rescheduled=false&by=client&creditCharge=true`);
-    assert.equal(cancelada.estado, 200);
-
-    const enlace = await api.post(`/api/clients/${c.datos.id}/access-link`, {});
-    const token = String(enlace.datos.url).split('acceso=')[1];
-    const acceso = await api.post(`/api/auth/access-link/${token}`, { password: 'clave-del-portal-larga' });
-    assert.equal(acceso.estado, 200);
-    const portal = cliente(servidor.base); portal.usarToken(acceso.datos.token);
-    const resumen = await portal.get('/api/portal/summary');
-    const invoice = resumen.datos.invoices.find(item => item.id === factura.datos.id);
-    assert.equal(resumen.datos.client.payment_mode, 'no_anticipado');
-    assert.equal(Number(resumen.datos.client.credit_session_price), 25);
-    assert.equal(Number(invoice.amount), 25);
-    assert.match(JSON.stringify(invoice.line_items), /Cancelación cobrada/);
-    assert.equal(resumen.datos.packages.some(item => item.kind === 'monthly'), false, 'el portal no presenta una bolsa ficticia');
-  });
 
   test('el portal muestra ocupación sin identidad de otros clientes', async () => {
     const clientePortal = await api.post('/api/clients', {
@@ -2772,104 +1333,12 @@ describe('lo que el portal dice que se debe', () => {
   });
 });
 
-describe('el saldo se renueva aunque no haya pagado, pero se avisa', () => {
-  let clientId;
-  before(async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual que se renueva', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
-    // El ciclo vigente ya comenzó; la deuda pendiente no debe impedir que
-    // entrenen, pero tampoco debe adelantar el ciclo siguiente.
-    const corte = partesPanama().d;
-    const c = await api.post('/api/clients', { fullName: 'No ha pagado aún', planId: plan.datos.id, cutoffDay: corte });
-    clientId = c.datos.id;
-  });
-
-  test('se le abre el saldo del mes sin haber pagado', async () => {
-    await api.post('/api/billing/recurring/generate', {});
-    const saldo = (await api.get('/api/packages')).datos.find(p => p.client_id === clientId && p.kind === 'monthly');
-    assert.ok(saldo, 'no se le cierra la puerta por un pago que no ha entrado');
-    assert.equal(saldo.status, 'active', 'y sus clases se pueden usar');
-    assert.equal(Number(saldo.total_sessions), 12);
-  });
-
-  test('y queda dicho que su cobro está sin pagar', async () => {
-    const c = (await api.get('/api/clients')).datos.find(x => x.id === clientId);
-    assert.equal(Number(c.deuda_pendiente), 175, 'el aviso sale del cobro emitido y no confirmado');
-  });
-
-  test('al confirmarlo, el aviso desaparece', async () => {
-    const suya = (await api.get('/api/invoices')).datos.find(i => i.client_id === clientId && i.status === 'pending');
-    await api.post(`/api/invoices/${suya.id}/confirm`, { method: 'Efectivo', paidOn: new Date().toISOString().slice(0, 10) });
-    const c = (await api.get('/api/clients')).datos.find(x => x.id === clientId);
-    assert.equal(Number(c.deuda_pendiente), 0);
-  });
-});
-
-describe('el período que se dice que cubre un cobro', () => {
-  // El caso de Sandy Asis: corte el día 1, renueva el 1 de septiembre y cubre
-  // hasta el 1 de octubre. La aplicación proponía "octubre", que es un solo día
-  // del período, y le ponía al saldo un vencimiento del mismo día en que
-  // empezaba.
-  let sandy, factura;
-  before(async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual corte día 1', billingModel: 'monthly', price: 150, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Sandy Asis', planId: plan.datos.id, cutoffDay: 1 });
-    sandy = c.datos.id;
-    const f = await api.post('/api/invoices', { clientId: sandy, concept: 'Mensualidad', amount: 150, dueOn: hoyPa() });
-    factura = f.datos.id;
-  });
-
-  test('un pago del 1 de septiembre cubre septiembre, no octubre', async () => {
-    const { datos } = await api.get(`/api/invoices/${factura}/coverage`);
-    const medio = new Date(`${hoyPa()}T12:00:00-05:00`); medio.setUTCDate(medio.getUTCDate() + 15);
-    assert.equal(String(datos.suggestedPeriod).slice(0, 7), mesDe(partesPanama(medio).iso),
-      'la sugerencia depende del punto medio del ciclo, no de una fecha fija');
-  });
-
-  test('un corte a fin de mes sí cubre el mes siguiente', async () => {
-    // No se rompe el caso contrario: pagar el 28 de agosto cubre septiembre,
-    // porque ahí es donde cae la mayor parte del ciclo.
-    const c = await api.post('/api/clients', { fullName: 'Corte 28', billingModel: 'monthly', standardPrice: 175, cutoffDay: 28 });
-    const due = desplazarDiasPa(hoyPa(), -32);
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 175, dueOn: due });
-    const { datos } = await api.get(`/api/invoices/${f.datos.id}/coverage`);
-    const medio = new Date(`${due}T12:00:00-05:00`); medio.setUTCDate(medio.getUTCDate() + 15);
-    assert.equal(String(datos.suggestedPeriod).slice(0, 7), mesDe(partesPanama(medio).iso));
-  });
-
-  test('el saldo no vence el mismo día que empieza', async () => {
-    const { datos } = await api.post(`/api/invoices/${factura}/coverage`, {
-      billingPeriod: mesActualPa(),
-      entries: [{ clientId: sandy, amount: 150, sessions: 8 }]
-    });
-    const saldo = datos.applied.find(a => String(a.client_id) === String(sandy));
-    assert.ok(saldo, 'se abrió el saldo');
-    const pack = (await api.get('/api/packages')).datos.find(p => p.client_id === sandy);
-    assert.equal(String(pack.expires_on).slice(0, 10), desplazarMesInicioPa(mesActualPa(), 1),
-      'el saldo vence en el corte siguiente, no el día en que empieza');
-  });
-
-  test('y la etiqueta dice el período, no un mes', async () => {
-    const pack = (await api.get('/api/packages')).datos.find(p => p.client_id === sandy);
-    assert.match(pack.label, /\d{2}-\d{2}-\d{4}.*\d{2}-\d{2}-\d{4}/,
-      'la etiqueta enseña el período completo en vez de sólo un mes');
-  });
-
-  test('el ciclo se puede consultar para cualquier corte', async () => {
-    const { estado, datos } = await api.get(`/api/billing/cycle?from=${desplazarMesInicioPa(mesActualPa(), 1)}&cutoffDay=1`);
-    assert.equal(estado, 200);
-    assert.equal(datos.to, desplazarMesInicioPa(mesActualPa(), 2), 'el corte que cierra es el siguiente, no el del mismo día');
-  });
-});
-
 describe('pausar la mensualidad', () => {
   let clientId;
   before(async () => {
     const plan = await api.post('/api/plans', { name: 'Mensual pausable', billingModel: 'monthly', price: 175, sessionsIncluded: 8 });
     const c = await api.post('/api/clients', { fullName: 'Se va de viaje', planId: plan.datos.id, cutoffDay: 28 });
     clientId = c.datos.id;
-    const vence = new Date(Date.now() + 25 * 24 * 3600_000).toISOString().slice(0, 10);
-    const pk = await api.post('/api/packages', { clientId, totalSessions: 8, amount: 175, kind: 'monthly', expiresOn: vence });
-    await api.post(`/api/invoices/${pk.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: new Date().toISOString().slice(0, 10) });
     // Una sesión futura, que la pausa debe congelar.
     const enTresDias = new Date(Date.now() + 3 * 24 * 3600_000).toISOString();
     await api.post('/api/sessions', { clientId, startsAt: enTresDias, durationMinutes: 60, mode: 'Presencial' });
@@ -2899,234 +1368,6 @@ describe('pausar la mensualidad', () => {
   });
 });
 
-describe('fronteras estrictas y excedentes de mensualidad', () => {
-  const marcar = async (ids, outcome = 'completed') => {
-    for (const id of ids) {
-      const respuesta = await api.patch(`/api/sessions/${id}/compliance`, {
-        outcome, completionPercent: outcome === 'completed' ? 100 : 0
-      });
-      assert.equal(respuesta.estado, 200, JSON.stringify(respuesta.datos));
-    }
-  };
-
-  test('las clases excedentes no desbordan al siguiente ciclo pero sí entran al cumplimiento', async () => {
-    const plan = await api.post('/api/plans', { name: 'Excedente sin familia', billingModel: 'monthly', price: 100, sessionsIncluded: 2 });
-    const c = await api.post('/api/clients', { fullName: 'Excedente sin familia', planId: plan.datos.id, cutoffDay: 1 });
-    const factura = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad septiembre', amount: 100, dueOn: hoyPa() });
-    const siguiente = await api.post('/api/packages', {
-      clientId: c.datos.id, totalSessions: 2, amount: 100, kind: 'monthly', dueOn: desplazarDiasPa(hoyPa(), 35)
-    });
-    await api.post('/api/billing/recurring/generate', {});
-
-    const diaPrueba = desplazarDiasPa(hoyPa(), -1);
-    const fechas = [10, 11, 12, 13].map(h => instantePa(diaPrueba, `${String(h).padStart(2, '0')}:00`));
-    const lote = await api.post('/api/sessions/batch', { clientId: c.datos.id, startsAt: fechas, durationMinutes: 60, mode: 'Presencial' });
-    await marcar(lote.datos.sesiones.slice(0, 3).map(s => s.id));
-    const cancelada = await api.delete(`/api/sessions/${lote.datos.sesiones[3].id}`);
-    assert.equal(cancelada.estado, 200, JSON.stringify(cancelada.datos));
-
-    const sesiones = (await api.get('/api/sessions')).datos.filter(s => lote.datos.sesiones.some(x => x.id === s.id));
-    assert.equal(sesiones.filter(s => s.package_debited).length, 2, 'sólo las dos primeras consumen el ciclo');
-    assert.equal(sesiones.filter(s => !s.package_debited).length, 2, 'la excedente marcada y la cancelada quedan sin saldo');
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    const actual = saldos.find(p => p.id !== siguiente.datos.id);
-    const futuro = saldos.find(p => p.id === siguiente.datos.id);
-    assert.ok(actual, 'existe el saldo del ciclo actual');
-    assert.equal(Number(actual.used_sessions), 2, 'el ciclo actual queda lleno');
-    assert.equal(Number(futuro.used_sessions), 0, 'el saldo siguiente permanece intacto');
-    assert.ok(factura.datos.id, 'conserva la factura del ciclo');
-
-    const porMes = await api.get(`/api/compliance/by-month?month=${diaPrueba.slice(0, 7)}`);
-    const filaMes = porMes.datos.clients.find(x => x.client_id === c.datos.id);
-    assert.equal(Number(filaMes.total), 4, 'el cumplimiento usa todo el calendario resuelto');
-    assert.equal(Number(filaMes.completadas), 3);
-    assert.equal(Number(filaMes.percent), 75);
-    const resumen = await api.get('/api/compliance/summary?period=month');
-    const filaResumen = resumen.datos.clients.find(x => x.clientId === c.datos.id);
-    assert.equal(Number(filaResumen.activities), 4, 'los reportes usan las mismas clases excedentes');
-    assert.equal(Number(filaResumen.completed), 3);
-    assert.equal(Number(filaResumen.compliancePercent), 75);
-    const asistencia = await api.get(`/api/attendance/monthly?month=${diaPrueba.slice(0, 7)}`);
-    const filaAsistencia = asistencia.datos.clients.find(x => x.clientId === c.datos.id);
-    assert.equal(filaAsistencia.medibles, 4);
-    assert.equal(filaAsistencia.compliancePercent, 75, 'Asistencia comparte el mismo porcentaje');
-    const reporte = await api.get(`/api/compliance/report?mode=range&clientIds=${c.datos.id}&from=${diaPrueba}&to=${diaPrueba}`);
-    assert.equal(reporte.datos.clients[0].activities, 4);
-    assert.equal(reporte.datos.clients[0].compliancePercent, 75, 'el informe comparte el mismo porcentaje');
-  });
-
-  test('la capacidad de líneas familiares se suma antes de marcar excedentes', async () => {
-    const plan = await api.post('/api/plans', { name: 'Excedente familiar', billingModel: 'monthly', price: 175, sessionsIncluded: 4 });
-    const c = await api.post('/api/clients', { fullName: 'Familia con capacidad conjunta', planId: plan.datos.id, cutoffDay: 1 });
-    const primera = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad propia', amount: 175, dueOn: hoyPa() , confirmDuplicate: true });
-    const segunda = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad familiar', amount: 175, dueOn: hoyPa() , confirmDuplicate: true });
-    await api.post('/api/billing/recurring/generate', {});
-
-    const diaPrueba = desplazarDiasPa(hoyPa(), -1);
-    const fechas = Array.from({ length: 9 }, (_, i) => instantePa(diaPrueba, `${String(8 + i).padStart(2, '0')}:00`));
-    const lote = await api.post('/api/sessions/batch', { clientId: c.datos.id, startsAt: fechas, durationMinutes: 60, mode: 'Presencial' });
-    await marcar(lote.datos.sesiones.map(s => s.id));
-
-    const sesiones = (await api.get('/api/sessions')).datos.filter(s => lote.datos.sesiones.some(x => x.id === s.id));
-    assert.equal(sesiones.filter(s => s.package_debited).length, 8, 'las dos líneas aportan cuatro clases cada una');
-    assert.equal(sesiones.filter(s => !s.package_debited).length, 1, 'sólo la novena es excedente');
-    const saldos = (await api.get('/api/packages')).datos.filter(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(saldos.length, 2, 'las líneas familiares siguen siendo dos saldos');
-    assert.equal(saldos.reduce((total, p) => total + Number(p.used_sessions), 0), 8, 'la capacidad es la suma de los dos saldos');
-    assert.deepEqual(saldos.map(p => p.origin_invoice_id).sort(), [primera.datos.id, segunda.datos.id].sort());
-
-    const porMes = await api.get(`/api/compliance/by-month?month=${diaPrueba.slice(0, 7)}`);
-    const fila = porMes.datos.clients.find(x => x.client_id === c.datos.id);
-    assert.equal(Number(fila.total), 9, 'la excedente familiar también es parte del calendario medible');
-  });
-
-  test('dentro de la capacidad el cobro y el cumplimiento no cambian', async () => {
-    const plan = await api.post('/api/plans', { name: 'Sin excedente', billingModel: 'monthly', price: 120, sessionsIncluded: 2 });
-    const c = await api.post('/api/clients', { fullName: 'Dentro de capacidad', planId: plan.datos.id, cutoffDay: 1 });
-    await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 120, dueOn: hoyPa() });
-    await api.post('/api/billing/recurring/generate', {});
-    const lote = await api.post('/api/sessions/batch', {
-      clientId: c.datos.id,
-      startsAt: [instantePa(desplazarDiasPa(hoyPa(), -1), '10:00'), instantePa(desplazarDiasPa(hoyPa(), -1), '11:00')],
-      durationMinutes: 60, mode: 'Presencial'
-    });
-    await marcar(lote.datos.sesiones.map(s => s.id));
-
-    const sesiones = (await api.get('/api/sessions')).datos.filter(s => lote.datos.sesiones.some(x => x.id === s.id));
-    assert.ok(sesiones.every(s => s.package_debited), 'dentro de capacidad ambas clases se cobran');
-    const saldo = (await api.get('/api/packages')).datos.find(p => p.client_id === c.datos.id && p.kind === 'monthly');
-    assert.equal(Number(saldo.used_sessions), 2);
-    const porMes = await api.get(`/api/compliance/by-month?month=${desplazarDiasPa(hoyPa(), -1).slice(0, 7)}`);
-    const fila = porMes.datos.clients.find(x => x.client_id === c.datos.id);
-    assert.equal(Number(fila.total), 2);
-    assert.equal(Number(fila.percent), 100);
-  });
-
-});
-
-describe('informe mensual (cobros, gastos, finanzas)', () => {
-  test('resume ingresos y gastos del mes y filtra por categoría', async () => {
-    const mes = mesActualPa();
-    const mesClave = mesDe(mes);
-    const fechaFactura = desplazarDiasPa(hoyPa(), -5);
-    const fechaPago = desplazarDiasPa(hoyPa(), -4);
-    const fechaGasolina = desplazarDiasPa(hoyPa(), -3);
-    const fechaAlmuerzo = desplazarDiasPa(hoyPa(), -2);
-    const c = await api.post('/api/clients', { fullName: 'Informe cliente', billingModel: 'monthly', standardPrice: 100, cutoffDay: 1 });
-    const f = await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 100, dueOn: fechaFactura });
-    await api.post(`/api/invoices/${f.datos.id}/confirm`, { method: 'Efectivo', paidOn: fechaPago });
-    const cat = await api.post('/api/expense-categories', { name: 'Combustible informe', ambito: 'negocio' });
-    await api.post('/api/expenses', { categoryId: cat.datos.id, description: 'Gasolina', amount: 40, spentOn: fechaGasolina, paymentMethod: 'Efectivo' });
-    const otra = await api.post('/api/expense-categories', { name: 'Comida informe', ambito: 'personal' });
-    await api.post('/api/expenses', { categoryId: otra.datos.id, description: 'Almuerzo', amount: 15, spentOn: fechaAlmuerzo, paymentMethod: 'Efectivo' });
-
-    // La BD de tests es compartida, así que no se asumen totales globales: se
-    // verifica que lo propio aparezca y que el filtro por categoría acote.
-    const { estado, datos } = await api.get(`/api/finance/monthly?month=${mesClave}`);
-    assert.equal(estado, 200);
-    assert.ok(datos.cobros.some(x => x.cliente === 'Informe cliente' && Number(x.monto) === 100), 'el cobro del mes aparece');
-    assert.ok(datos.gastos.some(x => x.descripcion === 'Gasolina'), 'el gasto del negocio aparece');
-    assert.ok(datos.gastos.some(x => x.descripcion === 'Almuerzo'), 'el gasto personal aparece');
-    // Un cobro de OTRO mes no entra.
-    assert.ok(!datos.cobros.some(x => String(x.fecha).slice(0, 7) !== mesClave), 'solo cobros del mes consultado');
-
-    // Filtrado por categoría (única de este test): solo esa categoría.
-    const filtrado = await api.get(`/api/finance/monthly?month=${mesClave}&categoryId=${cat.datos.id}`);
-    assert.equal(Number(filtrado.datos.resumen.gastos), 40, 'solo la categoría filtrada suma');
-    assert.ok(filtrado.datos.gastos.every(x => x.categoria === 'Combustible informe'), 'solo esa categoría en la lista');
-    assert.ok(!filtrado.datos.gastos.some(x => x.descripcion === 'Almuerzo'), 'excluye otras categorías');
-  });
-});
-
-describe('vencimiento de los paquetes', () => {
-  let clientId;
-  before(async () => {
-    const c = await api.post('/api/clients', { fullName: 'Compra paquete', billingModel: 'monthly', standardPrice: 100, cutoffDay: 1 });
-    clientId = c.datos.id;
-  });
-
-  test('con fecha, la respeta', async () => {
-    const vencimiento = desplazarDiasPa(hoyPa(), 90);
-    const { datos } = await api.post('/api/packages', { clientId, totalSessions: 10, amount: 300, kind: 'package', expiresOn: vencimiento });
-    assert.equal(String(datos.expires_on).slice(0, 10), vencimiento);
-  });
-
-  test('sin fecha, vence a las 6 semanas del pago', async () => {
-    const { datos } = await api.post('/api/packages', { clientId, totalSessions: 10, amount: 300, kind: 'package' });
-    const compra = new Date(String(datos.purchased_on).slice(0, 10) + 'T12:00:00Z');
-    const esperado = new Date(compra.getTime() + 42 * 86400000).toISOString().slice(0, 10);
-    assert.equal(String(datos.expires_on).slice(0, 10), esperado,
-      'el paquete de clases vive 6 semanas (42 días) desde el pago: lo que no se tome se pierde');
-  });
-
-  test('un paquete sin vencer no impone cuota mensual de cumplimiento', async () => {
-    const { datos } = await api.get(`/api/clients/${clientId}/attendance`);
-    const conCuota = datos.timeline.filter(m => m.basis === 'package');
-    assert.equal(conCuota.length, 0,
-      'sin plazo no hay ritmo pactado: repartir las clases entre meses le exigiría algo que nadie acordó');
-  });
-});
-
-describe('renovar un paquete de clases', () => {
-  async function paqueteConClasesSueltas(usadas) {
-    const c = await api.post('/api/clients', { fullName: 'Renueva paquete', billingModel: 'monthly', standardPrice: 100, cutoffDay: 1 });
-    const p = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 10, amount: 300, kind: 'package' });
-    await api.post(`/api/invoices/${p.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: desplazarDiasPa(hoyPa(), -21) });
-    if (usadas) await api.patch(`/api/packages/${p.datos.id}`, { usedSessions: usadas });
-    return { clienteId: c.datos.id, paqueteId: p.datos.id };
-  }
-
-  test('renovar y perder: el nuevo nace con lo contratado y el viejo se cierra', async () => {
-    const { clienteId, paqueteId } = await paqueteConClasesSueltas(3); // le quedaban 7
-    const { estado, datos } = await api.post(`/api/packages/${paqueteId}/renew`, {
-      method: 'Yappy', paidOn: desplazarDiasPa(hoyPa(), -10), carryover: false
-    });
-    assert.equal(estado, 201);
-    assert.equal(datos.sessions, 10, 'empieza limpio con las 10 contratadas');
-    assert.equal(datos.perdidas, 7, 'las 7 que le quedaban se pierden');
-
-    const cliente = (await api.get('/api/clients')).datos.find(x => x.id === clienteId);
-    assert.equal(Number(cliente.available_sessions), 10, 'sólo cuentan las del paquete nuevo; las 7 viejas no');
-    const paquetes = (await api.get('/api/packages')).datos.filter(p => p.client_id === clienteId);
-    const viejo = paquetes.find(p => p.id === paqueteId);
-    assert.equal(viejo.status, 'expired', 'el paquete viejo queda cerrado');
-    // El cobro de la renovación queda registrado y pagado.
-    const cobro = (await api.get('/api/invoices')).datos.find(i => i.package_id === datos.package.id);
-    assert.ok(cobro && cobro.status === 'confirmed', 'la renovación deja su cobro pagado');
-  });
-
-  test('renovar y arrastrar: las clases que le quedaban se suman al nuevo', async () => {
-    const { clienteId, paqueteId } = await paqueteConClasesSueltas(3); // le quedaban 7
-    const { datos } = await api.post(`/api/packages/${paqueteId}/renew`, {
-      method: 'Efectivo', paidOn: desplazarDiasPa(hoyPa(), -10), carryover: true
-    });
-    assert.equal(datos.sessions, 17, 'las 7 que le quedaban se suman a las 10 nuevas');
-    assert.equal(datos.perdidas, 0, 'no se pierde nada cuando se arrastran');
-    const cliente = (await api.get('/api/clients')).datos.find(x => x.id === clienteId);
-    assert.equal(Number(cliente.available_sessions), 17);
-  });
-
-  test('el nuevo paquete vence a las 6 semanas del pago', async () => {
-    const { paqueteId } = await paqueteConClasesSueltas(0);
-    const pago = desplazarDiasPa(hoyPa(), -10);
-    const { datos } = await api.post(`/api/packages/${paqueteId}/renew`, {
-      method: 'Efectivo', paidOn: pago, carryover: false
-    });
-    assert.equal(datos.expiresOn, desplazarDiasPa(pago, 42), 'el nuevo paquete vence 42 días después del pago');
-  });
-});
-
-describe('alerta de pago atrasado', () => {
-  test('un cobro vencido y sin pagar sale como alerta clara, sin bloquear clases', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Paga unos días tarde', billingModel: 'monthly', standardPrice: 175, cutoffDay: 1 });
-    await api.post('/api/invoices', { clientId: c.datos.id, concept: 'Mensualidad', amount: 175, dueOn: desplazarDiasPa(hoyPa(), -3) });
-    const { datos } = await api.get('/api/notifications');
-    const alerta = datos.find(n => n.type === 'overdue' && n.title.includes('Paga unos días tarde'));
-    assert.ok(alerta, 'el cobro vencido aparece como alerta de pago atrasado');
-    assert.match(alerta.body, /Las clases siguen/, 'deja explícito que no se bloquean las clases');
-  });
-});
-
 describe('editar una tarifa de referencia NO propaga el precio a los clientes (E1, J-092)', () => {
   test('cambiar el precio de la tarifa deja intacto el expediente de quien ya la tiene; los clientes nuevos sí toman el precio nuevo', async () => {
     const plan = await api.post('/api/plans', { name: 'Tarifa de referencia', billingModel: 'monthly', price: 30, sessionsIncluded: 8 });
@@ -3147,7 +1388,6 @@ describe('pasar a clase suelta desde el editor de plan', () => {
   test('model single sin plan deja al cliente en clase suelta, sin bolsa', async () => {
     const plan = await api.post('/api/plans', { name: 'Mensual a suelta', billingModel: 'monthly', price: 175, sessionsIncluded: 12 });
     const c = await api.post('/api/clients', { fullName: 'Pasa a suelta', planId: plan.datos.id, cutoffDay: 1 });
-    // Antes de cambiar, tenía su saldo mensual del plan.
     const { estado, datos } = await api.patch(`/api/clients/${c.datos.id}/plan`, { model: 'single', cutoffDay: 1, referencePrice: 22.5 });
     assert.equal(estado, 200);
     assert.equal(datos.billing_model, 'single', 'queda en clase suelta');
@@ -3157,58 +1397,6 @@ describe('pasar a clase suelta desde el editor de plan', () => {
     // No se le abre ninguna mensualidad nueva al pasar a suelta.
     const cliente = (await api.get('/api/clients')).datos.find(x => x.id === c.datos.id);
     assert.equal(cliente.billing_model, 'single');
-  });
-});
-
-describe('reparar ciclos mensuales degenerados', () => {
-  test('recalcula el saldo de un solo día al corte configurado de su cliente', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Ciclo roto corte 15', billingModel: 'monthly', standardPrice: 175, cutoffDay: 15 });
-    const referencia = cicloCortePa(hoyPa(), 15).inicio;
-    const p = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 12, amount: 175, kind: 'monthly', dueOn: referencia });
-    // Simular el ciclo degenerado que dejó el cálculo de corte viejo: vence el
-    // mismo día en que empieza.
-    await api.patch(`/api/packages/${p.datos.id}`, { expiresOn: referencia });
-    const { estado, datos } = await api.post('/api/maintenance/fix-cycles', {});
-    assert.equal(estado, 200);
-    const arreglado = datos.corregidos.find(x => x.cliente === 'Ciclo roto corte 15');
-    assert.ok(arreglado, 'lo corrige');
-    const cicloSiguiente = cicloCortePa(desplazarDiasPa(referencia, 1), 15);
-    assert.equal(arreglado.vence, cicloSiguiente.vence, 'lo lleva al corte 15 del mes siguiente');
-    const saldo = (await api.get('/api/packages')).datos.find(x => x.id === p.datos.id);
-    assert.equal(String(saldo.expires_on).slice(0, 10), cicloSiguiente.vence);
-    const etiqueta = value => {
-      const [year, month, day] = value.split('-');
-      return `${day}-${month}-${year}`;
-    };
-    assert.match(saldo.label, new RegExp(`${etiqueta(cicloSiguiente.inicio)}.*${etiqueta(cicloSiguiente.vence)}`), 'la etiqueta queda con el ciclo del corte');
-  });
-
-  test('un saldo mensual en un cliente de clase suelta se reporta, no se arregla', async () => {
-    // Crear el saldo mensual (queda como el residuo del bug) y DESPUÉS pasar al
-    // cliente a clase suelta, como hará la entrenadora.
-    const single = await api.post('/api/plans', { name: 'Suelta reparación', billingModel: 'single', price: 25 });
-    const c = await api.post('/api/clients', { fullName: 'Suelto con saldo viejo', billingModel: 'monthly', standardPrice: 100, cutoffDay: 1 });
-    // Fecha ANCLADA al ciclo, no relativa a hoy: el saldo nace el 1.º del mes anterior (corte 1) y se le pone vencimiento el día 6 de ese mes,
-    // para que sea "degenerado" (vence < 20 días después de abrir) cualquier día del mes. Con "hoy − 20" la prueba fallaba del ~día 11 a fin de mes.
-    const [anio, mes] = hoyPa().split('-').map(Number);
-    const mesAnterior = mes === 1 ? `${anio - 1}-12` : `${anio}-${String(mes - 1).padStart(2, '0')}`;
-    const referencia = `${mesAnterior}-06`;
-    const p = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 4, amount: 100, kind: 'monthly', dueOn: referencia });
-    await api.patch(`/api/packages/${p.datos.id}`, { expiresOn: referencia });
-    await api.patch(`/api/clients/${c.datos.id}/plan`, { planId: single.datos.id, cutoffDay: 1 });
-    const { datos } = await api.post('/api/maintenance/fix-cycles', {});
-    assert.ok(datos.noMensuales.some(x => x.id === p.datos.id), 'se reporta como saldo de no-mensual para borrar');
-    assert.ok(!datos.corregidos.some(x => x.cliente === 'Suelto con saldo viejo'), 'no se le toca la fecha');
-  });
-
-  test('un ciclo ya sano no se vuelve a tocar (idempotente)', async () => {
-    const c = await api.post('/api/clients', { fullName: 'Ciclo sano', billingModel: 'monthly', standardPrice: 175, cutoffDay: 1 });
-    const p = await api.post('/api/packages', { clientId: c.datos.id, totalSessions: 12, amount: 175, kind: 'monthly', dueOn: hoyPa() });
-    const antes = (await api.get('/api/packages')).datos.find(x => x.id === p.datos.id);
-    const { datos } = await api.post('/api/maintenance/fix-cycles', {});
-    assert.ok(!datos.corregidos.some(x => x.cliente === 'Ciclo sano'), 'no aparece entre los corregidos');
-    const despues = (await api.get('/api/packages')).datos.find(x => x.id === p.datos.id);
-    assert.equal(String(despues.expires_on).slice(0, 10), String(antes.expires_on).slice(0, 10), 'su vencimiento no cambia');
   });
 });
 
@@ -3223,71 +1411,6 @@ describe('cumplimiento contra la agenda (clase suelta con horario fijo)', () => 
     const mes = datos.timeline.at(-1);
     assert.equal(mes.basis, 'agenda', 'la meta se mide contra la agenda, no queda "sin referencia"');
     assert.ok(mes.expected >= 12 && mes.expected <= 14, '~3 por semana escalado al mes');
-  });
-});
-
-describe('saldos de sesiones', () => {
-  let clienteId;
-  let saldoId;
-  before(async () => {
-    const c = await api.post('/api/clients', { fullName: 'Saldo Prueba', billingModel: 'monthly', standardPrice: 100, cutoffDay: 1 });
-    clienteId = c.datos.id;
-    const p = await api.post('/api/packages', { clientId: clienteId, totalSessions: 8, amount: 240, kind: 'package' });
-    saldoId = p.datos.id;
-    // Un saldo nace 'pending' hasta que se cobra su factura, y la edición
-    // respeta ese estado a propósito. Para probar el recálculo hay que
-    // cobrarlo primero.
-    await api.post(`/api/invoices/${p.datos.invoice_id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-  });
-
-  test('subir las contratadas revive un saldo agotado', async () => {
-    // El estado se compara con ::int a propósito: sin el cast, Postgres lo
-    // resuelve como texto y '8' resulta mayor que '12', así que un saldo con 8
-    // de 12 usadas se quedaba agotado.
-    const agotado = await api.patch(`/api/packages/${saldoId}`, { usedSessions: 8 });
-    assert.equal(agotado.datos.status, 'exhausted');
-
-    const revivido = await api.patch(`/api/packages/${saldoId}`, { totalSessions: 12 });
-    assert.equal(Number(revivido.datos.total_sessions), 12);
-    assert.equal(revivido.datos.status, 'active', '8 usadas de 12 no es un saldo agotado');
-  });
-
-  test('bajar las contratadas lo agota', async () => {
-    const { datos } = await api.patch(`/api/packages/${saldoId}`, { totalSessions: 8 });
-    assert.equal(datos.status, 'exhausted');
-  });
-
-  test('no deja usar más sesiones de las contratadas', async () => {
-    const { estado } = await api.patch(`/api/packages/${saldoId}`, { usedSessions: 99 });
-    assert.equal(estado, 400, 'dejaría al cliente con saldo negativo');
-  });
-});
-
-describe('cobros', () => {
-  let clienteId;
-  before(async () => {
-    const c = await api.post('/api/clients', { fullName: 'Pagador Prueba', billingModel: 'monthly', standardPrice: 100, cutoffDay: 1 });
-    clienteId = c.datos.id;
-  });
-
-  test('un cobro pendiente se borra sin ceremonia', async () => {
-    const cobro = await api.post('/api/invoices', { clientId: clienteId, concept: 'Mensualidad', amount: 100, dueOn: hoyPa() });
-    assert.equal(cobro.estado, 201);
-    const borrado = await api.delete(`/api/invoices/${cobro.datos.id}/permanent`);
-    assert.equal(borrado.estado, 200);
-  });
-
-  test('un cobro pagado exige el borrado definitivo, y entonces se lleva el pago', async () => {
-    const cobro = await api.post('/api/invoices', { clientId: clienteId, concept: 'Mensualidad', amount: 100, dueOn: hoyPa() });
-    const confirmado = await api.post(`/api/invoices/${cobro.datos.id}/confirm`, { method: 'Efectivo', paidOn: hoyPa() });
-    assert.equal(confirmado.estado, 200);
-
-    const suave = await api.delete(`/api/invoices/${cobro.datos.id}/permanent`);
-    assert.equal(suave.estado, 409, 'no se borra un cobro pagado por accidente');
-
-    const forzado = await api.delete(`/api/invoices/${cobro.datos.id}/permanent?force=true`);
-    assert.equal(forzado.estado, 200);
-    assert.equal(forzado.datos.pagosBorrados, 1, 'el ingreso desaparece con el cobro');
   });
 });
 
@@ -3407,12 +1530,12 @@ describe('quitar sesiones canceladas de la agenda', () => {
     assert.ok(!sesiones.datos.find(s => s.id === sesionId), 'no debe quedar en la agenda');
   });
 
-  test('una realizada no se borra: descontó del saldo', async () => {
+  test('una realizada no se borra: cuenta en el cumplimiento', async () => {
     const lote = await api.post('/api/sessions/batch', { clientId: clienteId, startsAt: [new Date(Date.now() - 24 * 3600_000).toISOString()], durationMinutes: 60, mode: 'Presencial' });
     const id = lote.datos.sesiones[0].id;
     await api.patch(`/api/sessions/${id}/compliance`, { completed: true, completionPercent: 100 });
     const { estado } = await api.delete(`/api/sessions/${id}/permanent`);
-    assert.equal(estado, 409, 'borrarla descuadraría el saldo de sesiones');
+    assert.equal(estado, 409, 'borrarla descuadraría el cumplimiento');
   });
 });
 
@@ -3461,8 +1584,6 @@ describe('un pagador que cubre a varias personas', () => {
   before(async () => {
     const p = await api.post('/api/plans', { name: 'Mensualidad familiar', billingModel: 'monthly', price: 120, sessionsIncluded: 8 });
     plan = p.datos.id;
-    // El corte vigente ya comenzó; el worker debe crear los cobros y saldos
-    // del grupo sin adelantar el ciclo siguiente.
     const corte = partesPanama().d;
     const a = await api.post('/api/clients', { fullName: 'El que paga', planId: plan, cutoffDay: corte });
     const b = await api.post('/api/clients', { fullName: 'La esposa', planId: plan, cutoffDay: corte });
@@ -3476,44 +1597,6 @@ describe('un pagador que cubre a varias personas', () => {
     const lista = await api.get('/api/clients');
     const dependientes = lista.datos.filter(c => c.billing_responsible_client_id === pagador);
     assert.equal(dependientes.length, 2, 'esposa y yerno deben depender del mismo pagador');
-  });
-
-  test('se genera un cobro por persona, todos a nombre de quien paga', async () => {
-    const { estado } = await api.post('/api/billing/recurring/generate', {});
-    assert.equal(estado, 200);
-
-    const facturas = (await api.get('/api/invoices')).datos
-      .filter(i => i.client_id === pagador && i.auto_generated);
-    assert.equal(facturas.length, 3, 'uno suyo y uno por cada persona que cubre');
-
-    const cubiertos = facturas.map(f => f.billed_for_client_id).sort();
-    assert.deepEqual(cubiertos.sort(), [pagador, esposa, yerno].sort(),
-      'cada cobro debe recordar de quién es la mensualidad');
-  });
-
-  test('el concepto dice de quién es cada mensualidad', async () => {
-    const facturas = (await api.get('/api/invoices')).datos
-      .filter(i => i.client_id === pagador && i.auto_generated);
-    const dela = facturas.find(f => f.billed_for_client_id === esposa);
-    assert.match(dela.concept, /La esposa/, 'sin el nombre, tres cobros iguales serían indistinguibles');
-    assert.equal(dela.full_name, 'El que paga', 'la lista conserva al pagador como cliente visible');
-    assert.equal(dela.billed_for_name, 'La esposa', 'la API expone a quién cubre la línea');
-    const suyo = facturas.find(f => f.billed_for_client_id === pagador);
-    assert.ok(!/·.*·/.test(suyo.concept.replace(/ · \d{2}\/\d{4}/, '')), 'el suyo no lleva nombre repetido');
-    assert.equal(suyo.full_name, 'El que paga');
-    assert.equal(suyo.billed_for_name, 'El que paga');
-  });
-
-  test('no duplica al volver a generar', async () => {
-    await api.post('/api/billing/recurring/generate', {});
-    const facturas = (await api.get('/api/invoices')).datos
-      .filter(i => i.client_id === pagador && i.auto_generated);
-    assert.equal(facturas.length, 3, 'el índice único va por persona, no sólo por cliente y mes');
-  });
-
-  test('a los dependientes no se les factura por su cuenta', async () => {
-    const suyas = (await api.get('/api/invoices')).datos.filter(i => i.client_id === esposa);
-    assert.equal(suyas.length, 0, 'quien no paga no recibe cobros');
   });
 });
 
@@ -3718,67 +1801,6 @@ describe('cambiar el día de corte', () => {
     const { datos } = await api.patch(`/api/clients/${clientId}`, { fullName: 'Cambia corte', goal: 'Otra meta' });
     assert.equal(Number(datos.billing_cutoff_day), 15, 'sin cutoffDay en el cuerpo, el día se respeta');
   });
-
-  test('actualiza la fecha de las facturas futuras pendientes y conserva el historial', async () => {
-    const plan = await api.post('/api/plans', { name: 'Mensual corte automático', billingModel: 'monthly', price: 90, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Corte automático', planId: plan.datos.id, cutoffDay: 1 });
-    const clientId = c.datos.id;
-    const mesSiguiente = desplazarMesInicioPa(mesActualPa(), 1);
-    const mesActual = mesActualPa();
-
-    await db`
-      INSERT INTO invoices (client_id, concept, amount, due_on, issued_on, billing_period, auto_generated, status)
-      VALUES (${clientId}, ${`Mensualidad · ${mesSiguiente.slice(0, 7)}`}, 90, ${mesSiguiente}::date, current_date, ${mesSiguiente}::date, true, 'pending')
-    `;
-    await db`
-      INSERT INTO invoices (client_id, concept, amount, due_on, issued_on, billing_period, auto_generated, status)
-      VALUES (${clientId}, 'Mensualidad · historial', 90, ${mesActual}::date, ${mesActual}::date, ${mesActual}::date, true, 'confirmed')
-    `;
-
-    const { estado } = await api.patch(`/api/clients/${clientId}`, { fullName: 'Corte automático', cutoffDay: 15 });
-    assert.equal(estado, 200);
-
-    const facturas = await db`
-      SELECT due_on::text, billing_period::text, status FROM invoices
-      WHERE client_id = ${clientId} AND auto_generated = true
-      ORDER BY billing_period
-    `;
-    assert.equal(facturas[0].due_on, mesActual, 'el historial conserva su fecha');
-    assert.equal(String(facturas[0].status), 'confirmed', 'el historial conserva su estado');
-    assert.equal(facturas[1].due_on, `${mesSiguiente.slice(0, 7)}-15`, 'la factura futura sigue el nuevo corte');
-  });
-
-  test('el cobro del mes usa el día nuevo', async () => {
-    // La factura sólo debe nacer el día exacto del corte. Usar hoy hace que la
-    // prueba valide el comportamiento real sin depender de una ventana futura.
-    const objetivo = partesPanama().d;
-    await api.patch(`/api/clients/${clientId}`, { fullName: 'Cambia corte', cutoffDay: objetivo });
-    await api.post('/api/billing/recurring/generate', {});
-
-    const facturas = (await api.get('/api/invoices')).datos.filter(i => i.client_id === clientId && i.auto_generated);
-    assert.ok(facturas.length > 0, 'debe haberse generado su mensualidad');
-    for (const f of facturas) {
-      assert.equal(Number(String(f.due_on).slice(8, 10)), objetivo, 'el vencimiento sigue al día de corte');
-    }
-  });
-
-  test('el editor de plan también sincroniza el próximo cobro', async () => {
-    const plan = await api.post('/api/plans', { name: 'Editor corte automático', billingModel: 'monthly', price: 95, sessionsIncluded: 8 });
-    const c = await api.post('/api/clients', { fullName: 'Editor de corte', planId: plan.datos.id, cutoffDay: 1 });
-    const mesSiguiente = desplazarMesInicioPa(mesActualPa(), 1);
-    await db`
-      INSERT INTO invoices (client_id, concept, amount, due_on, issued_on, billing_period, auto_generated, status)
-      VALUES (${c.datos.id}, ${`Mensualidad · ${mesSiguiente.slice(0, 7)}`}, 95, ${mesSiguiente}::date, current_date, ${mesSiguiente}::date, true, 'pending')
-    `;
-
-    const { estado } = await api.patch(`/api/clients/${c.datos.id}/plan`, { planId: plan.datos.id, cutoffDay: 18 });
-    assert.equal(estado, 200);
-    const [factura] = await db`
-      SELECT due_on::text FROM invoices
-      WHERE client_id = ${c.datos.id} AND auto_generated = true AND billing_period = ${mesSiguiente}::date
-    `;
-    assert.equal(factura.due_on, `${mesSiguiente.slice(0, 7)}-18`);
-  });
 });
 
 describe('borrar un expediente duplicado', () => {
@@ -3825,7 +1847,7 @@ describe('cobro declarativo del expediente · etapa 1A', () => {
     mensual = plan.datos;
     riccardo = (await api.post('/api/clients', { fullName: 'Riccardo declarativo', planId: mensual.id, cutoffDay: 15 })).datos;
     ernesto = (await api.post('/api/clients', { fullName: 'Ernesto declarativo', billingModel: 'monthly', standardPrice: 120, cutoffDay: 15 })).datos;
-    sara = (await api.post('/api/clients', { fullName: 'Sara paquete declarativo', billingModel: 'package', standardPrice: 420, packageSessions: 12, cutoffDay: 15 })).datos;
+    sara = (await api.post('/api/clients', { fullName: 'Sara paquete declarativo', billingModel: 'package', standardPrice: 420, cutoffDay: 15 })).datos;
   });
 
   test('permite dos líneas simultáneas para Ernesto: familiar y propia', async () => {
@@ -3898,8 +1920,9 @@ describe('cobro declarativo del expediente · etapa 1A', () => {
     assert.deepEqual({ price: despues.price, startsOn: despues.startsOn, endsOn: despues.endsOn }, { price: antes.price, startsOn: antes.startsOn, endsOn: antes.endsOn });
   });
 
-  test('un cobro manual no altera la línea declarativa', async () => {
-    await api.post('/api/invoices', { clientId: ernesto.id, concept: 'Mensualidad manual histórica', amount: 999, dueOn: hoyPa() });
+  test('una factura manual no altera la línea declarativa', async () => {
+    const manual = await api.post('/api/billing/invoices', { payerClientId: ernesto.id, kind: 'manual', issuedOn: hoyPa(), lines: [{ beneficiaryClientId: ernesto.id, unitAmount: 999, description: 'Mensualidad manual histórica' }] });
+    assert.equal(manual.estado, 201, JSON.stringify(manual.datos));
     const line = (await api.get(`/api/clients/${ernesto.id}/billing-subscriptions`)).datos.lines.find(item => item.price === 125);
     assert.equal(line.price, 125);
   });

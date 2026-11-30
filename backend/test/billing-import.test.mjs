@@ -79,9 +79,10 @@ const snapshotLegacy = async db => (await db`SELECT
 let A; let B; let C; let servidorA; let servidorB; let servidorC;
 
 before(async () => {
-  servidorA = await levantar();                                                    // generador viejo ACTIVO (por defecto)
-  servidorB = await levantarCon({ LEGACY_BILLING_GENERATION: 'off' });             // generador viejo APAGADO (mantenimiento)
-  servidorC = await levantarCon({ LEGACY_BILLING_GENERATION: 'off' });
+  // En mantenimiento: el generador no escribe mientras se revisa y aplica la carga.
+  servidorA = await levantarCon({ NEW_BILLING_GENERATION: 'off' });
+  servidorB = await levantarCon({ NEW_BILLING_GENERATION: 'off' });
+  servidorC = await levantarCon({ NEW_BILLING_GENERATION: 'off' });
   A = await preparar(servidorA); B = await preparar(servidorB); C = await preparar(servidorC);
 }, { timeout: 180_000 });
 
@@ -375,16 +376,6 @@ describe('aprobar y aplicar: las puertas', () => {
     assert.equal((await A.api.post(`/api/billing/imports/${nuevo.id}/approve`, { previewHash: nuevo.previewHash })).estado, 200);
   });
 
-  test('con el generador viejo ACTIVO, aplicar se rechaza y no crea nada', async () => {
-    const p = await preview(A);
-    await A.api.post(`/api/billing/imports/${p.id}/approve`, { previewHash: p.previewHash });
-    const r = await A.api.post(`/api/billing/imports/${p.id}/apply`, {});
-    assert.equal(r.estado, 409);
-    assert.match(r.datos.error, /LEGACY_BILLING_GENERATION=off/);
-    const [{ n }] = await A.db`SELECT count(*)::int AS n FROM billing_invoices`;
-    assert.equal(n, 0);
-  });
-
   test('un lote sin aprobar no se aplica', async () => {
     const p = await preview(B);
     const r = await B.api.post(`/api/billing/imports/${p.id}/apply`, {});
@@ -393,7 +384,7 @@ describe('aprobar y aplicar: las puertas', () => {
   });
 });
 
-describe('aplicar (generador viejo apagado)', () => {
+describe('aplicar (en mantenimiento)', () => {
   let lote;
   test('aplica la lista: 23 facturas numeradas 1..23, 17 cobros, estados correctos y el sistema viejo intacto', async () => {
     const antes = await snapshotLegacy(B.db);
@@ -480,7 +471,7 @@ describe('reversión del lote', () => {
 
 const aprobar = async (ctx, p) => (await ctx.api.post(`/api/billing/imports/${p.id}/approve`, { previewHash: p.previewHash })).estado;
 
-describe('reversión y cambios de última hora (servidor aparte, generador viejo apagado)', () => {
+describe('reversión y cambios de última hora (servidor aparte, en mantenimiento)', () => {
   test('revertir un lote sin cambios posteriores borra sus filas, restaura el contador y deja el sistema viejo intacto', async () => {
     const antes = await snapshotLegacy(C.db);
     const p = await preview(C);
@@ -540,4 +531,11 @@ describe('reversión y cambios de última hora (servidor aparte, generador viejo
     assert.equal(r.estado, 409);
     assert.match(r.datos.error, /Ya se emitieron facturas|recibió cobros o cambios posteriores/);
   });
+});
+
+test('en mantenimiento el generador de facturas no escribe (409), aunque el plan se pueda consultar', async () => {
+  const run = await B.api.post('/api/billing/generation/run', {});
+  assert.equal(run.estado, 409);
+  assert.match(run.datos.error, /no está activo \(estado maintenance\)/);
+  assert.equal((await B.api.get('/api/billing/generation/plan?horizon=35')).datos.engine.state, 'maintenance');
 });

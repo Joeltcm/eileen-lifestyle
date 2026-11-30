@@ -412,10 +412,7 @@ export async function approveBatch(ownerId: string, userId: string, batchId: str
 
 const settleStatus = (total: number, paid: number) => (total > 0 && paid >= total ? 'pagada' : paid > 0 ? 'parcial' : 'pendiente');
 
-export async function applyBatch(ownerId: string, userId: string, batchId: string, opts: { legacyWrites: boolean }) {
-  if (opts.legacyWrites) {
-    throw new ImportConflict('El generador del sistema anterior sigue activo: apáguelo (LEGACY_BILLING_GENERATION=off) antes de aplicar la carga, o los datos cambiarían durante la carga');
-  }
+export async function applyBatch(ownerId: string, userId: string, batchId: string) {
   return sql.begin(async tx => {
     const [batch] = await tx`SELECT * FROM billing_import_batches WHERE id = ${batchId} AND owner_id = ${ownerId} FOR UPDATE`;
     if (!batch) throw new ImportNotFound('Lote no encontrado');

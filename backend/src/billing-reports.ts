@@ -301,21 +301,6 @@ export function accountStatementPdf(client: PdfRecord, rows: PdfRecord[], from: 
   });
 }
 
-export function accountsReceivablePdf(rows: PdfRecord[], asOf: string) {
-  return pdfBuffer(document => {
-    brandHeader(document, 'Cuentas por cobrar', `Saldos vigentes al ${fechaDmy(asOf)} · Importes en USD`);
-    const total = rows.reduce((sum, row) => sum + Number(row.balance_amount || 0), 0);
-    const overdue = rows.filter(row => Number(row.days_overdue) > 0).reduce((sum, row) => sum + Number(row.balance_amount || 0), 0);
-    const clients = new Set(rows.map(row => row.client_id)).size;
-    summaryBoxes(document, [{ label: 'Saldo total', value: dinero(total) }, { label: 'Pago pendiente (fecha cumplida)', value: dinero(overdue) }, { label: 'Clientes', value: String(clients) }]);
-    if (!rows.length) return void document.font('Helvetica').fontSize(10).fillColor(colors.muted).text('No existen cuentas por cobrar para la fecha seleccionada.');
-    table(document, [
-      { label: 'Cliente', key: 'full_name', width: 135 }, { label: 'Factura', key: 'invoice_number', width: 76 }, { label: 'Vence', key: 'due_on', width: 68, format: fechaCelda },
-      { label: 'Antigüedad', key: 'aging', width: 82 }, { label: 'Saldo', key: 'balance_amount', width: 80, align: 'right', format: dinero }, { label: 'Origen', key: 'source_label', width: 87 }
-    ], rows, 'Cuentas por cobrar');
-  });
-}
-
 export function monthlyFinancePdf(data: PdfRecord, categoryName: string | null) {
   return pdfBuffer(document => {
     const mesLabel = new Intl.DateTimeFormat('es-PA', { month: 'long', year: 'numeric', timeZone: 'America/Panama' })

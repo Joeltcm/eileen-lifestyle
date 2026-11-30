@@ -237,11 +237,10 @@ describe('listar, anular y PDF', () => {
     assert.equal((await api.get('/api/billing/invoices/00000000-0000-0000-0000-000000000000/pdf')).estado, 404);
   });
 
-  test('el diagnóstico del motor muestra legacy por defecto', async () => {
+  test('el diagnóstico del motor muestra el generador activo por defecto', async () => {
     const r = await api.get('/api/billing/engine-status');
     assert.equal(r.estado, 200);
-    assert.equal(r.datos.state, 'legacy');
-    assert.equal(r.datos.legacyWrites, true);
-    assert.equal(r.datos.newWrites, false);
+    assert.equal(r.datos.state, 'new');
+    assert.equal(r.datos.newWrites, true);
   });
 });

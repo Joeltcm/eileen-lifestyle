@@ -157,9 +157,6 @@ test('plan solo rutinas: sin clases ni paquete; mensualidad normal, índice y CH
   assert.equal((await db`SELECT count(*)::int AS n FROM session_packages WHERE client_id = ${s.client.id}`)[0].n, 0);
   const membership = (await db`SELECT amount, renewal_day FROM memberships WHERE client_id = ${s.client.id}`)[0];
   assert.equal(Number(membership.amount), 90); assert.equal(membership.renewal_day, Number(today().slice(-2)));
-  ok(await api.post('/api/billing/recurring/generate', {}), 200);
-  assert.ok((await db`SELECT id FROM invoices WHERE client_id = ${s.client.id} AND amount = 90`).length, 'la misma generación mensual cobra rutinas');
-  assert.equal((await db`SELECT count(*)::int AS n FROM session_packages WHERE client_id = ${s.client.id}`)[0].n, 0, 'el generador tampoco abre clases');
   await assert.rejects(db`UPDATE service_plans SET service_type = 'desconocido' WHERE id = ${s.plan.id}`, /check/);
 });
 test('plantilla: marcador sin valor impide generar; fecha y hora exactas de Panamá', () => {

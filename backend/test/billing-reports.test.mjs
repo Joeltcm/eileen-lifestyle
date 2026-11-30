@@ -5,11 +5,6 @@ import assert from 'node:assert/strict';
 import postgres from 'postgres';
 import { CREDENCIALES, SETUP_TOKEN, cliente, levantar } from './harness.mjs';
 
-async function levantarCon(entorno) {
-  const previo = {};
-  for (const [k, v] of Object.entries(entorno)) { previo[k] = process.env[k]; process.env[k] = v; }
-  try { return await levantar(); } finally { for (const [k, v] of Object.entries(previo)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
-}
 
 async function preparar(servidor) {
   const api = cliente(servidor.base);
@@ -57,7 +52,7 @@ async function preparar(servidor) {
 let A; let B; let servidorA; let servidorB;
 before(async () => {
   servidorA = await levantar();
-  servidorB = await levantarCon({ LEGACY_BILLING_GENERATION: 'off', NEW_BILLING_GENERATION: 'on' });
+  servidorB = await levantar();
   A = await preparar(servidorA); B = await preparar(servidorB);
 }, { timeout: 180_000 });
 after(async () => {
@@ -65,7 +60,7 @@ after(async () => {
   await servidorA?.parar(); await servidorB?.parar();
 });
 
-describe('reportes del módulo nuevo (generador viejo activo: no cambian lo que ve el cliente)', () => {
+describe('reportes del módulo nuevo', () => {
   test('estado de cuenta del pagador: facturas, cobros, saldo y totales', async () => {
     const r = await A.api.get(`/api/billing/accounts/${A.id.Riccardo}/statement?from=2019-01-01&to=2099-12-31`);
     assert.equal(r.estado, 200);
@@ -135,21 +130,13 @@ describe('reportes del módulo nuevo (generador viejo activo: no cambian lo que 
     assert.equal((await A.api.get('/api/billing/accounts/00000000-0000-0000-0000-000000000000/statement')).estado, 404);
   });
 
-  test('con el generador viejo activo el portal sigue leyendo el sistema anterior (sin aviso nuevo)', async () => {
-    await A.api.post('/api/invoices', { clientId: A.id.Sola, concept: 'Mensualidad vieja', amount: 55, dueOn: '2026-09-15' });
-    const portal = await A.portalDe(A.id.Sola);
-    const r = await portal.get('/api/portal/summary');
-    assert.equal(r.estado, 200);
-    assert.equal(r.datos.billingNotice, null);
-    assert.ok(r.datos.invoices.some(i => i.concept === 'Mensualidad vieja'));
-    assert.ok(!r.datos.invoices.some(i => String(i.invoice_number ?? '').startsWith('FAC-')));
-  });
+
 });
 
 describe('tras el corte (estado new): portal, facturas y finanzas leen la fuente nueva', () => {
   test('el estado operativo es `new`', async () => {
     const r = await B.api.get('/api/billing/engine-status');
-    assert.deepEqual([r.datos.state, r.datos.legacyWrites, r.datos.newWrites], ['new', false, true]);
+    assert.deepEqual([r.datos.state, r.datos.newWrites], ['new', true]);
   });
 
   test('el PAGADOR ve sus facturas nuevas con la forma de siempre: número FAC, saldo, líneas y sin saldos de clases', async () => {
@@ -160,7 +147,7 @@ describe('tras el corte (estado new): portal, facturas y finanzas leen la fuente
     const f = r.datos.invoices[0];
     assert.deepEqual([f.invoice_number, f.amount, f.balance, f.status, f.payment_method], ['FAC-0001', 900, 500, 'pending', 'Yappy']);
     assert.equal(f.line_items.length, 3);
-    assert.deepEqual(r.datos.packages, []);
+    assert.equal(r.datos.packages, undefined, 'el portal ya no manda saldos de clases');
     assert.equal(r.datos.billingNotice, null, 'quien solo paga no recibe el aviso de beneficiario');
     const pdf = await portal.get('/api/portal/reports/account-statement.pdf?from=2019-01-01&to=2099-12-31');
     assert.equal(pdf.estado, 200);
