@@ -25,6 +25,36 @@ const HOST_PEDIDO = process.env.PGHOST || 'localhost';
 const HOST = HOST_PEDIDO === 'localhost' ? '127.0.0.1' : HOST_PEDIDO;
 const PUERTO = process.env.PGPORT || '5432';
 const CLAVE = process.env.PGPASSWORD ? `:${encodeURIComponent(process.env.PGPASSWORD)}` : '';
+const ENTORNO_PG = { ...process.env, PGHOST: HOST };
+
+export const urlDeBase = nombre => `postgres://${USUARIO}${CLAVE}@${HOST}:${PUERTO}/${nombre}`;
+export const crearBase = nombre => ejecutar('createdb', [nombre], { env: ENTORNO_PG });
+
+// --force cierra antes las conexiones que sigan abiertas. Sin él, el borrado fallaba casi siempre: el servidor
+// recién matado todavía tenía la base abierta, Postgres respondía "is being accessed by other users" y el error se
+// tragaba en silencio. Cada corrida dejaba su base; se juntaron cientos (unos 4,8 GB, limpiados a mano el 01-12-2026).
+export const borrarBase = nombre => ejecutar('dropdb', ['--if-exists', '--force', nombre], { env: ENTORNO_PG }).catch(() => {});
+
+// Red para las corridas cortadas a la mitad (Ctrl+C, un proceso que muere): al arrancar se borran las bases de
+// prueba que quedaron. Solo las que nadie está usando y tienen más de una hora, para no tocar las de otra corrida
+// en paralelo (otra copia de trabajo, Codex). La edad se lee del archivo PG_VERSION que Postgres escribe al crearla.
+let limpieza = null;
+export function limpiarBasesHuerfanas() {
+  limpieza ??= (async () => {
+    const consulta = `SELECT datname FROM pg_database d
+      WHERE (datname LIKE 'eileen\\_test\\_%' OR datname LIKE 'eileen\\_mig\\_%')
+        AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datid = d.oid)
+        AND (pg_stat_file('base/' || d.oid || '/PG_VERSION')).modification < now() - interval '1 hour'`;
+    try {
+      const { stdout } = await ejecutar('psql', ['-d', 'postgres', '-XAtc', consulta], { env: ENTORNO_PG });
+      for (const nombre of stdout.split('\n').map(s => s.trim()).filter(Boolean)) {
+        // Sin --force: si justo alguien la abrió, el borrado falla y se queda.
+        await ejecutar('dropdb', ['--if-exists', nombre], { env: ENTORNO_PG }).catch(() => {});
+      }
+    } catch { /* sin permiso para leer la edad o sin psql: no se limpia, la prueba sigue igual */ }
+  })();
+  return limpieza;
+}
 
 export const CREDENCIALES = { email: 'entrenadora@prueba.test', password: 'contrasena-de-prueba-larga', fullName: 'Eileen de Prueba' };
 export const SETUP_TOKEN = 'token-de-configuracion-para-pruebas';
@@ -41,9 +71,10 @@ export function puertoAleatorio() {
 
 export async function levantar() {
   const nombreBase = `eileen_test_${randomUUID().slice(0, 8)}`;
-  const url = `postgres://${USUARIO}${CLAVE}@${HOST}:${PUERTO}/${nombreBase}`;
+  const url = urlDeBase(nombreBase);
+  await limpiarBasesHuerfanas();
   try {
-    await ejecutar('createdb', [nombreBase], { env: { ...process.env, PGHOST: HOST } });
+    await crearBase(nombreBase);
   } catch (error) {
     throw new Error(`No se pudo crear la base de pruebas en ${HOST}:${PUERTO}. ¿Está Postgres levantado?\n${error.stderr || error.message}`);
   }
@@ -68,7 +99,7 @@ export async function levantar() {
   try {
     await ejecutar('npm', ['run', 'migrate'], { env: entorno, cwd: new URL('..', import.meta.url).pathname });
   } catch (error) {
-    await ejecutar('dropdb', ['--if-exists', nombreBase]).catch(() => {});
+    await borrarBase(nombreBase);
     throw new Error(`Fallaron las migraciones sobre una base vacía:\n${error.stdout || ''}${error.stderr || error.message}`);
   }
 
@@ -92,7 +123,7 @@ export async function levantar() {
       if (salio) break;
       if (Date.now() > limite) {
         proceso.kill('SIGKILL');
-        await ejecutar('dropdb', ['--if-exists', nombreBase]).catch(() => {});
+        await borrarBase(nombreBase);
         throw new Error(`El servidor no arrancó en 30 s:\n${salida.slice(-1500)}`);
       }
       try {
@@ -104,14 +135,13 @@ export async function levantar() {
     }
   }
   if (!arrancado) {
-    await ejecutar('dropdb', ['--if-exists', nombreBase]).catch(() => {});
+    await borrarBase(nombreBase);
     throw new Error(`El servidor no arrancó tras varios intentos:\n${salida.slice(-1500)}`);
   }
 
   const parar = async () => {
     proceso.kill('SIGKILL');
-    await new Promise(r => setTimeout(r, 150));
-    await ejecutar('dropdb', ['--if-exists', nombreBase]).catch(() => {});
+    await borrarBase(nombreBase);
   };
   return { base, databaseUrl: url, parar, salida: () => salida };
 }

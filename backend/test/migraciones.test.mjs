@@ -6,19 +6,12 @@
 // duplicados dentro. Sobre una base vacía no hay nada que duplicar.
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
+import { borrarBase, crearBase, limpiarBasesHuerfanas, urlDeBase } from './harness.mjs';
 
-const ejecutar = promisify(execFile);
-const USUARIO = process.env.PGUSER || process.env.USER || 'postgres';
-const HOST_PEDIDO = process.env.PGHOST || 'localhost';
-const HOST = HOST_PEDIDO === 'localhost' ? '127.0.0.1' : HOST_PEDIDO;
-const PUERTO = process.env.PGPORT || '5432';
-const CLAVE = process.env.PGPASSWORD ? `:${encodeURIComponent(process.env.PGPASSWORD)}` : '';
 const CARPETA = resolve(process.cwd(), 'migrations');
 
 describe('migrar una base que ya trae datos', () => {
@@ -26,14 +19,15 @@ describe('migrar una base que ya trae datos', () => {
 
   before(async () => {
     nombreBase = `eileen_mig_${randomUUID().slice(0, 8)}`;
-    await ejecutar('createdb', [nombreBase], { env: { ...process.env, PGHOST: HOST } });
-    sql = postgres(`postgres://${USUARIO}${CLAVE}@${HOST}:${PUERTO}/${nombreBase}`, { onnotice: () => {} });
+    await limpiarBasesHuerfanas();
+    await crearBase(nombreBase);
+    sql = postgres(urlDeBase(nombreBase), { onnotice: () => {} });
     archivos = (await readdir(CARPETA)).filter(f => f.endsWith('.sql')).sort();
   });
 
   after(async () => {
     await sql?.end();
-    await ejecutar('dropdb', ['--if-exists', nombreBase], { env: { ...process.env, PGHOST: HOST } }).catch(() => {});
+    await borrarBase(nombreBase);
   });
 
   const aplicar = async archivo => {
