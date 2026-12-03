@@ -28,7 +28,7 @@ before(async () => {
   // ciclo anterior: una rutina enviada y vencida sin hacer
   const previo = (await api.get(`/api/clients/${ritaId}/routine-cycle?offset=-1`)).datos.cycle;
   const vieja = (await api.post('/api/routines', { title: 'Rutina vieja', sessionsPerWeek: 1, exercises: [{ name: 'Remo', sets: 3, reps: '10' }] })).datos.id;
-  await db`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, active) VALUES (${vieja}, ${ritaId}, ${sumar(previo.start, 3)}::date, NULL, true)`;
+  await db`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, active) VALUES (${vieja}, ${ritaId}, ${sumar(previo.start, 3)}::date, ${sumar(previo.start, 4)}::date, true)`;   // vence dentro del ciclo anterior: no depende del día del mes
   const enlace = await api.post(`/api/clients/${ritaId}/access-link`, {});
   const acceso = await api.post(`/api/auth/access-link/${String(enlace.datos.url).split('acceso=')[1]}`, { password: 'clave-del-portal-larga' });
   portalRita = acceso.datos.token;

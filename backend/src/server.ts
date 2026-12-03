@@ -239,7 +239,9 @@ const billingInvoiceInput = z.object({
   issuedOn: z.string().date().optional(),
   dueOn: z.string().date().optional(),
   notes: z.string().trim().max(500).optional(),
-  lines: z.array(billingInvoiceLineInput).min(1).max(30)
+  lines: z.array(billingInvoiceLineInput).min(1).max(30),
+  // Eileen ya vio el aviso de periodo duplicado y decidió crearla igual (p. ej. familia + plan propio).
+  confirmDuplicate: z.boolean().optional()
 });
 const billingInvoiceListQuery = z.object({
   status: z.enum(['all', 'activa', 'abierta', 'pendiente', 'parcial', 'pagada', 'anulada', 'vencida']).default('all'),
@@ -256,6 +258,7 @@ const billingInvoiceListQuery = z.object({
 });
 
 const billingCode = (number: unknown) => `FAC-${String(number).padStart(4, '0')}`;
+const cicloYaFacturado = (cycleStart: string) => `Ya existe una factura de este tipo para ese pagador en el ciclo que empieza el ${fechaDmy(cycleStart)}`;
 
 function sumarDias(fecha: string, dias: number): string {
   const base = new Date(`${fecha}T12:00:00Z`);
@@ -403,7 +406,7 @@ app.post('/api/billing/invoices', { preHandler: requireStaff }, async (request, 
 
   // Todas las personas deben ser del mismo dueño (otro dueño recibe 404 como si no existiera).
   const ids = [...new Set([input.payerClientId, ...input.lines.map(line => line.beneficiaryClientId)])];
-  const found = await sql`SELECT id, billing_cutoff_day, service_mode FROM clients WHERE owner_id = ${auth.sub} AND id IN ${sql(ids)}`;
+  const found = await sql`SELECT id, full_name, billing_cutoff_day, service_mode FROM clients WHERE owner_id = ${auth.sub} AND id IN ${sql(ids)}`;
   if (found.length !== ids.length) return reply.code(404).send({ error: 'Cliente no encontrado' });
   if (found.some(client => client.service_mode === 'demo')) return reply.code(409).send({ error: 'Los clientes demo no admiten facturas ni cobros.' });
   const payer = found.find(client => client.id === input.payerClientId)!;
@@ -417,6 +420,39 @@ app.post('/api/billing/invoices', { preHandler: requireStaff }, async (request, 
   }
   if (cycleEnd < cycleStart) return reply.code(400).send({ error: 'El fin del ciclo no puede ser anterior a su inicio' });
   const dueOn = input.dueOn ?? issuedOn;
+
+  // PERIODO DUPLICADO: el índice único solo frena el MISMO inicio de ciclo. Una factura que empieza un día después
+  // (Michelle, FAC-0067 30-11 y FAC-0081 01-12-2026) se colaba y se cobraba dos veces el mismo periodo. Se avisa si
+  // alguna persona de la factura ya tiene un plan vigente que se traslapa; contiguos (fin = inicio) no cuentan.
+  // Es aviso y no bloqueo: una persona puede estar a la vez en la mensualidad familiar y en la suya (Ernesto).
+  if (!puntual && !input.confirmDuplicate) {
+    const beneficiarios = [...new Set(input.lines.map(line => line.beneficiaryClientId))];
+    const choques = await sql`
+      SELECT DISTINCT i.number, i.payer_client_id, i.kind, i.status, i.total, i.cycle_start::text AS cycle_start, i.cycle_end::text AS cycle_end,
+        p.full_name AS payer_name, b.full_name AS beneficiary_name
+      FROM billing_invoices i
+      JOIN billing_invoice_lines l ON l.invoice_id = i.id AND l.line_type = 'plan'
+      JOIN clients p ON p.id = i.payer_client_id
+      JOIN clients b ON b.id = l.beneficiary_client_id
+      WHERE i.owner_id = ${auth.sub} AND i.status <> 'anulada' AND i.kind IN ('mensual', 'credito', 'paquete')
+        AND l.beneficiary_client_id IN ${sql(beneficiarios)}
+        AND i.cycle_start < ${cycleEnd} AND ${cycleStart} < i.cycle_end
+      ORDER BY i.number`;
+    // Mismo pagador, tipo e inicio: el índice único no la dejaría crear ni confirmando, así que no se ofrece confirmar.
+    if (choques.some(row => row.payer_client_id === input.payerClientId && row.kind === input.kind && row.cycle_start === cycleStart)) {
+      return reply.code(409).send({ error: cicloYaFacturado(cycleStart) });
+    }
+    if (choques.length) {
+      return reply.code(409).send({
+        code: 'duplicate_cycle',
+        error: 'Ya hay una factura que cubre parte de este periodo. Confirma si quieres crear otra.',
+        conflicts: choques.map(row => ({
+          code: billingCode(row.number), kind: row.kind, status: row.status, total: Number(row.total),
+          cycleStart: row.cycle_start, cycleEnd: row.cycle_end, payerName: row.payer_name, beneficiaryName: row.beneficiary_name
+        }))
+      });
+    }
+  }
 
   const lines = input.lines.map(line => {
     const amount = desdeCentavos(centavos(line.quantity * line.unitAmount));
@@ -447,7 +483,8 @@ app.post('/api/billing/invoices', { preHandler: requireStaff }, async (request, 
           VALUES (${invoice.id}, ${line.beneficiaryClientId}, ${line.planId}, ${line.lineType}, ${line.description}, ${line.quantity}, ${line.unitAmount}, ${line.amount}, ${line.sessionsReference})`;
       }
       await auditBilling(transaction, auth.sub, auth.sub, 'CREATE_INVOICE', 'invoice', invoice.id, {
-        code: billingCode(invoice.number), payerClientId: input.payerClientId, payerName: payer.full_name, kind: input.kind, cycleStart, cycleEnd, total, lines: valid.length
+        code: billingCode(invoice.number), payerClientId: input.payerClientId, payerName: payer.full_name, kind: input.kind, cycleStart, cycleEnd, total, lines: valid.length,
+        ...(input.confirmDuplicate ? { duplicateConfirmed: true } : {})
       });
       return invoice;
     });
@@ -455,7 +492,7 @@ app.post('/api/billing/invoices', { preHandler: requireStaff }, async (request, 
   } catch (error) {
     const pg = error as { code?: string; constraint_name?: string; message?: string };
     if (pg.code === '23505' && pg.constraint_name === 'billing_invoices_cycle_idx') {
-      return reply.code(409).send({ error: `Ya existe una factura de este tipo para ese pagador en el ciclo que empieza el ${fechaDmy(cycleStart)}` });
+      return reply.code(409).send({ error: cicloYaFacturado(cycleStart) });
     }
     if (pg.code === '23505' && pg.constraint_name === 'billing_invoice_lines_plan_idx') {
       return reply.code(400).send({ error: 'Una persona solo puede aparecer una vez por factura; sume sus conceptos en una sola línea' });

@@ -1,4 +1,4 @@
-const APP_VERSION = '367';
+const APP_VERSION = '368';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -5031,7 +5031,20 @@ function newBillingInvoiceDialog() {
     if (values.get('dueOn')) body.dueOn = values.get('dueOn');
     if (values.get('cycleDays')) body.cycleDays = Number(values.get('cycleDays'));
     if (values.get('notes').trim()) body.notes = values.get('notes').trim();
-    try { form.classList.add('loading-state'); const result = await api('/api/billing/invoices', { method: 'POST', body }); modal.close(); toast(`Factura ${result.code} creada`); newBillingInvoices(); }
+    // Mismo patrón que el alta de cliente: si el periodo ya está facturado para alguien, se pregunta antes de crear otra.
+    const crear = confirmDuplicate => api('/api/billing/invoices', { method: 'POST', body: confirmDuplicate ? { ...body, confirmDuplicate: true } : body });
+    try {
+      form.classList.add('loading-state');
+      let result;
+      try { result = await crear(false); }
+      catch (error) {
+        if (error.code !== 'duplicate_cycle') throw error;
+        const choques = (error.conflicts || []).map(item => `${item.code} · ${item.beneficiaryName} · ${newBillingKinds[item.kind] || item.kind} · ${fechaCorta(item.cycleStart)} → ${fechaCorta(item.cycleEnd)} · ${newBillingStatusLabels[item.status] || item.status} · ${money.format(item.total)}`).join('\n');
+        if (!window.confirm(`Este periodo ya está facturado:\n\n${choques}\n\nSi lo que quieres es registrar el pago, aplícalo a esa factura en Cobros.\n\n¿Crear otra factura de todos modos?`)) { form.classList.remove('loading-state'); return; }
+        result = await crear(true);
+      }
+      modal.close(); toast(`Factura ${result.code} creada`); newBillingInvoices();
+    }
     catch (error) { toast(error.message, true); form.classList.remove('loading-state'); }
   };
 }

@@ -20,8 +20,8 @@ const linea = async (beneficiary, payer, kind, price, extra = {}) => {
   assert.equal(r.estado, 201, JSON.stringify(r.datos));
   return r.datos;
 };
-const referencia = async (payer, kind, cycleStart, cycleEnd, lines) => {
-  const r = await api.post('/api/billing/invoices', { payerClientId: payer, kind, cycleStart, cycleEnd, issuedOn: kind === 'credito' ? cycleEnd : cycleStart,
+const referencia = async (payer, kind, cycleStart, cycleEnd, lines, extra = {}) => {
+  const r = await api.post('/api/billing/invoices', { payerClientId: payer, kind, cycleStart, cycleEnd, issuedOn: kind === 'credito' ? cycleEnd : cycleStart, ...extra,
     lines: lines.map(([beneficiaryClientId, unitAmount, description]) => ({ beneficiaryClientId, unitAmount, description })) });
   assert.equal(r.estado, 201, JSON.stringify(r.datos));
   return r.datos;
@@ -67,7 +67,8 @@ describe('mensualidad anticipada y familia', () => {
     await linea(ernesto, riccardo, 'monthly', 150, { sessionsReference: 4 });     // su parte familiar, dentro de la factura de Riccardo
     await linea(ernesto, ernesto, 'monthly', 120, { sessionsReference: 4 });      // su plan propio: OTRA factura, pagada por él
     await referencia(riccardo, 'mensual', '2026-09-15', '2026-10-15', [[riccardo, 450, 'Riccardo'], [iraida, 300, 'Iraida'], [ernesto, 150, 'Ernesto']]);
-    await referencia(ernesto, 'mensual', '2026-09-15', '2026-10-15', [[ernesto, 120, '4 sesiones propias']]);
+    // Ernesto ya está en la familiar del mismo periodo: la app avisa (duplicate_cycle) y Eileen confirma, porque es legítimo.
+    await referencia(ernesto, 'mensual', '2026-09-15', '2026-10-15', [[ernesto, 120, '4 sesiones propias']], { confirmDuplicate: true });
   });
 
   test('antes del corte no se emite nada; el día del corte sale la factura de la familia por $900', async () => {

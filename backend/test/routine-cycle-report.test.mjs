@@ -74,7 +74,7 @@ test('B2) un ciclo cerrado sin hacer queda vencido; uno sin rutinas enviadas se 
   const midPrevio = addDays(previo.cycle.start, 3);
   assert.ok(midPrevio <= previo.cycle.end && midPrevio < today);
   const r = await api.post('/api/routines', { title: 'Vieja', sessionsPerWeek: 1, exercises: [exercise('Remo')] });
-  await db`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, active) VALUES (${r.datos.id}, ${clientId}, ${midPrevio}::date, NULL, true)`;
+  await db`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, active) VALUES (${r.datos.id}, ${clientId}, ${midPrevio}::date, ${addDays(midPrevio, 1)}::date, true)`;   // vence dentro del ciclo anterior: no depende del día del mes
   const cerrado = (await api.get(`/api/clients/${clientId}/routine-cycle?offset=-1`)).datos;
   assert.equal(cerrado.metrics.sent, 1); assert.equal(cerrado.metrics.expired, 1); assert.equal(cerrado.metrics.pending, 0);
   assert.equal(cerrado.timeline.at(-1).type, 'expired');

@@ -32,7 +32,8 @@ before(async () => {
   await linea('Sara', 'Sara', 'package', 420, '2026-09-15', { cycleDays: 35 }); await linea('Julio', 'Julio', 'credit', 25, '2026-08-31');
   // Facturas de referencia (la última de cada pagador, como quedó tras la carga)
   await referencia('Riccardo', 'mensual', '2026-09-15', '2026-10-15', [['Riccardo', 460, 'Mensualidad'], ['Iraida', 320, 'Mensualidad'], ['Ernesto', 120, 'Mensualidad']]);
-  await referencia('Ernesto', 'mensual', '2026-09-15', '2026-10-15', [['Ernesto', 120, 'Mensualidad']]); await referencia('Michelle', 'mensual', '2026-09-15', '2026-10-15', [['Michelle', 280, 'Mensualidad']]);
+  await referencia('Ernesto', 'mensual', '2026-09-15', '2026-10-15', [['Ernesto', 120, 'Mensualidad']], { confirmDuplicate: true }); // además de la familiar: legítimo, se confirma el aviso
+  await referencia('Michelle', 'mensual', '2026-09-15', '2026-10-15', [['Michelle', 280, 'Mensualidad']]);
   await referencia('Julieta', 'mensual', '2026-09-25', '2026-10-25', [['Julieta', 150, 'Mensualidad'], ['Juan padre', 150, 'Mensualidad']]);
   await referencia('Eduardo', 'mensual', '2026-09-28', '2026-10-28', [['Eduardo', 175, 'Mensualidad'], ['Beatris', 175, 'Mensualidad']]);
   await referencia('Gila', 'mensual', '2026-09-28', '2026-10-28', [['Gila', 240, 'Mensualidad']]); await referencia('Milo', 'mensual', '2026-09-28', '2026-10-28', [['Milo', 120, 'Mensualidad']]);

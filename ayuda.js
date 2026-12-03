@@ -74,6 +74,12 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-02-v368-periodo-duplicado', version: 368, date: '02-12-2026', title: 'Aviso antes de facturar dos veces',
+    items: [
+      { icon: '⚠️', title: 'Aviso antes de facturar dos veces el mismo periodo', text: 'Si al crear una factura en «Nueva factura» la persona ya tiene una mensualidad o paquete que cubre esas fechas, la app te muestra cuál es y te pregunta antes de crear otra. Si lo que quieres es registrar el pago, aplícalo a esa factura en «Cobros».' }
+    ]
+  },
+  {
     id: '2026-11-29-v367-sin-saldos', version: 367, date: '29-11-2026', title: 'Adiós a los saldos de clases',
     items: [
       { icon: '✅', title: 'Marcar una clase ya no habla de saldos', text: 'Al marcar una clase como realizada o no cumplida ya no sale el aviso de que no había saldo que descontar. Las clases se cuentan del calendario en su ciclo.' },
