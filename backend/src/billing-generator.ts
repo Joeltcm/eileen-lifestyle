@@ -22,7 +22,7 @@
 // probar con un reloj fijo.
 import type { TransactionSql } from 'postgres';
 import { sql } from './db.js';
-import { centavos, desdeCentavos } from './dinero.js';
+import { centavos, desdeCentavos, redondearDinero } from './dinero.js';
 import { fechaDeNegocioPanama, horaDeNegocioPanama, fechaDmy } from './panama-date.js';
 
 // Solo el día que toca (Joel, 01-10-2026): sin facturas "de rezago". El bucle corre cada 15 minutos, así que hay ~96 intentos ese día; si aun así no salió, se avisa y se crea a mano.
@@ -59,6 +59,8 @@ export const daysBetween = (from: string, to: string) => Math.round((Date.parse(
 export type PlannedLine = {
   subscriptionId: string; beneficiaryId: string; beneficiaryName: string; description: string;
   quantity: number; unitAmount: number; amount: number; sessionsReference: number | null;
+  // 'plan' es la línea del concepto; 'sesion' las clases fuera de ciclo (reactivación prorrateada).
+  lineType?: 'plan' | 'sesion';
 };
 export type PlannedInvoice = {
   payerId: string; payerName: string; kind: Kind; cycleStart: string; cycleEnd: string; cutDay: number;
@@ -107,30 +109,24 @@ async function billableSessions(tx: Tx, beneficiaryId: string, startExclusive: s
   return Number(rows[0]?.n ?? 0);
 }
 
-// Días que el pagador estuvo en pausa (ya reanudada) con la pausa EMPEZADA dentro del último ciclo pagado: se suman a su fin de ciclo.
-async function pauseShiftDays(tx: Tx, payerId: string, cycleStart: string, cycleEnd: string) {
-  const rows = await tx`
-    SELECT COALESCE(sum(days_frozen), 0)::int AS days FROM client_package_pauses
-    WHERE client_id = ${payerId} AND status = 'resumed' AND starts_on >= ${cycleStart}::date AND starts_on <= ${cycleEnd}::date`;
-  return Number(rows[0]?.days ?? 0);
+// Pausas de cada persona (activas y reanudadas). La pausa NO mueve el corte: lo fija quien entrena en el expediente.
+// Un ciclo que EMPIEZA durante una pausa no se factura; si la pausa ya se reanudó, las clases dadas desde la
+// reactivación se cobran prorrateadas en la siguiente factura (líneas «fuera de ciclo»).
+export type PausaRow = { starts: string; resumed: string | null };
+export async function pausasDe(tx: Tx, clientIds: string[]) {
+  const mapa = new Map<string, PausaRow[]>();
+  for (const id of new Set(clientIds)) {
+    const rows = await tx`
+      SELECT starts_on::text AS starts, resumed_on::text AS resumed FROM client_package_pauses
+      WHERE client_id = ${id} AND (status = 'active' OR (status = 'resumed' AND resumed_on IS NOT NULL))
+      ORDER BY starts_on`;
+    mapa.set(id, rows.map(row => ({ starts: row.starts as string, resumed: (row.resumed as string | null) ?? null })));
+  }
+  return mapa;
 }
-
-// Al REANUDAR una pausa: el día de corte del cliente pasa al día en que arranca su siguiente ciclo (el corte se corrió lo que duró la pausa).
-// Solo mensualidades que paga el propio cliente; devuelve null si no hay nada que mover.
-export async function shiftCutAfterPause(tx: Tx, ownerId: string, clientId: string): Promise<{ oldCutDay: number; newCutDay: number; nextCycleStart: string } | null> {
-  const [last] = await tx`
-    SELECT cycle_start::text AS cycle_start, cycle_end::text AS cycle_end FROM billing_invoices
-    WHERE owner_id = ${ownerId} AND payer_client_id = ${clientId} AND kind = 'mensual' AND status <> 'anulada' ORDER BY cycle_start DESC, number DESC LIMIT 1`;
-  if (!last) return null;
-  const shift = await pauseShiftDays(tx, clientId, last.cycle_start as string, last.cycle_end as string);
-  if (!shift) return null;
-  const nextCycleStart = addDays(last.cycle_end as string, shift);
-  const newCutDay = Number(nextCycleStart.slice(8, 10));
-  const [client] = await tx`SELECT billing_cutoff_day FROM clients WHERE id = ${clientId} AND owner_id = ${ownerId} FOR UPDATE`;
-  const oldCutDay = Number(client?.billing_cutoff_day) || 1;
-  if (oldCutDay !== newCutDay) await tx`UPDATE clients SET billing_cutoff_day = ${newCutDay}, updated_at = now() WHERE id = ${clientId} AND owner_id = ${ownerId}`;
-  return { oldCutDay, newCutDay, nextCycleStart };
-}
+// La pausa que cubre ese día: empezó en o antes del día y todavía no se reanudó ese día.
+export const pausaQueCubre = (pausas: Map<string, PausaRow[]>, id: string, dia: string) =>
+  (pausas.get(id) ?? []).find(pausa => pausa.starts <= dia && (!pausa.resumed || dia < pausa.resumed));
 
 // ── Plan (sin escribir) ──────────────────────────────────────────────────────
 export async function planBillingGeneration(tx: Tx, ownerId: string, today = fechaDeNegocioPanama(), horizonDays = 0, hour = horaDeNegocioPanama()): Promise<PlannedInvoice[]> {
@@ -156,27 +152,41 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
       continue;
     }
     let refEnd = last.cycle_end as string;
-    // PAUSA A MEDIO TÉRMINO (Joel, opción 2): el corte se corre tantos días como duró la pausa; el ciclo sigue donde se detuvo.
-    // Solo para quien paga su propia mensualidad o paquete (la pausa de un beneficiario de familia solo retira su línea mientras dura).
-    const pauseDays = kind !== 'credito' ? await pauseShiftDays(tx, payerId, last.cycle_start as string, last.cycle_end as string) : 0;
-    if (pauseDays > 0) {
-      refEnd = addDays(refEnd, pauseDays);
-    } else if (kind !== 'paquete') {
+    // La pausa no mueve el corte: lo fija quien entrena. Un ciclo que empieza en pausa se salta más abajo.
+    if (kind !== 'paquete') {
       // CAMBIO DE DÍA DE CORTE: si el cycle_end de la última factura no cae en el día de corte actual, el siguiente ciclo arranca en el nuevo corte, sin micro-ciclo puente.
-      // No se aplica cuando hay pausa: shiftCutAfterPause ya movió el corte y recalculó el día.
       const [ceY, ceM] = refEnd.split('-').map(Number);
       if (refEnd !== cutOn(ceY, ceM, payerCutDay)) refEnd = nextCutAfter(refEnd, payerCutDay);
     }
+    // Clases fuera de ciclo pendientes de cobrar: personas que reanudaron dentro de un ciclo que se saltó.
+    const pendientes: { line: Subscription; desde: string; cycleStart: string; cycleEnd: string }[] = [];
+    const pausas = await pausasDe(tx, lines.map(line => line.beneficiaryId));
     let referenceInvoiceId = last.id as string; let referenceCode = billingCode(last.number);
     for (let guard = 0; guard < 24; guard += 1) {
       const cycleStart = refEnd;
+      const porCobrar = pendientes.splice(0);
       const packageDays = kind === 'paquete' ? (lines.find(line => line.cycleDays)?.cycleDays ?? 35) : null;
       const cycleEnd = kind === 'paquete' ? addDays(cycleStart, packageDays!) : nextCutAfter(cycleStart, payerCutDay);
       // Una línea cuenta si estaba vigente en el ciclo (anticipadas: al empezar; crédito: durante la ventana).
       const inForce = lines.filter(line => line.startsOn <= (kind === 'credito' ? cycleEnd : cycleStart) && (!line.endsOn || line.endsOn >= cycleStart));
-      const statusOk = inForce.filter(line => line.beneficiaryStatus === 'active' && line.payerStatus === 'active');
+      // Una persona en pausa cuando empezó el ciclo queda fuera de él. Si ya reanudó, sus clases desde la reactivación
+      // se cobran en la siguiente factura (fuera de ciclo). A crédito no aplica: se factura lo ya dado.
+      const enPausa = new Set(kind === 'credito' ? [] : inForce.filter(line => pausaQueCubre(pausas, line.beneficiaryId, cycleStart)).map(line => line.id));
+      for (const line of inForce) {
+        if (!enPausa.has(line.id)) continue;
+        const pausa = pausaQueCubre(pausas, line.beneficiaryId, cycleStart)!;
+        if (pausa.resumed && pausa.resumed <= cycleEnd) pendientes.push({ line, desde: pausa.resumed, cycleStart, cycleEnd });
+      }
+      const statusOk = inForce.filter(line => !enPausa.has(line.id) && line.beneficiaryStatus === 'active' && line.payerStatus === 'active');
       // A crédito se factura LO QUE YA SE DIO (clases cumplidas y cancelaciones cobradas) aunque el cliente esté ahora en pausa o inactivo; las anticipadas exigen cliente activo.
       const active = kind === 'credito' ? inForce : statusOk;
+      if (!active.length && enPausa.size) {
+        // Ciclo que empezó en pausa: se salta sin factura. Si alguna pausa sigue abierta, no se planea más hasta reanudarla.
+        if (inForce.some(line => enPausa.has(line.id) && !pausaQueCubre(pausas, line.beneficiaryId, cycleStart)!.resumed)) break;
+        pendientes.unshift(...porCobrar);
+        refEnd = cycleEnd;
+        continue;
+      }
       if (!active.length) break;
       if (kind === 'credito' && !statusOk.length && cycleEnd > today) break;   // en pausa o inactivo: solo se factura lo ya dado, al cerrar el ciclo (sin filas "programadas" de relleno)
       // Cuándo toca emitirla: anticipadas al empezar el ciclo; crédito el día de corte (fin del ciclo), a partir de CREDIT_EMIT_HOUR.
@@ -204,6 +214,22 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
           const desc = line.sessionsReference ? `${base} (${line.sessionsReference} clases)` : base;
           invoiceLines.push({ subscriptionId: line.id, beneficiaryId: line.beneficiaryId, beneficiaryName: line.beneficiaryName,
             description: desc, quantity: 1, unitAmount: line.price, amount: line.price, sessionsReference: line.sessionsReference });
+        }
+      }
+      // CLASES FUERA DE CICLO: desde la reactivación hasta el fin del ciclo saltado, a precio por clase del concepto
+      // (precio ÷ clases del concepto). Se cobran en la primera factura que se emite después.
+      if (status === 'emitir' || status === 'programada') {
+        for (const pend of porCobrar) {
+          const n = await billableSessions(tx, pend.line.beneficiaryId, addDays(pend.desde, -1), pend.cycleEnd);
+          if (!n) continue;
+          if (!pend.line.sessionsReference) {
+            reason = reason ?? `${pend.line.beneficiaryName} tomó ${n} ${n === 1 ? 'clase' : 'clases'} fuera de ciclo, pero su concepto no tiene número de clases: se cobran a mano`;
+            continue;
+          }
+          const unitPrice = redondearDinero(pend.line.price / pend.line.sessionsReference);
+          invoiceLines.push({ subscriptionId: pend.line.id, beneficiaryId: pend.line.beneficiaryId, beneficiaryName: pend.line.beneficiaryName,
+            description: `${n} ${n === 1 ? 'clase' : 'clases'} fuera de ciclo (reactivación) · ${fechaDmy(pend.desde)} → ${fechaDmy(pend.cycleEnd)}`,
+            quantity: n, unitAmount: unitPrice, amount: redondearDinero(n * unitPrice), sessionsReference: null, lineType: 'sesion' });
         }
       }
       const total = desdeCentavos(invoiceLines.reduce((sum, line) => sum + centavos(line.amount), 0));
@@ -244,7 +270,7 @@ export async function runBillingGeneration(ownerId: string, today = fechaDeNegoc
         for (const line of item.lines) {
           await tx`
             INSERT INTO billing_invoice_lines (invoice_id, beneficiary_client_id, line_type, description, quantity, unit_amount, amount, sessions_reference)
-            VALUES (${invoice.id}, ${line.beneficiaryId}, 'plan', ${line.description}, ${line.quantity}, ${line.unitAmount}, ${line.amount}, ${line.sessionsReference})`;
+            VALUES (${invoice.id}, ${line.beneficiaryId}, ${line.lineType ?? 'plan'}, ${line.description}, ${line.quantity}, ${line.unitAmount}, ${line.amount}, ${line.sessionsReference})`;
         }
         await tx`INSERT INTO billing_audit (owner_id, user_id, action, entity, entity_id, detail)
           VALUES (${ownerId}, NULL, 'GENERATE_INVOICE', 'invoice', ${invoice.id}, ${tx.json({ code: billingCode(n), kind: item.kind, cycleStart: item.cycleStart, cycleEnd: item.cycleEnd,

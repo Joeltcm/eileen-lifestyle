@@ -24,7 +24,7 @@ import { type BirthdayItem, registerBirthdayRoutes, upcomingBirthdays, birthdayP
 import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama, fechaDmy } from './panama-date.js';
 import { centavos, desdeCentavos, dinero, saldoPendiente } from './dinero.js';
 import { resolveBillingEngine } from './billing-engine.js';
-import { planBillingGeneration, runBillingGeneration, shiftCutAfterPause } from './billing-generator.js';
+import { planBillingGeneration, runBillingGeneration } from './billing-generator.js';
 import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, getBatch, listBatches, reverseBatch, type ImportManifest } from './billing-import.js';
 import { exercisesHash, sameExerciseSet, routineSummaryText, type RoutineExerciseForSummary } from './routine-utils.js';
 import { CANCELLATION_NOTICE_HOURS, CONTRACT_TERMINATION_NOTICE_DAYS, RESCHEDULE_CHANGE_NOTICE_HOURS, RESCHEDULE_LATEST_END, contractTimestamp, contractTemplateVersion, normalizeContractName, renderContractTemplate, type ContractTemplateKey } from './contracts.js';
@@ -5204,27 +5204,34 @@ app.post('/api/clients/:id/package-pause', { preHandler: requireStaff }, async (
 // corre lo que duró la pausa. Se descongelan las clases desde el DÍA de la reanudación (en Panamá), no desde esta hora: una
 // clase de esa misma mañana se quedaba "Reservado (En Pausa)" para siempre (Iraida, 29-11-2026). Las de días anteriores, que sí
 // cayeron dentro de la pausa, siguen congeladas y fuera del cumplimiento.
-async function reanudarPausa(transaction: TransactionSql, pauseId: string, clientId: string, userId: string, ownerId: string) {
-  const [updatedPause] = await transaction`UPDATE client_package_pauses SET status = 'resumed', resumed_on = current_date,
-    days_frozen = GREATEST(0, current_date - starts_on), resumed_by = ${userId}, resumed_at = now() WHERE id = ${pauseId} RETURNING *`;
+async function reanudarPausa(transaction: TransactionSql, pauseId: string, clientId: string, userId: string, ownerId: string, reactivadoEl = fechaDeNegocioPanama()) {
+  const [updatedPause] = await transaction`UPDATE client_package_pauses SET status = 'resumed', resumed_on = ${reactivadoEl}::date,
+    days_frozen = GREATEST(0, ${reactivadoEl}::date - starts_on), resumed_by = ${userId}, resumed_at = now() WHERE id = ${pauseId} RETURNING *`;
   await transaction`UPDATE clients SET status = 'active', updated_at = now() WHERE id = ${clientId}`;
   await transaction`UPDATE memberships SET status = 'active' WHERE client_id = ${clientId} AND status = 'paused'`;
   await transaction`UPDATE sessions SET paused_hold = false, updated_at = now() WHERE client_id = ${clientId} AND paused_hold = true
-    AND (starts_at AT TIME ZONE 'America/Panama')::date >= (now() AT TIME ZONE 'America/Panama')::date`;
-  // El corte se corre lo que duró la pausa (en mantenimiento el generador no escribe).
-  const billing = billingEngine.newWrites ? await shiftCutAfterPause(transaction as any, ownerId, clientId) : null;
-  return { pause: updatedPause, billing };
+    AND (starts_at AT TIME ZONE 'America/Panama')::date >= ${reactivadoEl}::date`;
+  // El día de corte NO cambia con la pausa: lo fija quien entrena. Las clases fuera de ciclo se cobran en la siguiente factura.
+  return { pause: updatedPause };
 }
 
+// Reactivar: quien entrena declara la fecha en que la persona volvió (por defecto hoy, en Panamá). Desde esa fecha cuentan
+// las clases fuera de ciclo (prorrateadas). El día de corte NO cambia con la pausa.
+const resumePauseSchema = z.object({ resumedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
 app.post('/api/client-pauses/:id/resume', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
   const pauseId = z.string().uuid().parse((request.params as { id: string }).id);
+  const input = resumePauseSchema.parse(request.body || {});
   const result = await sql.begin(async transaction => {
-    const [pause] = await transaction`SELECT pp.*, c.owner_id FROM client_package_pauses pp JOIN clients c ON c.id = pp.client_id
+    const [pause] = await transaction`SELECT pp.*, pp.starts_on::text AS starts_txt, c.owner_id FROM client_package_pauses pp JOIN clients c ON c.id = pp.client_id
       WHERE pp.id = ${pauseId} AND c.owner_id = ${auth.sub} AND pp.status = 'active' FOR UPDATE`;
     if (!pause) return { error: 'Pausa no encontrada o ya reactivada', code: 404 };
+    const hoy = fechaDeNegocioPanama();
+    const reactivadoEl = input.resumedOn || hoy;
+    if (reactivadoEl > hoy) return { error: 'La fecha de reactivación no puede ser futura', code: 400 };
+    if (reactivadoEl < pause.starts_txt) return { error: 'La fecha de reactivación no puede ser anterior al inicio de la pausa', code: 400 };
     const [client] = await transaction`SELECT id FROM clients WHERE id = ${pause.client_id} FOR UPDATE`;
-    return reanudarPausa(transaction, pauseId, client.id as string, auth.sub, auth.sub);
+    return reanudarPausa(transaction, pauseId, client.id as string, auth.sub, auth.sub, reactivadoEl);
   });
   if ('error' in result) return reply.code(result.code || 400).send({ error: result.error });
   await extenderRecurrencias(auth.sub, true);

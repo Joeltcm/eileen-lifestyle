@@ -74,6 +74,12 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-12-v369-pausas-corte-fijo', version: 369, date: '12-12-2026', title: 'Pausas con corte fijo',
+    items: [
+      { icon: '⏸️', title: 'El día de corte no cambia con la pausa', text: 'Quien entrena fija el día de corte en el expediente. Al reactivar a alguien indicas la fecha en que volvió; la pausa ya no mueve el corte. Si la persona vuelve antes de su siguiente ciclo, las clases que toma desde esa fecha se cobran aparte en la siguiente factura, al precio por clase de su concepto.' }
+    ]
+  },
+  {
     id: '2026-12-02-v368-periodo-duplicado', version: 368, date: '02-12-2026', title: 'Aviso antes de facturar dos veces',
     items: [
       { icon: '⚠️', title: 'Aviso antes de facturar dos veces el mismo periodo', text: 'Si al crear una factura en «Nueva factura» la persona ya tiene una mensualidad o paquete que cubre esas fechas, la app te muestra cuál es y te pregunta antes de crear otra. Si lo que quieres es registrar el pago, aplícalo a esa factura en «Cobros».' }

@@ -1,4 +1,4 @@
-const APP_VERSION = '368';
+const APP_VERSION = '369';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -4294,9 +4294,21 @@ function photoUploader(client) {
   });
 }
 
+// Mismo texto en la pausa, la reactivación y la tarjeta «En pausa». El día de corte lo fija quien entrena y no cambia con la pausa.
+const TEXTO_CLASES_FUERA_DE_CICLO = 'El día de corte no cambia con la pausa: lo fija quien entrena. <b>Clases fuera de ciclo:</b> si la persona se reactiva antes de que empiece su siguiente ciclo, las clases que toma en ese tramo se cobran aparte, prorrateadas al precio por clase de su concepto (precio ÷ clases del concepto).';
+function reanudarPausaDialog(client, pauseId) {
+  const box = document.createElement('div');
+  box.innerHTML = `<form id="resume-pause-form"><p class="eyebrow">REACTIVAR</p><h2>Reactivar a ${escapeHtml(client.name)}</h2><label>Fecha de reactivación<input name="resumedOn" type="date" value="${dateKey(new Date())}" required /><small>Desde esta fecha cuentan las clases fuera de ciclo. No puede ser futura.</small></label><p class="form-summary">${TEXTO_CLASES_FUERA_DE_CICLO}</p><button class="primary wide-button">Reactivar</button></form>`;
+  openModal(box, true);
+  box.querySelector('form').addEventListener('submit', async event => {
+    event.preventDefault(); const form = event.currentTarget; const button = form.querySelector('button'); button.disabled = true;
+    try { await api(`/api/client-pauses/${pauseId}/resume`, { method: 'POST', body: { resumedOn: form.elements.resumedOn.value } }); modal.close(); await loadData(); renderAll(); toast('Cliente reactivado'); clientDetail(client.id); }
+    catch (error) { toast(error.message, true); button.disabled = false; }
+  });
+}
 function pausePackageDialog(client) {
   const box = document.createElement('div');
-  box.innerHTML = `<form id="pause-package-form"><p class="eyebrow">PAUSA</p><h2>Pausar cliente</h2><p class="form-summary">${escapeHtml(client.name)} · Sus clases agendadas quedan en pausa y, al reanudar, su próximo corte se corre los días que dure la pausa.</p><label>Fecha inicial<input name="startsOn" type="date" value="${dateKey(new Date())}" required /><small>No puede ser una fecha futura.</small></label><label>Fecha prevista de fin <span style="color:#8c6f7d">(opcional)</span><input name="endsOn" type="date" /><small>Recibirás un recordatorio dos días antes. Déjala vacía para una pausa indefinida.</small></label><label>Justificación<textarea name="reason" rows="3" maxlength="300" placeholder="Ej. viaje, lesión o acuerdo con la entrenadora"></textarea></label><button class="primary wide-button">Confirmar pausa</button></form>`;
+  box.innerHTML = `<form id="pause-package-form"><p class="eyebrow">PAUSA</p><h2>Pausar cliente</h2><p class="form-summary">${escapeHtml(client.name)} · Sus clases agendadas quedan en pausa. ${TEXTO_CLASES_FUERA_DE_CICLO}</p><label>Fecha inicial<input name="startsOn" type="date" value="${dateKey(new Date())}" required /><small>No puede ser una fecha futura.</small></label><label>Fecha prevista de fin <span style="color:#8c6f7d">(opcional)</span><input name="endsOn" type="date" /><small>Recibirás un recordatorio dos días antes. Déjala vacía para una pausa indefinida.</small></label><label>Justificación<textarea name="reason" rows="3" maxlength="300" placeholder="Ej. viaje, lesión o acuerdo con la entrenadora"></textarea></label><button class="primary wide-button">Confirmar pausa</button></form>`;
   openModal(box, true);
   box.querySelector('form').addEventListener('submit', async event => {
     event.preventDefault(); const form = event.currentTarget; const button = form.querySelector('button'); button.disabled = true;
@@ -4645,7 +4657,7 @@ function clientDetail(id) {
   }
   const pauseButton = document.createElement('button'); pauseButton.className = 'secondary wide-button'; pauseButton.textContent = client.pauseId ? 'Reanudar cliente' : 'Pausar cliente';
   if (!esDemo) detailActions?.appendChild(pauseButton);
-  pauseButton.onclick = async () => { try { if (client.pauseId) { await api(`/api/client-pauses/${client.pauseId}/resume`, { method: 'POST' }); toast('Pausa terminada: su próximo corte se corrió los días de la pausa'); await loadData(); renderAll(); modal.close(); clientDetail(client.id); } else pausePackageDialog(client); } catch (error) { toast(error.message, true); } };
+  pauseButton.onclick = () => (client.pauseId ? reanudarPausaDialog(client, client.pauseId) : pausePackageDialog(client));
   const action = id => box.querySelector(`#${id}`);
   action('open-scan')?.addEventListener('click', () => inbodyImport(client));
   action('edit-client-contact')?.addEventListener('click', () => editClient(client));
@@ -5222,7 +5234,7 @@ async function newBillingUpcoming() {
     const scheduled = plan.plan.filter(item => item.status === 'programada').length;
     root.innerHTML = `<article class="card"><div class="card-head"><div><h3>Próximas facturas</h3><p>${toIssue} se emiten hoy · ${scheduled} programadas en los próximos ${plan.horizon} días · ${fechaCorta(readiness.today)}</p></div></div>
       ${engine.state === 'new' ? '' : `<p class="form-summary error"><b>Atención:</b> el generador nuevo no está activo (estado ${escapeHtml(engine.state)}). Lo que ves es solo una vista previa.</p>`}
-      ${(() => { const enPausa = data.clients.filter(client => client.statusRaw === 'paused'); return enPausa.length ? `<p class="eyebrow">EN PAUSA</p><div class="new-billing-allocs">${enPausa.map(client => `<div class="new-billing-alloc" style="grid-template-columns:1fr"><div><b>${estadoPausaChip('En pausa')} ${escapeHtml(client.name)}</b><small>Sin facturación mientras dure la pausa. Al reanudar, su día de corte se corre tantos días como duró y el ciclo sigue donde se detuvo. (A crédito: se factura lo ya dado al cerrar el ciclo.)</small></div></div>`).join('')}</div>` : ''; })()}
+      ${(() => { const enPausa = data.clients.filter(client => client.statusRaw === 'paused'); return enPausa.length ? `<p class="eyebrow">EN PAUSA</p><div class="new-billing-allocs">${enPausa.map(client => `<div class="new-billing-alloc" style="grid-template-columns:1fr"><div><b>${estadoPausaChip('En pausa')} ${escapeHtml(client.name)}</b><small>Sin facturación mientras dure la pausa. ${TEXTO_CLASES_FUERA_DE_CICLO} (A crédito: se factura lo ya dado al cerrar el ciclo.)</small></div></div>`).join('')}</div>` : ''; })()}
       <p class="eyebrow">ALERTAS</p>
       ${alerts.length ? `<div class="new-billing-allocs">${alerts.map(check => `<div class="new-billing-alloc" style="grid-template-columns:1fr"><div><b>${check.status === 'warn' ? '!' : '✗'} ${escapeHtml(check.label)}</b><small>${escapeHtml(check.detail)}</small>${check.items?.length ? `<small>${check.items.slice(0, 12).map(item => escapeHtml(newCutoverItemText(item))).join('<br>')}${check.items.length > 12 ? `<br>… y ${check.items.length - 12} más` : ''}</small>` : ''}</div></div>`).join('')}</div>` : '<p class="form-summary">✓ Todo en orden: cada cliente con cobro tiene su plan, cada pagador su factura de referencia y no hay ciclos atrasados.</p>'}
       <p class="eyebrow" style="margin-top:14px">LO QUE EMITIRÁ EL GENERADOR (PRÓXIMOS ${plan.horizon} DÍAS)</p>
