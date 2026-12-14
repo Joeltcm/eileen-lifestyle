@@ -197,7 +197,7 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
       let reason: string | null = null;
       if (kind === 'credito' && due === today && hour < CREDIT_EMIT_HOUR) { status = 'programada'; reason = `Se emite hoy desde las ${CREDIT_EMIT_HOUR}:00, al cerrar el día de corte, con las clases ya marcadas`; }
       if (status === 'emitir' && daysBetween(due, today) > RETRO_DAYS) {
-        status = 'omitida'; reason = `El ciclo ${kind === 'credito' ? 'cerró' : 'empezó'} hace ${daysBetween(due, today)} ${daysBetween(due, today) === 1 ? 'día' : 'días'}: las facturas automáticas solo se emiten el mismo día del corte; se crea a mano`;
+        status = 'omitida'; reason = `El ciclo ${kind === 'credito' ? 'cerró' : 'empezó'} hace ${daysBetween(due, today)} ${daysBetween(due, today) === 1 ? 'día' : 'días'}: las facturas automáticas solo se emiten el mismo día del corte; se crea a mano.`;
       }
       const invoiceLines: PlannedLine[] = [];
       let projection = false;

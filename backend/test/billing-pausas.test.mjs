@@ -64,7 +64,7 @@ test('fuera de ciclo: si la factura siguiente sale omitida, el aviso dice qué c
   // Con la del 15-12 anulada, el 16-12 ya es tarde para emitirla sola: sale omitida y se crea a mano.
   const f = (await plan('2026-12-16')).find(i => i.payerId === id.Ana && i.cycleStart === '2026-12-15');
   assert.equal(f.status, 'omitida');
-  assert.match(f.reason, /Agrega a mano 3 clases fuera de ciclo de Ana \(05-12-2026 → 15-12-2026\)\./);
+  assert.match(f.reason, /se crea a mano\. Agrega a mano 3 clases fuera de ciclo de Ana \(05-12-2026 → 15-12-2026\)\.$/);
 });
 
 test('reanudar por la ruta: acepta la fecha que declara quien entrena, no mueve el corte y rechaza fechas futuras', async () => {
