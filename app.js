@@ -1,4 +1,4 @@
-const APP_VERSION = '369';
+const APP_VERSION = '370';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');

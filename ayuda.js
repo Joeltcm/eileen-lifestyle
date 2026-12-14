@@ -74,6 +74,12 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-14-v370-omitida-fuera-de-ciclo', version: 370, date: '14-12-2026', title: 'Aviso de clases fuera de ciclo',
+    items: [
+      { icon: '🧾', title: 'La factura omitida dice qué clases agregar', text: 'Si alguien vuelve de una pausa y su siguiente factura sale «Omitida (se crea a mano)», el aviso en Facturación → Próximas indica cuántas clases fuera de ciclo agregar a mano y de qué fechas, para que no queden sin cobrar.' }
+    ]
+  },
+  {
     id: '2026-12-12-v369-pausas-corte-fijo', version: 369, date: '12-12-2026', title: 'Pausas con corte fijo',
     items: [
       { icon: '⏸️', title: 'El día de corte no cambia con la pausa', text: 'Quien entrena fija el día de corte en el expediente. Al reactivar a alguien indicas la fecha en que volvió; la pausa ya no mueve el corte. Si la persona vuelve antes de su siguiente ciclo, las clases que toma desde esa fecha se cobran aparte en la siguiente factura, al precio por clase de su concepto.' }

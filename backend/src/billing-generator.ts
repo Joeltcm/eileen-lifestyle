@@ -231,6 +231,14 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
             description: `${n} ${n === 1 ? 'clase' : 'clases'} fuera de ciclo (reactivación) · ${fechaDmy(pend.desde)} → ${fechaDmy(pend.cycleEnd)}`,
             quantity: n, unitAmount: unitPrice, amount: redondearDinero(n * unitPrice), sessionsReference: null, lineType: 'sesion' });
         }
+      } else if (status === 'omitida') {
+        // La factura omitida se crea a mano y el bucle termina aquí: sin este aviso, las clases fuera de ciclo no se
+        // cobrarían en ningún lado. El aviso dice cuáles agregar a mano (misma ventana que arriba: el día de corte es
+        // del ciclo que vence ese día, que es el saltado).
+        for (const pend of porCobrar) {
+          const n = await billableSessions(tx, pend.line.beneficiaryId, addDays(pend.desde, -1), pend.cycleEnd);
+          if (n) reason = `${reason ?? ''} Agrega a mano ${n} ${n === 1 ? 'clase' : 'clases'} fuera de ciclo de ${pend.line.beneficiaryName} (${fechaDmy(pend.desde)} → ${fechaDmy(pend.cycleEnd)}).`.trim();
+        }
       }
       const total = desdeCentavos(invoiceLines.reduce((sum, line) => sum + centavos(line.amount), 0));
       if (projection && status === 'programada' && !reason) {

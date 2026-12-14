@@ -20,14 +20,17 @@ after(async () => { await db?.end({ timeout: 1 }).catch(() => {}); await servido
 
 const ejercicio = (name, catalogId = undefined) => ({ ...(catalogId ? { catalogId } : {}), name, sets: 3, reps: '10' });
 
+// Fechas relativas a hoy: la clase debe ser futura (la rutina solo vale el día de la clase) y la fecha límite posterior.
+const diaPanama = dias => { const d = new Date(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Panama' }).format(new Date()) + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + dias); return d.toISOString().slice(0, 10); };
 test('cambiar ejercicios de una rutina usada exige confirmación y crea una versión atómica', async () => {
+  const limite = diaPanama(10);
   const clientId = (await api.post('/api/clients', { fullName: 'Cliente de versiones', cutoffDay: 15 })).datos.id;
   const rutina = await api.post('/api/routines', {
-    title: 'Rutina con versiones', description: 'Original', sessionsPerWeek: 3, clientId, dueOn: '2026-12-20',
+    title: 'Rutina con versiones', description: 'Original', sessionsPerWeek: 3, clientId, dueOn: limite,
     exercises: [ejercicio('Sentadilla'), ejercicio('Plancha')]
   });
   assert.equal(rutina.estado, 201, JSON.stringify(rutina.datos));
-  const sesionRespuesta = await api.post('/api/sessions', { clientId, startsAt: new Date('2026-12-10T09:00:00-05:00').toISOString(), durationMinutes: 45, mode: 'Presencial' });
+  const sesionRespuesta = await api.post('/api/sessions', { clientId, startsAt: new Date(`${diaPanama(4)}T09:00:00-05:00`).toISOString(), durationMinutes: 45, mode: 'Presencial' });
   assert.equal(sesionRespuesta.estado, 201, JSON.stringify(sesionRespuesta.datos));
   const sesion = sesionRespuesta.datos.id;
   const oferta = await api.post(`/api/sessions/${sesion}/routine-offer`, { routineId: rutina.datos.id });
@@ -46,7 +49,7 @@ test('cambiar ejercicios de una rutina usada exige confirmación y crea una vers
   assert.equal(versionada.datos.supersedes_routine_id, rutina.datos.id);
   const [old] = await db`SELECT archived_at IS NOT NULL AS archived FROM routines WHERE id = ${rutina.datos.id}`;
   assert.equal(old.archived, true);
-  assert.equal((await db`SELECT due_on::text AS due FROM routine_assignments WHERE routine_id = ${versionada.datos.id} AND active`)[0].due, '2026-12-20');
+  assert.equal((await db`SELECT due_on::text AS due FROM routine_assignments WHERE routine_id = ${versionada.datos.id} AND active`)[0].due, limite);
   assert.equal((await db`SELECT routine_id FROM session_routine_offers WHERE id = ${oferta.datos.id}`)[0].routine_id, versionada.datos.id, 'la oferta pendiente sigue la versión vigente');
   assert.equal((await db`SELECT count(*)::int AS n FROM routine_deliveries WHERE routine_id = ${versionada.datos.id} AND kind = 'new_version'`)[0].n, 1);
   assert.equal((await api.get('/api/routines')).datos.some(item => item.id === rutina.datos.id), false, 'la lista normal oculta la versión archivada');

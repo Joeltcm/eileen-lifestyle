@@ -60,6 +60,13 @@ test('emitir la factura cobra las clases una sola vez, y anularla las devuelve a
   assert.equal(otra.total, 275, 'con la factura anulada, las clases vuelven a cobrarse');
 });
 
+test('fuera de ciclo: si la factura siguiente sale omitida, el aviso dice qué clases agregar a mano', async () => {
+  // Con la del 15-12 anulada, el 16-12 ya es tarde para emitirla sola: sale omitida y se crea a mano.
+  const f = (await plan('2026-12-16')).find(i => i.payerId === id.Ana && i.cycleStart === '2026-12-15');
+  assert.equal(f.status, 'omitida');
+  assert.match(f.reason, /Agrega a mano 3 clases fuera de ciclo de Ana \(05-12-2026 → 15-12-2026\)\./);
+});
+
 test('reanudar por la ruta: acepta la fecha que declara quien entrena, no mueve el corte y rechaza fechas futuras', async () => {
   const [{ hoy }] = await db`SELECT (now() AT TIME ZONE 'America/Panama')::date::text AS hoy`;
   const mas = d => { const x = new Date(`${hoy}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + d); return x.toISOString().slice(0, 10); };
