@@ -146,6 +146,25 @@ describe('casos especiales', () => {
     assert.equal((await gen.runBillingGeneration(ownerId, '2026-10-01')).created.filter(c => c.payerName === 'Sandy').length, 0);
   });
 
+  test('sin factura previa e inactiva, en pausa o con el plan cerrado: no aparece como "sin referencia"', async () => {
+    const alan = await nuevoCliente('Alan sin referencia');
+    await linea(alan, alan, 'monthly', 70);
+    const deAlan = async () => (await plan('2026-12-15', 35)).filter(i => i.payerId === alan);
+    assert.equal((await deAlan())[0].status, 'sin_referencia');
+    for (const estado of ['inactive', 'paused']) {
+      await db`UPDATE clients SET status = ${estado} WHERE id = ${alan}`;
+      assert.equal((await deAlan()).length, 0, estado);
+    }
+    // La lista de comprobación del corte (la que pidió la factura de Alan) tampoco lo menciona.
+    const corte = await api.get('/api/billing/cutover/readiness');
+    assert.equal(corte.estado, 200, JSON.stringify(corte.datos));
+    assert.ok(!JSON.stringify(corte.datos).includes('Alan sin referencia'));
+    await db`UPDATE clients SET status = 'active' WHERE id = ${alan}`;
+    await db`UPDATE billing_subscriptions SET ends_on = '2026-12-14' WHERE beneficiary_client_id = ${alan}`;
+    assert.equal((await deAlan()).length, 0, 'plan cerrado');
+    await db`UPDATE clients SET status = 'inactive' WHERE id = ${alan}`;
+  });
+
   test('una persona en pausa o inactiva no se factura', async () => {
     await linea(inactivo, inactivo, 'monthly', 99);
     await referencia(inactivo, 'mensual', '2026-09-15', '2026-10-15', [[inactivo, 99, 'Mensualidad']]);

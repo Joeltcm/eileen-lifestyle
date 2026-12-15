@@ -147,6 +147,9 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
       ORDER BY cycle_start DESC, number DESC LIMIT 1`;
     const base = { payerId, payerName, kind, cutDay: payerCutDay };
     if (!last) {
+      // Solo se avisa si alguien de ese pagador facturaría hoy: cliente y pagador activos y el plan sin terminar.
+      // Una persona inactiva, en pausa o con el plan cerrado no necesita su primera factura (Alan Cohen, 15-12-2026).
+      if (!lines.some(line => line.beneficiaryStatus === 'active' && line.payerStatus === 'active' && (!line.endsOn || line.endsOn >= today))) continue;
       planned.push({ ...base, cycleStart: today, cycleEnd: today, issuedOn: today, dueOn: today, lines: [], total: 0, status: 'sin_referencia',
         reason: 'Sin factura previa de esta modalidad: la primera se crea a mano (D-15)', referenceInvoiceId: null, referenceCode: null });
       continue;
