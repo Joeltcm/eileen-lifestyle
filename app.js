@@ -1,4 +1,4 @@
-const APP_VERSION = '370';
+const APP_VERSION = '371';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -4641,7 +4641,7 @@ function clientDetail(id) {
     : `${client.planName || 'Mensualidad'} · ${money.format(client.plan)} al mes · corte día ${client.cutoffDay}`;
   const box = document.createElement('div');
   const reviewNotice = client.inbodyReviews.length ? `<button class="secondary wide-button" id="review-inbody">Revisar ${client.inbodyReviews.length} evaluación${client.inbodyReviews.length > 1 ? 'es' : ''} pendiente${client.inbodyReviews.length > 1 ? 's' : ''}</button>` : '';
-  box.innerHTML = `<p class="eyebrow">EXPEDIENTE</p><h2>${escapeHtml(client.name)}</h2><p style="color:#6f7b75;margin-top:-12px">${escapeHtml(client.goal)}<br>${commercialDescription}${notaPago}</p>${clientBillingSection(client)}<p class="eyebrow" style="margin-top:20px">PLAN DE FACTURACIÓN</p><div id="client-billing-subscriptions"><p class="empty">Cargando conceptos a facturar…</p></div><button type="button" class="secondary wide-button" id="add-billing-subscription-detail">Agregar concepto a facturar</button><p class="section-note">La factura automática se calcula con los conceptos de este plan de facturación, no con el monto mensual del perfil.</p>${inbody ? `<div class="metrics" style="grid-template-columns:repeat(2,1fr)"><article><span>Peso</span><strong>${inbody.weight} kg</strong></article><article><span>Masa muscular</span><strong>${inbody.smm} kg</strong></article><article><span>Grasa corporal</span><strong>${inbody.pbf}%</strong></article><article><span>InBody Score</span><strong>${inbody.score}/100</strong></article></div><p class="eyebrow" style="margin-top:20px">CAMBIO DESDE LA MEDICIÓN ANTERIOR</p>${inbodyComparison(inbody)}<p class="eyebrow" style="margin-top:20px">HISTORIAL IMPORTADO</p><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Peso</th><th>Músculo</th><th>Grasa</th><th>vs. anterior</th><th></th></tr></thead><tbody>${inbody.history.slice().reverse().map(reading => `<tr><td>${reading.date}</td><td>${reading.weight} kg</td><td>${reading.smm} kg</td><td>${reading.pbf}%</td><td class="delta-cell">${reading.delta ? `${deltaChip('weight', reading.delta.weight)}${deltaChip('smm', reading.delta.smm)}${deltaChip('pbf', reading.delta.pbf)}` : '<span class="delta neutral">primera</span>'}</td><td>${reading.documentId ? `<button class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Aún no se ha confirmado una evaluación InBody.</p>'}${reviewNotice}<p class="eyebrow" style="margin-top:20px">ASISTENCIA MENSUAL</p><div id="client-attendance"><p class="empty">Calculando cumplimiento…</p></div>${client.serviceType === 'rutinas' && !esDemo ? '<p class="eyebrow" style="margin-top:20px">RUTINAS DEL CICLO</p><div id="client-routine-cycle"><p class="empty">Cargando rutinas del ciclo…</p></div>' : ''}${!esDemo ? '<p class="eyebrow" style="margin-top:20px">RUTINAS SUELTAS</p><div id="client-routine-entitlements"><p class="empty">Cargando rutinas sueltas…</p></div>' : ''}<p class="eyebrow" style="margin-top:20px">COTIZACIONES</p><div id="client-quotes"><p class="empty">Cargando cotizaciones…</p></div><p class="eyebrow" style="margin-top:20px">RUTINAS ENVIADAS</p><button type="button" class="secondary wide-button" id="client-new-routine">🏋️ Nueva rutina para ${escapeHtml(String(client.name || 'este cliente').split(' ')[0])}</button><div id="client-routine-deliveries" style="margin-top:10px"><p class="empty">Cargando envíos de rutinas…</p></div><p class="eyebrow" style="margin-top:20px">HISTORIAL DE RUTINAS</p><div id="client-routine-history"><p class="empty">Cargando historial de rutinas…</p></div><p class="eyebrow" style="margin-top:20px">LESIONES Y PADECIMIENTOS</p><div id="client-conditions"><p class="empty">Cargando expediente clínico…</p></div><p class="eyebrow" style="margin-top:20px">FOTOS DE PROGRESO</p><div id="client-photos"><p class="empty">Cargando fotos…</p></div><p class="eyebrow" style="margin-top:20px">DOCUMENTOS PRIVADOS</p><div id="client-documents"><p class="empty">Cargando documentos del expediente…</p></div><div class="detail-actions"><button class="secondary" id="edit-client-contact">Editar contacto</button><button class="secondary" id="edit-client-plan">Editar plan y corte</button><button class="secondary" id="client-report">Informe de cumplimiento</button><button class="secondary" id="portal-link">${client.portalActive ? 'Enviar enlace de acceso' : 'Activar portal con enlace'}</button><button class="secondary" id="portal-access">${client.portalActive ? 'Poner contraseña a mano' : 'Activar con contraseña'}</button><button class="secondary" id="delete-client">Eliminar cliente</button></div><button class="primary wide-button" id="open-scan">${inbody ? 'Importar nuevo InBody' : 'Importar InBody'}</button>`;
+  box.innerHTML = `<p class="eyebrow">EXPEDIENTE</p><h2>${escapeHtml(client.name)}</h2><p style="color:#6f7b75;margin-top:-12px">${escapeHtml(client.goal)}<br>${commercialDescription}${notaPago}</p>${clientBillingSection(client)}<p class="eyebrow" style="margin-top:20px">PLAN DE FACTURACIÓN</p><div id="client-billing-subscriptions"><p class="empty">Cargando conceptos a facturar…</p></div><button type="button" class="secondary wide-button" id="add-billing-subscription-detail">Agregar concepto a facturar</button><p class="section-note">La factura automática se calcula con los conceptos de este plan de facturación, no con el monto mensual del perfil.</p>${inbody ? `<div class="metrics" style="grid-template-columns:repeat(2,1fr)"><article><span>Peso</span><strong>${inbody.weight} kg</strong></article><article><span>Masa muscular</span><strong>${inbody.smm} kg</strong></article><article><span>Grasa corporal</span><strong>${inbody.pbf}%</strong></article><article><span>InBody Score</span><strong>${inbody.score}/100</strong></article></div><p class="eyebrow" style="margin-top:20px">CAMBIO DESDE LA MEDICIÓN ANTERIOR</p>${inbodyComparison(inbody)}<p class="eyebrow" style="margin-top:20px">HISTORIAL IMPORTADO</p><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Peso</th><th>Músculo</th><th>Grasa</th><th>vs. anterior</th><th></th></tr></thead><tbody>${inbody.history.slice().reverse().map(reading => `<tr><td>${reading.date}</td><td>${reading.weight} kg</td><td>${reading.smm} kg</td><td>${reading.pbf}%</td><td class="delta-cell">${reading.delta ? `${deltaChip('weight', reading.delta.weight)}${deltaChip('smm', reading.delta.smm)}${deltaChip('pbf', reading.delta.pbf)}` : '<span class="delta neutral">primera</span>'}</td><td>${reading.documentId ? `<button class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Aún no se ha confirmado una evaluación InBody.</p>'}${reviewNotice}<p class="eyebrow" style="margin-top:20px">ASISTENCIA MENSUAL</p><div id="client-attendance"><p class="empty">Calculando cumplimiento…</p></div>${client.serviceType === 'rutinas' && !esDemo ? '<p class="eyebrow" style="margin-top:20px">RUTINAS DEL CICLO</p><div id="client-routine-cycle"><p class="empty">Cargando rutinas del ciclo…</p></div>' : ''}${!esDemo ? '<p class="eyebrow" style="margin-top:20px">RUTINAS SUELTAS</p><div id="client-routine-entitlements"><p class="empty">Cargando rutinas sueltas…</p></div>' : ''}<p class="eyebrow" style="margin-top:20px">COTIZACIONES</p><div id="client-quotes"><p class="empty">Cargando cotizaciones…</p></div><p class="eyebrow" style="margin-top:20px">RUTINAS ENVIADAS</p><button type="button" class="secondary wide-button" id="client-new-routine">🏋️ Nueva rutina para ${escapeHtml(String(client.name || 'este cliente').split(' ')[0])}</button><div id="client-routine-deliveries" style="margin-top:10px"><p class="empty">Cargando envíos de rutinas…</p></div><p class="eyebrow" style="margin-top:20px">HISTORIAL DE RUTINAS</p><div id="client-routine-history"><p class="empty">Cargando historial de rutinas…</p></div><p class="eyebrow" style="margin-top:20px">LESIONES Y PADECIMIENTOS</p><div id="client-conditions"><p class="empty">Cargando expediente clínico…</p></div><p class="eyebrow" style="margin-top:20px">FOTOS DE PROGRESO</p><div id="client-photos"><p class="empty">Cargando fotos…</p></div><p class="eyebrow" style="margin-top:20px">DOCUMENTOS PRIVADOS</p><div id="client-documents"><p class="empty">Cargando documentos del expediente…</p></div><div class="detail-actions"><button class="secondary" id="edit-client-contact">Editar contacto</button><button class="secondary" id="edit-client-plan">Editar plan y corte</button><button class="secondary" id="client-report">Informe de cumplimiento</button><button class="secondary" id="portal-link">${client.portalActive ? 'Enviar enlace de acceso' : 'Activar portal con enlace'}</button><button class="secondary" id="portal-access">${client.portalActive ? 'Poner contraseña a mano' : 'Activar con contraseña'}</button><button class="secondary" id="delete-client">Eliminar cliente</button></div><button class="primary wide-button" id="open-scan">${inbody ? 'Importar nuevo InBody' : 'Importar InBody'}</button><button class="secondary wide-button" id="open-csv-import">Importar CSV de InBody H40</button><button class="secondary wide-button" id="open-inbody-trash">Papelera de mediciones</button>`;
   box.innerHTML = box.innerHTML.replace('<p class="eyebrow" style="margin-top:20px">HISTORIAL DE RUTINAS</p>', '<p class="eyebrow" style="margin-top:20px">CONTRATO</p><div id="client-contracts"><p class="empty">Cargando contratos…</p></div><p class="eyebrow" style="margin-top:20px">HISTORIAL DE RUTINAS</p>');
   openModal(box);
   const detailActions = box.querySelector('.detail-actions');
@@ -4660,6 +4660,8 @@ function clientDetail(id) {
   pauseButton.onclick = () => (client.pauseId ? reanudarPausaDialog(client, client.pauseId) : pausePackageDialog(client));
   const action = id => box.querySelector(`#${id}`);
   action('open-scan')?.addEventListener('click', () => inbodyImport(client));
+  action('open-csv-import')?.addEventListener('click', () => inbodyCsvImport(client));
+  action('open-inbody-trash')?.addEventListener('click', () => inbodyTrash(client));
   action('edit-client-contact')?.addEventListener('click', () => editClient(client));
   action('edit-client-plan')?.addEventListener('click', () => clientPlanEditor(client));
   action('portal-access')?.addEventListener('click', () => portalAccessEditor(client));
@@ -4755,6 +4757,98 @@ function demoConvert(client) {
   })();
 }
 
+// ── Composición corporal · importación CSV y papelera (Fase 1) ──────────────
+// Nada se guarda hasta confirmar. La vista previa la calcula el servidor con
+// la misma regla que la confirmación; el texto del archivo se reenvía tal cual.
+const cifraCsv = (valor, decimales = 1) => (valor === undefined || valor === null || !Number.isFinite(Number(valor)) ? '—' : Number(valor).toFixed(decimales));
+const estadoCsv = { nueva: ['Nueva', 'ok'], duplicada: ['Duplicada', 'neutral'], conflicto: ['Conflicto', 'warn'], rechazada: ['Rechazada', 'warn'] };
+const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+
+function inbodyCsvImport(client) {
+  const box = document.createElement('div');
+  box.innerHTML = `<p class="eyebrow">IMPORTACIÓN CSV</p><h2>Importar InBody H40</h2><p style="color:#6f7b75">Expediente de <b>${escapeHtml(client.name)}</b>. Sube el CSV que exporta la app oficial de InBody. Verás cada medición y su estado antes de guardar; nada se guarda hasta que confirmes.</p><form id="csv-preview-form"><label style="border:2px dashed #d8a7bc;border-radius:9px;padding:24px;text-align:center;color:#8c5870;cursor:pointer;display:block"><input id="csv-file" type="file" accept=".csv,text/csv" hidden />Seleccionar archivo CSV<br><small id="csv-file-name" style="color:#6f7b75;font-weight:400">Ningún archivo seleccionado · máximo 1 MB</small></label><button class="primary wide-button" id="csv-preview-btn" type="submit" disabled style="margin-top:12px">Revisar archivo</button></form><div id="csv-result"></div>`;
+  openModal(box);
+  const input = document.getElementById('csv-file');
+  const boton = document.getElementById('csv-preview-btn');
+  input.addEventListener('change', () => {
+    const file = input.files[0];
+    document.getElementById('csv-file-name').textContent = file ? `${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB` : 'Ningún archivo seleccionado · máximo 1 MB';
+    boton.disabled = !file;
+  });
+  document.getElementById('csv-preview-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const file = input.files[0];
+    if (!file) return;
+    if (file.size > 1000000) { toast('El archivo es demasiado grande (máximo 1 MB).', true); return; }
+    boton.disabled = true; boton.textContent = 'Revisando…';
+    try {
+      const csv = await file.text();
+      const preview = await api(`/api/clients/${client.id}/body-composition/import/preview`, { method: 'POST', body: { fileName: file.name, csv } });
+      renderCsvPreview(client, csv, preview);
+    } catch (error) {
+      document.getElementById('csv-result').innerHTML = `<div class="alert-item" style="margin-top:15px"><b>No se pudo revisar el archivo</b><span>${escapeHtml(error.message)}</span></div>`;
+    } finally {
+      boton.disabled = false; boton.textContent = 'Revisar archivo';
+    }
+  });
+}
+
+function renderCsvPreview(client, csv, preview) {
+  const c = preview.counts;
+  const filas = preview.items.map(item => {
+    const [texto, clase] = estadoCsv[item.estado];
+    const v = item.values || {};
+    const medidas = item.estado === 'rechazada' ? '—' : `${cifraCsv(v.weightKg)} kg · músculo ${cifraCsv(v.skeletalMuscleMassKg)} kg · grasa ${cifraCsv(v.percentBodyFat)}% · score ${cifraCsv(v.inBodyScore, 0)}`;
+    const motivo = item.motivo ? `<small>${escapeHtml(item.motivo)}</small>` : '';
+    const diferencias = item.diferencias?.length ? `<small>Distinto en: ${escapeHtml(item.diferencias.join(', '))}</small>` : '';
+    return `<tr><td>${item.testedAt ? escapeHtml(fechaHoraPanama(item.testedAt)) : `Fila ${item.fila}`}</td><td><span class="delta ${clase === 'warn' ? 'warn' : 'neutral'}">${texto}</span></td><td>${medidas}${motivo}${diferencias}</td></tr>`;
+  }).join('');
+  const hayNuevas = c.nuevas > 0;
+  document.getElementById('csv-result').innerHTML = `
+    <p class="eyebrow" style="margin-top:18px">REVISIÓN · ${escapeHtml(preview.deviceLabel)}${preview.deviceModel ? ` (${escapeHtml(preview.deviceModel)})` : ''}</p>
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px">${[['Nuevas', c.nuevas], ['Duplicadas', c.duplicadas], ['En conflicto', c.conflictos], ['Rechazadas', c.rechazadas]].map(([etiqueta, numero]) => `<div style="border:1px solid #eadbe2;border-radius:9px;padding:10px 12px;background:#fff"><small style="display:block;color:#6f7b75">${etiqueta}</small><b style="font-size:1.4rem">${numero}</b></div>`).join('')}</div>
+    <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Fecha</th><th>Estado</th><th>Medición</th></tr></thead><tbody>${filas}</tbody></table></div>
+    <p class="inbody-review-note">Las duplicadas no se guardan otra vez. Los conflictos tampoco: la medición que ya tienes se conserva y no se sobrescribe.</p>
+    <button class="primary wide-button" id="csv-confirm" ${hayNuevas ? '' : 'disabled'}>${hayNuevas ? `Guardar ${plural(c.nuevas, 'medición nueva', 'mediciones nuevas')}` : 'No hay mediciones nuevas para guardar'}</button>
+    <button class="secondary wide-button" type="button" id="csv-cancel" style="margin-top:8px">Cancelar</button>`;
+  document.getElementById('csv-cancel').addEventListener('click', () => modal.close());
+  document.getElementById('csv-confirm')?.addEventListener('click', async event => {
+    const boton = event.currentTarget;
+    boton.disabled = true; boton.textContent = 'Guardando…';
+    try {
+      await api(`/api/clients/${client.id}/body-composition/import/confirm`, { method: 'POST', body: { fileName: preview.fileName, csv, sha256: preview.sha256 } });
+      await loadData(); renderAll(); modal.close(); navigate('clients');
+      toast(`Importación guardada: ${plural(c.nuevas, 'nueva', 'nuevas')}, ${c.duplicadas} duplicadas, ${c.conflictos} en conflicto, ${c.rechazadas} rechazadas`);
+    } catch (error) {
+      toast(error.message, true); boton.disabled = false; boton.textContent = 'Reintentar guardado';
+    }
+  });
+}
+
+async function moveInbodyToTrash(id) {
+  if (!window.confirm('¿Mover esta medición a la papelera? Puedes restaurarla desde «Papelera de mediciones».')) return;
+  try { await api(`/api/inbody/${id}`, { method: 'DELETE' }); await loadData(); renderAll(); modal.close(); toast('Medición movida a la papelera'); }
+  catch (error) { toast(error.message, true); }
+}
+
+async function inbodyTrash(client) {
+  const box = document.createElement('div');
+  box.innerHTML = `<p class="eyebrow">PAPELERA</p><h2>Mediciones eliminadas</h2><p style="color:#6f7b75">Estas mediciones de ${escapeHtml(client.name)} no aparecen en el historial. Restaura las que se eliminaron por error.</p><div id="trash-list"><p class="empty">Cargando…</p></div>`;
+  openModal(box);
+  const lista = document.getElementById('trash-list');
+  try {
+    const { assessments } = await api(`/api/clients/${client.id}/body-composition/trash`);
+    if (!assessments.length) { lista.innerHTML = '<p class="empty">La papelera está vacía.</p>'; return; }
+    lista.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Medición</th><th>Eliminada</th><th></th></tr></thead><tbody>${assessments.map(row => `<tr><td>${escapeHtml(fechaHoraPanama(row.tested_at))}<br><small>${escapeHtml(row.values?.weightKg !== undefined ? `${cifraCsv(row.values.weightKg)} kg` : '')}</small></td><td><small>${escapeHtml(fechaHoraPanama(row.deleted_at))}</small><br><small>${escapeHtml(row.delete_reason || '')}</small></td><td><button class="secondary session-use" data-restore-inbody="${row.id}">Restaurar</button></td></tr>`).join('')}</tbody></table></div>`;
+    lista.querySelectorAll('[data-restore-inbody]').forEach(boton => boton.addEventListener('click', async () => {
+      try { await api(`/api/inbody/${boton.dataset.restoreInbody}/restore`, { method: 'POST', body: {} }); await loadData(); renderAll(); modal.close(); toast('Medición restaurada al historial'); }
+      catch (error) { toast(error.message, true); }
+    }));
+  } catch (error) {
+    lista.innerHTML = `<div class="alert-item"><b>No se pudo cargar la papelera</b><span>${escapeHtml(error.message)}</span></div>`;
+  }
+}
+
 const inbodyReviewFields = [
   ['weightKg', 'Peso', 'kg'], ['skeletalMuscleMassKg', 'Músculo', 'kg'], ['bodyFatMassKg', 'Masa grasa', 'kg'],
   ['percentBodyFat', 'Grasa', '%'], ['bmi', 'IMC', ''], ['visceralFatAreaCm2', 'Área grasa visceral', 'cm²'], ['visceralFatLevel', 'Nivel grasa visceral', 'nivel'],
@@ -4762,7 +4856,7 @@ const inbodyReviewFields = [
   ['ecwRatio', 'ECW', ''], ['phaseAngleDeg', 'Ángulo de fase', '°'], ['basalMetabolicRateKcal', 'Metabolismo basal', 'kcal'], ['inBodyScore', 'Score', '']
 ];
 
-function inbodyReview(client, assessments, pageErrors = [], skippedPages = []) {
+function inbodyReview(client, assessments, pageErrors = [], skippedPages = [], conflicts = []) {
   const box = document.createElement('div');
   const latestTestedAt = assessments.reduce((latest, item) => String(item.tested_at) > latest ? String(item.tested_at) : latest, '');
   const rows = assessments.map((item, index) => {
@@ -4771,7 +4865,7 @@ function inbodyReview(client, assessments, pageErrors = [], skippedPages = []) {
     return `<section class="inbody-review-item" data-assessment="${item.id}"><div class="inbody-review-item-head"><b>Medición ${index + 1}</b><label>Fecha<input aria-label="Fecha" data-inbody-date type="date" required value="${String(item.tested_at).slice(0, 10)}"></label></div><div class="inbody-review-fields">${inbodyReviewFields.map(([key, label, unit]) => `<label class="inbody-cell"><span>${label}</span><input aria-label="${label}" data-inbody-key="${key}" type="number" step="0.001" value="${reviewValues[key] ?? ''}"><small>${unit}</small></label>`).join('')}</div></section>`;
   }).join('');
   const notes = assessments.flatMap(item => item.review_notes || []);
-  box.innerHTML = `<form id="inbody-review-form"><p class="eyebrow">REVISIÓN DE DATOS</p><h2>Confirmar historial InBody</h2><p class="inbody-review-copy">Compara estos datos con el reporte de ${escapeHtml(client.name)}. Solo corrige una cifra si no coincide; el resto ya fue capturado automáticamente.</p>${notes.length ? `<div class="inbody-warnings"><b>Revisar con atención</b>${[...new Set(notes)].map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}${pageErrors.length ? `<div class="inbody-warnings"><b>Archivos con lectura incompleta</b>${pageErrors.map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}${skippedPages.length ? `<div class="inbody-warnings"><b>Ahorro de IA activado</b><span>${skippedPages.length} página${skippedPages.length > 1 ? 's quedaron' : ' quedó'} guardada${skippedPages.length > 1 ? 's' : ''} sin enviarse a IA porque no contiene métricas comparables.</span></div>` : ''}<div class="inbody-review-list">${rows}</div><p class="inbody-review-note">La confirmación guarda el historial y habilita las comparaciones. No genera diagnósticos médicos.</p><button class="primary wide-button">Confirmar resultados</button></form>`;
+  box.innerHTML = `<form id="inbody-review-form"><p class="eyebrow">REVISIÓN DE DATOS</p><h2>Confirmar historial InBody</h2><p class="inbody-review-copy">Compara estos datos con el reporte de ${escapeHtml(client.name)}. Solo corrige una cifra si no coincide; el resto ya fue capturado automáticamente.</p>${notes.length ? `<div class="inbody-warnings"><b>Revisar con atención</b>${[...new Set(notes)].map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}${pageErrors.length ? `<div class="inbody-warnings"><b>Archivos con lectura incompleta</b>${pageErrors.map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}${conflicts.length ? `<div class="inbody-warnings"><b>Ya confirmadas: no se sobrescribieron</b>${conflicts.map(fecha => `<span>${escapeHtml(fechaHoraPanama(fecha))}</span>`).join('')}</div>` : ''}${skippedPages.length ? `<div class="inbody-warnings"><b>Ahorro de IA activado</b><span>${skippedPages.length} página${skippedPages.length > 1 ? 's quedaron' : ' quedó'} guardada${skippedPages.length > 1 ? 's' : ''} sin enviarse a IA porque no contiene métricas comparables.</span></div>` : ''}<div class="inbody-review-list">${rows}</div><p class="inbody-review-note">La confirmación guarda el historial y habilita las comparaciones. No genera diagnósticos médicos.</p><button class="primary wide-button">Confirmar resultados</button></form>`;
   openModal(box, true);
   document.getElementById('inbody-review-form').addEventListener('submit', async event => {
     event.preventDefault(); const form = event.currentTarget; const button = form.querySelector('button'); button.disabled = true; button.textContent = 'Guardando…';
@@ -4797,7 +4891,7 @@ function inbodyImport(client) {
     result.innerHTML = `<div class="alert-item" style="margin-top:15px"><b>Analizando el reporte…</b><span>Leyendo métricas, fechas e historial y comprobando la coherencia de los resultados.</span></div>`;
     try {
       const analyzed = await api('/api/inbody/analyze', { method: 'POST', body: { clientId: client.id, documentIds } });
-      inbodyReview(client, analyzed.assessments, analyzed.pageErrors, analyzed.skippedPages);
+      inbodyReview(client, analyzed.assessments, analyzed.pageErrors, analyzed.skippedPages, analyzed.conflicts || []);
     } catch (analysisError) {
       result.innerHTML = `<div class="alert-item" style="margin-top:15px"><b>Reporte guardado; análisis pendiente</b><span>${escapeHtml(analysisError.message)}. El archivo permanece seguro y puedes reintentarlo desde esta misma pantalla.</span></div>`;
     }
@@ -5514,7 +5608,7 @@ document.addEventListener('click', event => {
       })
       .catch(error => toast(error.message, true));
   }
-  if (event.target.dataset.deleteInbody) deleteResource(`/api/inbody/${event.target.dataset.deleteInbody}`, '¿Eliminar esta medición InBody? El archivo original permanecerá en el expediente.', 'Medición InBody eliminada');
+  if (event.target.dataset.deleteInbody) moveInbodyToTrash(event.target.dataset.deleteInbody);
   if (event.target.dataset.deleteDocument) deleteResource(`/api/documents/${event.target.dataset.deleteDocument}`, '¿Eliminar este archivo? Si corresponde a un InBody, también se eliminarán sus métricas asociadas.', 'Archivo del expediente eliminado');
   if (event.target.dataset.cancelSession) cancelSessionDialog(data.sessions.find(item => item.id === event.target.dataset.cancelSession));
   if (event.target.dataset.proponerRutina) proponerRutinaDesdeAgenda(data.sessions.find(item => item.id === event.target.dataset.proponerRutina));

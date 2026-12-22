@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v371-composicion-corporal', version: 371, date: '22-12-2026', title: 'Composición corporal: importa el CSV del InBody H40',
+    items: [
+      { icon: '📈', title: 'Importa el CSV de tu InBody H40', text: 'Desde el expediente de cada cliente, sube el archivo de la app de InBody y revisa cada medición antes de guardarla. Lo que ya está guardado no se cambia.' },
+      { icon: '🗑️', title: 'Papelera de mediciones', text: 'Si eliminas una medición por error, la recuperas desde la papelera del expediente.' }
+    ]
+  },
+  {
     id: '2026-12-14-v370-omitida-fuera-de-ciclo', version: 370, date: '14-12-2026', title: 'Aviso de clases fuera de ciclo',
     items: [
       { icon: '🧾', title: 'La factura omitida dice qué clases agregar', text: 'Si alguien vuelve de una pausa y su siguiente factura sale «Omitida (se crea a mano)», el aviso en Facturación → Próximas indica cuántas clases fuera de ciclo agregar a mano y de qué fechas, para que no queden sin cobrar.' }

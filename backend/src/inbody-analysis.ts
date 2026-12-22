@@ -64,7 +64,7 @@ export function validateInBodyValues(values: InBodyValues, requireCore = true) {
   return warnings;
 }
 
-const ranges: Partial<Record<InBodyMetricKey, [number, number]>> = {
+export const ranges: Partial<Record<InBodyMetricKey, [number, number]>> = {
   heightCm: [100, 230], weightKg: [20, 400], softLeanMassKg: [5, 200], fatFreeMassKg: [5, 250], totalBodyWaterL: [5, 150],
   proteinKg: [1, 50], mineralsKg: [0.5, 20], skeletalMuscleMassKg: [5, 120], bodyFatMassKg: [0, 250], percentBodyFat: [1, 75],
   bmi: [10, 80], inBodyScore: [0, 120], visceralFatAreaCm2: [0, 500], visceralFatLevel: [1, 30], ecwRatio: [0.3, 0.5], phaseAngleDeg: [0, 20],

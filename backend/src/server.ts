@@ -20,6 +20,7 @@ import { normalizeRegisteredVideo } from './video-upload-normalizer.js';
 import { accountStatementPdf, billingInvoicePdf, billingKindLabel, compliancePdf, contractPdf, invoicePdf, monthlyFinancePdf, routineComplianceAllPdf, routineCompliancePdf } from './billing-reports.js';
 import { routineComplianceAll, routineComplianceSeries } from './routine-compliance-report.js';
 import { registerQuoteRoutes } from './quotes.js';
+import { registerBodyCompositionRoutes } from './body-composition/routes.js';
 import { type BirthdayItem, registerBirthdayRoutes, upcomingBirthdays, birthdayPayload, birthdayPushCandidates, BIRTHDAY_NOTICE_DAYS } from './birthdays.js';
 import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama, fechaDmy } from './panama-date.js';
 import { centavos, desdeCentavos, dinero, saldoPendiente } from './dinero.js';
@@ -93,6 +94,7 @@ app.setErrorHandler((error, _request, reply) => {
 // Cotizador (propuestas informativas con cláusulas). Va después del manejador de errores para que sus 4xx se respondan igual que los demás.
 await registerQuoteRoutes(app);
 await registerBirthdayRoutes(app);
+await registerBodyCompositionRoutes(app, requireStaff);
 
 async function requireAuth(request: FastifyRequest) {
   await request.jwtVerify();
@@ -7159,7 +7161,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
         AND ${complianceSessionCondition()}
       ORDER BY s.starts_at`,
     sql`SELECT s.id, s.starts_at, s.duration_minutes, (s.client_id = ${client.id}) AS is_mine FROM sessions s JOIN clients c ON c.id = s.client_id WHERE c.owner_id = ${client.owner_id} AND s.status <> 'cancelled' AND s.starts_at BETWEEN now() - interval '60 days' AND now() + interval '90 days' ORDER BY s.starts_at`,
-    sql`SELECT tested_at, values FROM inbody_assessments WHERE client_id = ${client.id} AND extraction_status = 'ready' ORDER BY tested_at`,
+    sql`SELECT tested_at, values FROM inbody_assessments WHERE client_id = ${client.id} AND extraction_status = 'ready' AND deleted_at IS NULL ORDER BY tested_at`,
     sql`SELECT routine_id, completed_on, run_number, completed_at, completion_percent, duration_seconds FROM routine_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number`,
     sql`SELECT routine_id, completed_on, run_number, exercise_index, completed FROM routine_exercise_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number, exercise_index`,
     // El catálogo entero, no sólo lo asignado: la rutina guarda los ejercicios
@@ -8163,7 +8165,10 @@ app.delete('/api/documents/:id', { preHandler: requireStaff }, async (request, r
     const [signed] = await transaction`SELECT id FROM client_contracts WHERE pdf_document_id = ${id} AND signed_at IS NOT NULL LIMIT 1`;
     if (signed) return reply.code(409).send({ error: 'El archivo de un contrato firmado no se puede borrar' });
     await deleteObject(current.object_key);
-    const assessments = await transaction`DELETE FROM inbody_assessments WHERE document_id = ${id} RETURNING id`;
+    // Las mediciones del documento van a la papelera (restaurables), no se borran.
+    const assessments = await transaction`
+      UPDATE inbody_assessments SET deleted_at = now(), deleted_by = ${auth.sub}, delete_reason = 'Documento eliminado'
+      WHERE document_id = ${id} AND deleted_at IS NULL RETURNING id`;
     await transaction`DELETE FROM documents WHERE id = ${id}`;
     return { deleted: true, document: { id: current.id, originalName: current.original_name }, removedAssessments: assessments.length };
   });
@@ -8173,7 +8178,7 @@ const inbodySchema = z.object({ clientId: z.string().uuid(), documentId: z.strin
 app.get('/api/clients/:clientId/inbody', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser; const clientId = z.string().uuid().parse((request.params as { clientId: string }).clientId);
   const [client] = await sql`SELECT id FROM clients WHERE id = ${clientId} AND owner_id = ${auth.sub}`; if (!client) return reply.code(404).send({ error: 'Cliente no encontrado' });
-  const assessments = await sql`SELECT * FROM inbody_assessments WHERE client_id = ${clientId} ORDER BY tested_at`;
+  const assessments = await sql`SELECT * FROM inbody_assessments WHERE client_id = ${clientId} AND deleted_at IS NULL ORDER BY tested_at`;
   const numericKeys = ['weightKg', 'skeletalMuscleMassKg', 'bodyFatMassKg', 'percentBodyFat', 'bmi', 'visceralFatLevel', 'ecwRatio', 'inBodyScore'];
   const withChanges = assessments.map((assessment, index) => {
     const previous = assessments[index - 1]; const changes: Record<string, number> = {};
@@ -8186,7 +8191,7 @@ app.get('/api/clients/:clientId/inbody', { preHandler: requireStaff }, async (re
 // de pedir un endpoint separado por cada expediente al iniciar la PWA.
 app.get('/api/inbody', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
-  return sql`SELECT ia.* FROM inbody_assessments ia JOIN clients c ON c.id = ia.client_id WHERE c.owner_id = ${auth.sub} ORDER BY ia.client_id, ia.tested_at`;
+  return sql`SELECT ia.* FROM inbody_assessments ia JOIN clients c ON c.id = ia.client_id WHERE c.owner_id = ${auth.sub} AND ia.deleted_at IS NULL ORDER BY ia.client_id, ia.tested_at`;
 });
 app.post('/api/inbody', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser; const input = inbodySchema.parse(request.body);
@@ -8252,13 +8257,20 @@ app.post('/api/inbody/analyze', { preHandler: requireStaff }, async (request, re
     measurement.warnings = [...new Set([...measurement.warnings, ...validateInBodyValues(measurement.values)])];
   }
 
+  // Una medición ya confirmada NO se sobrescribe con lo que lea la IA: la fecha
+  // se devuelve en `conflicts` para que Eileen decida. Las que siguen en revisión sí se actualizan.
+  const conflicts: string[] = [];
   const assessments = await sql.begin(async transaction => {
     const saved = [];
     for (const [testedAt, measurement] of [...merged.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      const [confirmada] = await transaction`
+        SELECT 1 FROM inbody_assessments
+        WHERE client_id = ${input.clientId} AND tested_at = ${testedAt} AND deleted_at IS NULL AND extraction_status = 'ready'`;
+      if (confirmada) { conflicts.push(testedAt); continue; }
       const [assessment] = await transaction`
         INSERT INTO inbody_assessments (client_id, document_id, device_model, tested_at, values, confidence, extraction_status, review_notes)
         VALUES (${input.clientId}, ${measurement.documentId}, ${measurement.deviceModel}, ${testedAt}, ${transaction.json(measurement.values)}, ${transaction.json(measurement.confidence)}, 'review', ${transaction.json(measurement.warnings)})
-        ON CONFLICT (client_id, tested_at) DO UPDATE SET
+        ON CONFLICT (client_id, tested_at) WHERE deleted_at IS NULL DO UPDATE SET
           document_id = EXCLUDED.document_id,
           device_model = COALESCE(EXCLUDED.device_model, inbody_assessments.device_model),
           values = EXCLUDED.values,
@@ -8271,7 +8283,7 @@ app.post('/api/inbody/analyze', { preHandler: requireStaff }, async (request, re
     }
     return saved;
   });
-  return { assessments, pageErrors, skippedPages, requiresReview: true };
+  return { assessments, pageErrors, skippedPages, conflicts, requiresReview: true };
 });
 
 const reviewInBodySchema = z.object({
@@ -8287,7 +8299,7 @@ app.patch('/api/inbody/:id', { preHandler: requireStaff }, async (request, reply
   const [assessment] = await sql`
     UPDATE inbody_assessments a SET tested_at = ${input.testedAt}, values = ${sql.json(input.values)},
       extraction_status = ${input.extractionStatus}, review_notes = '[]'::jsonb
-    FROM clients c WHERE a.id = ${id} AND c.id = a.client_id AND c.owner_id = ${auth.sub}
+    FROM clients c WHERE a.id = ${id} AND c.id = a.client_id AND c.owner_id = ${auth.sub} AND a.deleted_at IS NULL
     RETURNING a.*
   `;
   if (!assessment) return reply.code(404).send({ error: 'Evaluación InBody no encontrada' });
@@ -8297,10 +8309,11 @@ app.patch('/api/inbody/:id', { preHandler: requireStaff }, async (request, reply
 app.delete('/api/inbody/:id', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
   const id = z.string().uuid().parse((request.params as { id: string }).id);
+  // Borrado suave: la medición va a la papelera y se puede restaurar.
   const [assessment] = await sql`
-    DELETE FROM inbody_assessments a
-    USING clients c
-    WHERE a.id = ${id} AND c.id = a.client_id AND c.owner_id = ${auth.sub}
+    UPDATE inbody_assessments a SET deleted_at = now(), deleted_by = ${auth.sub}, delete_reason = 'Eliminada desde el expediente'
+    FROM clients c
+    WHERE a.id = ${id} AND c.id = a.client_id AND c.owner_id = ${auth.sub} AND a.deleted_at IS NULL
     RETURNING a.id, a.document_id
   `;
   if (!assessment) return reply.code(404).send({ error: 'Evaluación InBody no encontrada' });
@@ -8505,7 +8518,7 @@ app.get('/api/clients/:clientId/progress-photos', { preHandler: requireStaff }, 
              SELECT json_build_object('id', a.id, 'testedAt', a.tested_at, 'values', a.values,
                                       'daysApart', abs(a.tested_at::date - p.taken_on))
              FROM inbody_assessments a
-             WHERE a.client_id = p.client_id AND a.extraction_status <> 'failed'
+             WHERE a.client_id = p.client_id AND a.extraction_status <> 'failed' AND a.deleted_at IS NULL
              ORDER BY abs(a.tested_at::date - p.taken_on)
              LIMIT 1
            ) AS nearest_inbody
