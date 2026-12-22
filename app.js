@@ -1,4 +1,4 @@
-const APP_VERSION = '380';
+const APP_VERSION = '381';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -3834,7 +3834,7 @@ function armarPanelInbody(client, history, portal) {
     + (tieneMedida(values, 'legMuscleLevel') ? `<article class="cc-dato"><span>Músculo de piernas</span><strong class="cc-texto">Nivel ${Number(values.legMuscleLevel)}</strong></article>` : '');
   return `<header class="cc-cabecera"><div><p class="eyebrow">ÚLTIMA MEDICIÓN</p><b>${fechaMedicion(actual.testedAt)}</b><small>${[nombreEquipo(actual.device), persona].filter(Boolean).join(' · ')}</small></div>${tieneMedida(values, 'inBodyScore') ? `<div class="cc-score"><strong>${textoMedida(values, 'inBodyScore')}</strong><small>InBody Score</small></div>` : ''}</header>
     <p class="cc-nota">${anterior ? `Cambios contra la medición del ${anterior.date}${anterior.device !== actual.device ? ` (${nombreEquipo(anterior.device)})` : ''}. Verde, mejora; rojo, retrocede.` : history.length > 1 ? 'Todas las mediciones son del mismo día: los cambios aparecen con la de otro día.' : 'Medición inicial: los cambios y la evolución aparecen con la segunda.'}</p>
-    ${selectorUnidad(client.weightUnit)}
+    ${selectorUnidad(client.weightUnit)}${portal ? botonesInforme(portalData.bodyReports?.slice(0, 1)) : ''}
     <h3 class="cc-titulo">Composición corporal</h3><div class="cc-grid cc-tres">${inbodyPrincipales.map(key => tarjetaInbody(key, values, anterior?.values)).join('')}</div>
     ${indicadores ? `<h3 class="cc-titulo">Indicadores</h3><div class="cc-indicadores">${indicadores}</div>${faltaSexo ? '<button type="button" class="secondary wide-button" id="completar-sexo">Agregar el sexo al expediente</button>' : ''}` : ''}
     ${equilibrio ? `<h3 class="cc-titulo">Equilibrio y piernas</h3><div class="cc-grid">${equilibrio}</div>` : ''}
@@ -6483,14 +6483,25 @@ async function elegirUnidadPortal(unit) {
   catch (error) { toast(error.message, true); }
   renderPortal();
 }
+// Sólo los informes que se compartieron, del más reciente al más antiguo. Si hay
+// dos del mismo día, llevan la hora para distinguirlos.
+const fechaInforme = informe => { const dia = item => fechaHoraPanama(item.tested_at, false); return portalData.bodyReports.filter(otro => dia(otro) === dia(informe)).length > 1 ? fechaMedicion(informe.tested_at) : dia(informe); };
+const botonesInforme = informes => (informes?.length ? `<div class="portal-informes">${informes.map(informe => `<button type="button" class="secondary" data-portal-informe="${informe.id}">Ver informe del ${fechaInforme(informe)}</button>`).join('')}</div>` : '');
+function bindPortalInformes(caja) {
+  caja.querySelectorAll('[data-portal-informe]').forEach(boton => boton.addEventListener('click', () => {
+    const informe = portalData.bodyReports.find(item => item.id === boton.dataset.portalInforme);
+    previewProtectedPdf(`/api/portal/body-composition/reports/${informe.id}/pdf`, 'Composición corporal', `composicion-corporal-${fechaHoraPanama(informe.tested_at, false)}.pdf`);
+  }));
+}
 function renderPortalReports() {
   const informes = document.getElementById('portal-reports-list'); if (!informes) return;
   const weights = Array.isArray(portalData.weightLogs) ? portalData.weightLogs : [];
   const history = weights.slice().sort((a, b) => new Date(b.measured_at) - new Date(a.measured_at));
   const weightRows = history.slice(0, 20).map(item => `<tr><td data-label="Fecha">${fechaHoraPanama(item.measured_at, false)}</td><td data-label="Peso">${portalWeightLabel(item)}</td><td data-label="Origen">Registro personal</td><td data-label="Acciones"><button type="button" class="secondary" data-delete-weight="${item.id}">Eliminar</button></td></tr>`).join('');
-  informes.innerHTML = `${portalPeriodControlsMarkup()}${portalAttendanceReport()}<section class="portal-report-section"><div class="card-head"><div><h3>Evolución de peso</h3><p>Registros personales, separados de tus InBody.</p></div><label class="portal-unit-select">Mostrar en<select id="portal-weight-unit"><option value="kg" ${portalWeightUnit === 'kg' ? 'selected' : ''}>kg</option><option value="lb" ${portalWeightUnit === 'lb' ? 'selected' : ''}>lb</option></select></label></div>${portalWeightLineChart(weights)}${history.length ? `<div class="table-wrap"><table class="stack-mobile portal-weight-table"><thead><tr><th>Fecha</th><th>Peso</th><th>Origen</th><th>Acciones</th></tr></thead><tbody>${weightRows}</tbody></table></div>` : '<p class="empty">Aún no tienes registros de peso.</p>'}</section><section class="portal-report-downloads"><article class="card portal-report"><div><h3>Mi cumplimiento</h3><p>Descarga un PDF con tu avance.</p></div><button class="secondary" data-portal-report="compliance">Descargar PDF</button></article><article class="card portal-report"><div><h3>Estado de cuenta</h3><p>Lo facturado, pagado y pendiente.</p></div><button class="secondary" data-portal-report="statement">Descargar PDF</button></article></section>${portalData?.client?.service_type === 'rutinas' ? `<section class="portal-report-section" id="portal-routine-report"><div class="card-head"><div><h3>Mis rutinas</h3><p>Rutinas enviadas y hechas por ciclo, con repeticiones y avance.</p></div></div>${routineReportActions({ portal: true })}</section>` : ''}`;
+  informes.innerHTML = `${portalPeriodControlsMarkup()}${portalAttendanceReport()}<section class="portal-report-section"><div class="card-head"><div><h3>Evolución de peso</h3><p>Registros personales, separados de tus InBody.</p></div><label class="portal-unit-select">Mostrar en<select id="portal-weight-unit"><option value="kg" ${portalWeightUnit === 'kg' ? 'selected' : ''}>kg</option><option value="lb" ${portalWeightUnit === 'lb' ? 'selected' : ''}>lb</option></select></label></div>${portalWeightLineChart(weights)}${history.length ? `<div class="table-wrap"><table class="stack-mobile portal-weight-table"><thead><tr><th>Fecha</th><th>Peso</th><th>Origen</th><th>Acciones</th></tr></thead><tbody>${weightRows}</tbody></table></div>` : '<p class="empty">Aún no tienes registros de peso.</p>'}</section><section class="portal-report-downloads">${portalData.assessments?.length ? `<article class="card portal-report" id="portal-informes-corporales"><div><h3>Composición corporal</h3><p>${portalData.bodyReports?.length ? 'Tus informes InBody en PDF, para ver o descargar.' : 'Todavía no hay informes compartidos contigo.'}</p></div>${botonesInforme(portalData.bodyReports)}</article>` : ''}<article class="card portal-report"><div><h3>Mi cumplimiento</h3><p>Descarga un PDF con tu avance.</p></div><button class="secondary" data-portal-report="compliance">Descargar PDF</button></article><article class="card portal-report"><div><h3>Estado de cuenta</h3><p>Lo facturado, pagado y pendiente.</p></div><button class="secondary" data-portal-report="statement">Descargar PDF</button></article></section>${portalData?.client?.service_type === 'rutinas' ? `<section class="portal-report-section" id="portal-routine-report"><div class="card-head"><div><h3>Mis rutinas</h3><p>Rutinas enviadas y hechas por ciclo, con repeticiones y avance.</p></div></div>${routineReportActions({ portal: true })}</section>` : ''}`;
   bindPortalPeriodControls('portal-report-period');
   const bloqueRutinasPortal = document.getElementById('portal-routine-report'); if (bloqueRutinasPortal) bindRoutineReportActions(bloqueRutinasPortal, { portal: true });
+  bindPortalInformes(informes);
   document.getElementById('portal-weight-unit').onchange = event => elegirUnidadPortal(event.target.value);
   informes.querySelectorAll('[data-delete-weight]').forEach(button => button.onclick = async () => { if (!confirm('¿Eliminar este registro de peso?')) return; try { await api(`/api/portal/weight-logs/${button.dataset.deleteWeight}`, { method: 'DELETE' }); await loadPortalData(); toast('Registro eliminado'); } catch (error) { toast(error.message, true); } });
   informes.querySelectorAll('[data-portal-report]').forEach(button => button.onclick = async () => {
@@ -6763,9 +6774,9 @@ function renderPortal() {
     return `<div class="chart-column" title="${completed} de ${measured} sesiones medibles · ${percent === null ? 'sin datos' : `${percent}% promedio`}"><span>${label}</span><i style="height:${Math.max(4, percent || 0)}%"></i><small>${monthLabel(bucket.date)}</small></div>`;
   }).join('');
   const perfil = portalData.client;
-  document.getElementById('portal-inbody').innerHTML = portalData.assessments.length ? `<div class="cc">${panelInbody({ sex: perfil.sex, birthDate: perfil.birth_date, heightCm: perfil.height_cm, weightUnit: perfil.weight_unit }, historialInbody(portalData.assessments), true)}<p class="inbody-review-note">Referencias generales para adultos; no son un diagnóstico médico.</p></div>${portalData.bodyReports?.length ? `<div class="portal-informes">${portalData.bodyReports.map(informe => `<button type="button" class="secondary" data-portal-informe="${informe.id}">Ver informe del ${fechaHoraPanama(informe.tested_at, false)}</button>`).join('')}</div>` : ''}` : '<p class="empty">Todavía no hay evaluaciones confirmadas.</p>';
+  document.getElementById('portal-inbody').innerHTML = portalData.assessments.length ? `<div class="cc">${panelInbody({ sex: perfil.sex, birthDate: perfil.birth_date, heightCm: perfil.height_cm, weightUnit: perfil.weight_unit }, historialInbody(portalData.assessments), true)}<p class="inbody-review-note">Referencias generales para adultos; no son un diagnóstico médico.</p></div>` : '<p class="empty">Todavía no hay evaluaciones confirmadas.</p>';
   document.querySelectorAll('#portal-inbody [data-unidad]').forEach(boton => boton.addEventListener('click', () => elegirUnidadPortal(boton.dataset.unidad)));
-  document.querySelectorAll('[data-portal-informe]').forEach(boton => boton.addEventListener('click', () => { const informe = portalData.bodyReports.find(item => item.id === boton.dataset.portalInforme); previewProtectedPdf(`/api/portal/body-composition/reports/${informe.id}/pdf`, 'Composición corporal', `composicion-corporal-${fechaHoraPanama(informe.tested_at, false)}.pdf`); }));
+  bindPortalInformes(document.getElementById('portal-inbody'));
   document.getElementById('portal-routines-list').innerHTML = portalData.routines.length ? portalData.routines.map(portalRoutineCard).join('') : '<p class="empty">La entrenadora todavía no te ha asignado una rutina.</p>';
   portalRoutineHistoryMarkup();
   portalRoutineCycleSection(client);

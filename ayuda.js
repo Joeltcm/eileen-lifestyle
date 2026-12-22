@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v381-informes-en-el-portal', version: 381, date: '22-12-2026', title: 'El informe InBody, fácil de encontrar',
+    items: [
+      { icon: '📄', title: 'A la vista en el portal', text: 'El cliente abre su informe de composición corporal desde «Progreso», junto a sus valores, y desde «Informes», donde están todos.' },
+      { icon: '🔒', title: 'Tú decides cuál ve', text: 'Solo aparecen los que compartes: toca «Editar informe» y marca «Compartir en el portal del cliente».' }
+    ]
+  },
+  {
     id: '2026-12-22-v380-kg-o-lb', version: 380, date: '22-12-2026', title: 'Pesos en kilogramos o libras',
     items: [
       { icon: '⚖️', title: 'Cada cliente en su unidad', text: 'En el análisis de composición corporal toca «kg» o «lb». Cambia el análisis, la evolución y el informe PDF de ese cliente.' },

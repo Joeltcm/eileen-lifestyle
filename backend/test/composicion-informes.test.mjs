@@ -149,3 +149,18 @@ test('IN9) el cliente la cambia en su portal: valores, registros de peso y su PD
   const pdf = pdfText((await bajar(`/api/portal/body-composition/reports/${id}/pdf`, suyo.token)).bytes).replace(/\s/g, ''); assert.ok(pdf.includes('154.3lb'));
   assert.equal((await api.get('/api/clients')).datos.find(x => x.id === c.id).weight_unit, 'lb');
 });
+
+test('IN10) el portal enseña los informes compartidos arriba en Progreso y en Informes, y nunca los que no lo están', async () => {
+  const c = await crear('Portal Informes', { email: 'informes@prueba.test' }); const vieja = await medir(c.id, '2026-10-01T15:00:00.000Z', H40); const nueva = await medir(c.id, '2026-11-01T15:00:00.000Z', H40);
+  await informar(c.id, vieja.id); const suyo = await entrar(c.id, 'clave-del-portal-larga');
+  const mirar = async revisar => { const q = await abrirPantalla({ baseApi: servidor.base, token: suyo.token, ancho: 375 }); try { await esperar(() => q.q('#portal-informes-corporales'), { mensaje: 'tarjeta de informes' }); await revisar(q); assert.equal(q.errores.length, 0, q.errores.join(' | ')); } finally { await q.cerrar(); } };
+  await mirar(q => { assert.equal(q.q('[data-portal-informe]'), null); assert.match(q.q('#portal-informes-corporales').textContent, /Todavía no hay informes compartidos/); });
+  await informar(c.id, vieja.id, { shared: true }); await informar(c.id, nueva.id, { shared: true });
+  await mirar(async q => {
+    const textos = caja => [...q.q(caja).querySelectorAll('[data-portal-informe]')].map(boton => boton.textContent);
+    assert.deepEqual(textos('#portal-inbody'), ['Ver informe del 01-11-2026'], 'en Progreso, sólo el más reciente'); assert.deepEqual(textos('#portal-reports-list'), ['Ver informe del 01-11-2026', 'Ver informe del 01-10-2026']);
+    for (const caja of ['#portal-inbody', '#portal-reports-list']) { q.clic(q.q(`${caja} [data-portal-informe]`)); await esperar(() => /Composición corporal/.test(q.q('#modal-content')?.textContent || q.q('dialog[open]')?.textContent || ''), { mensaje: `PDF desde ${caja}` }); }
+  });
+  const otra = await medir(c.id, '2026-11-01T18:30:00.000Z', H40); await informar(c.id, otra.id, { shared: true });
+  await mirar(q => { const textos = [...q.q('#portal-reports-list').querySelectorAll('[data-portal-informe]')].map(boton => boton.textContent.replace(/\s/g, ' ')); assert.match(textos[0], /01-11-2026 1:30/); assert.match(textos[1], /01-11-2026 10:00/); assert.equal(textos[2], 'Ver informe del 01-10-2026'); });
+});
