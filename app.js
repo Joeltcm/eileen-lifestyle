@@ -1,4 +1,4 @@
-const APP_VERSION = '372';
+const APP_VERSION = '373';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -507,7 +507,7 @@ async function loadData() {
         const current = Number(item.values[source]); const before = Number(previous.values[source]);
         if (Number.isFinite(current) && Number.isFinite(before)) delta[key] = Number((current - before).toFixed(2));
       }
-      return { ...reading, delta, previousDate: fechaHoraPanama(previous.tested_at, false) };
+      return { ...reading, delta, previousDate: fechaHoraPanama(previous.tested_at, false), previousDevice: previous.device_model || '' };
     });
     const latest = history.at(-1);
     const inbodyReviews = clientAssessments.filter(item => item.extraction_status === 'review');
@@ -3732,6 +3732,10 @@ function filaRangoInbody(key, values, sexo, edad) {
   }
   return `<div class="cc-rango" data-rango="${key}"><div class="cc-rango-head"><span>${etiqueta} <b>${textoMedida(values, key)}</b></span><span class="cc-estado ${estado}">${texto}</span></div>${barra}</div>`;
 }
+// Las 12:00 en punto son el relleno cuando el reporte no trae hora: no se muestran.
+const medicionSinHora = testedAt => new Date(testedAt).toISOString().slice(11, 19) === '17:00:00';
+const fechaMedicion = testedAt => fechaHoraPanama(testedAt, !medicionSinHora(testedAt));
+const nombreEquipo = device => (device ? `InBody ${escapeHtml(device.replace(/^InBody\s*/i, ''))}` : 'InBody');
 const textoEquilibrio = valor => (Number(valor) === 0 ? 'Equilibrado' : `Código ${Number(valor)}`);
 
 function segmentosInbody(values) {
@@ -3745,6 +3749,24 @@ function segmentosInbody(values) {
   return `<h3 class="cc-titulo">Por segmento</h3><div class="cc-segmentos">${filas.map(([nombre, key]) => `<div class="cc-segmento"><b>${nombre}${tieneMedida(values, `${key}EcwRatio`) ? ` <small>ECW ${Number(values[`${key}EcwRatio`]).toFixed(3)}</small>` : ''}</b>${barra(key, 'LeanKg', 'magra', 'Magra', [parte(key, 'LeanPercentIdeal', '#% del ideal'), parte(key, 'LeanPercentCurrent', '#% del peso actual')].filter(Boolean).join(' · '))}${barra(key, 'FatKg', 'grasa', 'Grasa', parte(key, 'FatPercent', '#% del estándar'))}</div>`).join('')}</div>`;
 }
 
+const masDatosInbody = values => {
+  const filas = inbodyMasDatos.filter(key => tieneMedida(values, key)).map(key => `<div><dt>${inbodyMetricas[key][0]}</dt><dd>${textoMedida(values, key)}</dd></div>`).join('');
+  return filas ? `<h3 class="cc-titulo">Más datos</h3><dl class="cc-lista">${filas}</dl>` : '';
+};
+// Lo que la última medición no trae (la H40 no mide segmentos ni agua) sale de la
+// medición anterior más reciente que sí lo tenga, siempre con su fecha y equipo.
+// Los segmentos van juntos: no se mezclan brazos y piernas de fechas distintas.
+function datosDeOtrasMediciones({ values, history }) {
+  const clavesSegmento = reading => Object.keys(reading.values).filter(key => /^(?:rightArm|leftArm|trunk|rightLeg|leftLeg)/.test(key) && tieneMedida(reading.values, key));
+  const conSegmentos = reading => Boolean(segmentosInbody(reading.values));
+  const anteriores = history.slice(0, -1).reverse();
+  const bloques = new Map();
+  const tomar = (reading, claves) => { if (reading) bloques.set(reading, { ...bloques.get(reading), ...Object.fromEntries(claves.map(key => [key, reading.values[key]])) }); };
+  for (const key of inbodyMasDatos) if (!tieneMedida(values, key)) tomar(anteriores.find(reading => tieneMedida(reading.values, key)), [key]);
+  if (!segmentosInbody(values)) { const reading = anteriores.find(conSegmentos); if (reading) tomar(reading, clavesSegmento(reading)); }
+  return anteriores.filter(reading => bloques.has(reading)).map(reading => `<div class="cc-anterior"><p class="cc-anterior-titulo"><b>${nombreEquipo(reading.device)} · ${reading.date}</b><small>Datos que la medición más reciente no trae.</small></p>${masDatosInbody(bloques.get(reading))}${segmentosInbody(bloques.get(reading))}</div>`).join('');
+}
+
 const inbodyEvolucion = [['weight', 'weightKg'], ['smm', 'skeletalMuscleMassKg'], ['pbf', 'percentBodyFat'], ['fat', 'bodyFatMassKg'], ['score', 'inBodyScore'], ['visceral', 'visceralFatLevel']];
 function evolucionInbody(history) {
   const lineas = inbodyEvolucion.map(([corta, key]) => {
@@ -3755,7 +3777,9 @@ function evolucionInbody(history) {
     const [, unidad, decimales] = inbodyMetricas[key]; const texto = valor => `${valor.toFixed(decimales)}${unidad}`;
     return `<div class="cc-linea"><div><b>${inbodyMetricas[key][0]}</b><small>${texto(puntos[0].v)} → ${texto(puntos.at(-1).v)}</small></div><svg viewBox="0 0 160 40" role="img" aria-label="${inbodyMetricas[key][0]}: de ${texto(puntos[0].v)} el ${puntos[0].fecha} a ${texto(puntos.at(-1).v)} el ${puntos.at(-1).fecha}"><polyline points="${xy.map(p => p.map(n => n.toFixed(1)).join(',')).join(' ')}" />${xy.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === xy.length - 1 ? 4 : 2.5}"><title>${puntos[i].fecha}: ${texto(puntos[i].v)}</title></circle>`).join('')}</svg>${deltaChip(corta, Number((puntos.at(-1).v - puntos[0].v).toFixed(2)))}</div>`;
   }).join('');
-  return lineas ? `<h3 class="cc-titulo">Evolución desde el ${history[0].date}</h3><div class="cc-lineas">${lineas}</div>` : '';
+  const equipos = [...new Set(history.map(reading => nombreEquipo(reading.device)))];
+  const aviso = equipos.length > 1 ? `<p class="cc-nota">Medido con equipos distintos (${equipos.join(', ')}): una parte del cambio puede deberse al equipo.</p>` : '';
+  return lineas ? `<h3 class="cc-titulo">Evolución desde el ${history[0].date}</h3>${aviso}<div class="cc-lineas">${lineas}</div>` : '';
 }
 
 function bodyCompositionSection(client) {
@@ -3763,7 +3787,7 @@ function bodyCompositionSection(client) {
   const revisar = client.inbodyReviews.length ? `<button type="button" class="secondary wide-button" id="review-inbody">Revisar ${plural(client.inbodyReviews.length, 'evaluación pendiente', 'evaluaciones pendientes')}</button>` : '';
   const acciones = `${revisar}<button type="button" class="primary wide-button" id="open-csv-import">Importar CSV de InBody H40</button><div class="cc-acciones"><button type="button" class="secondary" id="open-scan">Leer reporte con IA</button><button type="button" class="secondary" id="open-inbody-trash">Papelera de mediciones</button></div>`;
   if (!inbody) return `<section class="cc" id="composicion-corporal"><p class="eyebrow">COMPOSICIÓN CORPORAL</p><p class="empty">Aún no se ha confirmado una evaluación InBody.</p>${acciones}</section>`;
-  const { values, delta, previousDate } = inbody; const edad = edadEnFecha(client.birthDate, inbody.date);
+  const { values, delta, previousDate, previousDevice } = inbody; const edad = edadEnFecha(client.birthDate, inbody.date);
   const persona = [sexoLabels[client.sex], edad === null ? '' : plural(edad, 'año', 'años')].filter(Boolean).join(' · ');
   const principales = [['weight', 'weightKg'], ['smm', 'skeletalMuscleMassKg'], ['pbf', 'percentBodyFat'], ['fat', 'bodyFatMassKg']]
     .map(([corta, key]) => `<article class="cc-dato"><span>${inbodyMetricas[key][0]}</span><strong>${textoMedida(values, key)}</strong>${delta ? deltaChip(corta, delta[corta]) : ''}</article>`).join('');
@@ -3772,15 +3796,15 @@ function bodyCompositionSection(client) {
   const equilibrio = ['upperBalanceCode', 'lowerBalanceCode', 'upperLowerBalanceCode'].filter(key => tieneMedida(values, key))
     .map(key => `<article class="cc-dato"><span>${inbodyMetricas[key][0].replace('Equilibrio s', 'S').replace('Equilibrio i', 'I')}</span><strong class="cc-texto">${textoEquilibrio(values[key])}</strong></article>`).join('')
     + (tieneMedida(values, 'legMuscleLevel') ? `<article class="cc-dato"><span>Músculo de piernas</span><strong class="cc-texto">Nivel ${Number(values.legMuscleLevel)}</strong></article>` : '');
-  const mas = inbodyMasDatos.filter(key => tieneMedida(values, key)).map(key => `<div><dt>${inbodyMetricas[key][0]}</dt><dd>${textoMedida(values, key)}</dd></div>`).join('');
-  const historial = inbody.history.slice().reverse().map(reading => `<li><div><b>${reading.date}</b><small>${['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat'].map((key, i) => `${['', 'músculo ', 'grasa '][i]}${textoMedida(reading.values, key)}`).join(' · ')}</small></div><div class="cc-historial-botones">${reading.documentId ? `<button type="button" class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button type="button" class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></div></li>`).join('');
-  return `<section class="cc" id="composicion-corporal"><header class="cc-cabecera"><div><p class="eyebrow">COMPOSICIÓN CORPORAL</p><b>${inbody.source === 'csv' ? escapeHtml(fechaHoraPanama(inbody.testedAt)) : inbody.date}</b><small>${[inbody.device ? `InBody ${escapeHtml(inbody.device.replace(/^InBody\s*/i, ''))}` : 'InBody', persona].filter(Boolean).join(' · ')}</small></div>${tieneMedida(values, 'inBodyScore') ? `<div class="cc-score"><strong>${textoMedida(values, 'inBodyScore')}</strong><small>InBody Score</small></div>` : ''}</header>
-    <p class="cc-nota">${delta ? `Cambios contra la medición del ${previousDate}.` : 'Medición inicial: los cambios y la evolución aparecen con la segunda.'}</p>
+  const historial = inbody.history.slice().reverse().map(reading => `<li><div><b>${fechaMedicion(reading.testedAt)}</b><small>${nombreEquipo(reading.device)} · ${['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat'].map((key, i) => `${['', 'músculo ', 'grasa '][i]}${textoMedida(reading.values, key)}`).join(' · ')}</small></div><div class="cc-historial-botones">${reading.documentId ? `<button type="button" class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button type="button" class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></div></li>`).join('');
+  return `<section class="cc" id="composicion-corporal"><header class="cc-cabecera"><div><p class="eyebrow">COMPOSICIÓN CORPORAL</p><b>${fechaMedicion(inbody.testedAt)}</b><small>${[nombreEquipo(inbody.device), persona].filter(Boolean).join(' · ')}</small></div>${tieneMedida(values, 'inBodyScore') ? `<div class="cc-score"><strong>${textoMedida(values, 'inBodyScore')}</strong><small>InBody Score</small></div>` : ''}</header>
+    <p class="cc-nota">${delta ? `Cambios contra la medición del ${previousDate}${previousDevice !== inbody.device ? ` (${nombreEquipo(previousDevice)})` : ''}.` : 'Medición inicial: los cambios y la evolución aparecen con la segunda.'}</p>
     <div class="cc-grid">${principales}</div>
     ${conRango.length ? `<h3 class="cc-titulo">Dónde está cada valor</h3>${conRango.map(key => filaRangoInbody(key, values, client.sex, edad)).join('')}${faltaSexo ? '<button type="button" class="secondary wide-button" id="completar-sexo">Agregar el sexo al expediente</button>' : ''}` : ''}
     ${equilibrio ? `<h3 class="cc-titulo">Equilibrio y piernas</h3><div class="cc-grid">${equilibrio}</div>` : ''}
-    ${mas ? `<h3 class="cc-titulo">Más datos</h3><dl class="cc-lista">${mas}</dl>` : ''}
+    ${masDatosInbody(values)}
     ${segmentosInbody(values)}
+    ${datosDeOtrasMediciones(inbody)}
     ${evolucionInbody(inbody.history)}
     <h3 class="cc-titulo">Mediciones</h3><ul class="cc-historial">${historial}</ul>
     <p class="inbody-review-note">Referencias generales para adultos; no son un diagnóstico médico.</p>${acciones}</section>`;
@@ -4940,7 +4964,7 @@ async function inbodyTrash(client) {
   try {
     const { assessments } = await api(`/api/clients/${client.id}/body-composition/trash`);
     if (!assessments.length) { lista.innerHTML = '<p class="empty">La papelera está vacía.</p>'; return; }
-    lista.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Medición</th><th>Eliminada</th><th></th></tr></thead><tbody>${assessments.map(row => `<tr><td>${escapeHtml(fechaHoraPanama(row.tested_at))}<br><small>${escapeHtml(row.values?.weightKg !== undefined ? `${cifraCsv(row.values.weightKg)} kg` : '')}</small></td><td><small>${escapeHtml(fechaHoraPanama(row.deleted_at))}</small><br><small>${escapeHtml(row.delete_reason || '')}</small></td><td><button class="secondary session-use" data-restore-inbody="${row.id}">Restaurar</button></td></tr>`).join('')}</tbody></table></div>`;
+    lista.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Medición</th><th>Eliminada</th><th></th></tr></thead><tbody>${assessments.map(row => `<tr><td>${fechaMedicion(row.tested_at)}<br><small>${escapeHtml(row.values?.weightKg !== undefined ? `${cifraCsv(row.values.weightKg)} kg` : '')}</small></td><td><small>${escapeHtml(fechaHoraPanama(row.deleted_at))}</small><br><small>${escapeHtml(row.delete_reason || '')}</small></td><td><button class="secondary session-use" data-restore-inbody="${row.id}">Restaurar</button></td></tr>`).join('')}</tbody></table></div>`;
     lista.querySelectorAll('[data-restore-inbody]').forEach(boton => boton.addEventListener('click', async () => {
       try { await api(`/api/inbody/${boton.dataset.restoreInbody}/restore`, { method: 'POST', body: {} }); await loadData(); renderAll(); bodyCompositionView(client.id); toast('Medición restaurada al historial'); }
       catch (error) { toast(error.message, true); }
@@ -4959,14 +4983,11 @@ const inbodyReviewFields = [
 
 function inbodyReview(client, assessments, pageErrors = [], skippedPages = [], conflicts = []) {
   const box = document.createElement('div');
-  const latestTestedAt = assessments.reduce((latest, item) => String(item.tested_at) > latest ? String(item.tested_at) : latest, '');
   const rows = assessments.map((item, index) => {
-    const reviewValues = { ...item.values };
-    if (String(item.tested_at) !== latestTestedAt) delete reviewValues.inBodyScore;
-    return `<section class="inbody-review-item" data-assessment="${item.id}"><div class="inbody-review-item-head"><b>Medición ${index + 1}</b><label>Fecha<input aria-label="Fecha" data-inbody-date type="date" required value="${fechaHoraPanama(item.tested_at, false).split('-').reverse().join('-')}"></label></div><div class="inbody-review-fields">${inbodyReviewFields.map(([key, label, unit]) => `<label class="inbody-cell"><span>${label}</span><input aria-label="${label}" data-inbody-key="${key}" type="number" step="0.001" value="${reviewValues[key] ?? ''}"><small>${unit}</small></label>`).join('')}</div></section>`;
+    return `<section class="inbody-review-item" data-assessment="${item.id}"><div class="inbody-review-item-head"><b>Medición ${index + 1}</b><label>Fecha<input aria-label="Fecha" data-inbody-date type="date" required value="${fechaHoraPanama(item.tested_at, false).split('-').reverse().join('-')}"></label><label>Hora del reporte (opcional)<input aria-label="Hora del reporte" data-inbody-time type="time" value="${medicionSinHora(item.tested_at) ? '' : new Date(new Date(item.tested_at).getTime() - 5 * 3600000).toISOString().slice(11, 16)}"></label></div><div class="inbody-review-fields">${inbodyReviewFields.map(([key, label, unit]) => `<label class="inbody-cell"><span>${label}</span><input aria-label="${label}" data-inbody-key="${key}" type="number" step="0.001" value="${item.values[key] ?? ''}"><small>${unit}</small></label>`).join('')}</div></section>`;
   }).join('');
   const notes = assessments.flatMap(item => item.review_notes || []);
-  box.innerHTML = `<form id="inbody-review-form"><p class="eyebrow">REVISIÓN DE DATOS</p><h2>Confirmar historial InBody</h2><p class="inbody-review-copy">Compara estos datos con el reporte de ${escapeHtml(client.name)}. Solo corrige una cifra si no coincide; el resto ya fue capturado automáticamente.</p>${notes.length ? `<div class="inbody-warnings"><b>Revisar con atención</b>${[...new Set(notes)].map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}${pageErrors.length ? `<div class="inbody-warnings"><b>Archivos con lectura incompleta</b>${pageErrors.map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}${conflicts.length ? `<div class="inbody-warnings"><b>Ya confirmadas: no se sobrescribieron</b>${conflicts.map(fecha => `<span>${escapeHtml(fechaHoraPanama(fecha))}</span>`).join('')}</div>` : ''}${skippedPages.length ? `<div class="inbody-warnings"><b>Ahorro de IA activado</b><span>${skippedPages.length} página${skippedPages.length > 1 ? 's quedaron' : ' quedó'} guardada${skippedPages.length > 1 ? 's' : ''} sin enviarse a IA porque no contiene métricas comparables.</span></div>` : ''}<div class="inbody-review-list">${rows}</div><p class="inbody-review-note">La confirmación guarda el historial y habilita las comparaciones. No genera diagnósticos médicos.</p><button class="primary wide-button">Confirmar resultados</button></form>`;
+  box.innerHTML = `<form id="inbody-review-form"><p class="eyebrow">REVISIÓN DE DATOS</p><h2>Confirmar historial InBody</h2><p class="inbody-review-copy">Compara estos datos con el reporte de ${escapeHtml(client.name)}. Solo corrige una cifra si no coincide; el resto ya fue capturado automáticamente.</p>${notes.length ? `<div class="inbody-warnings"><b>Revisar con atención</b>${[...new Set(notes)].map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}${pageErrors.length ? `<div class="inbody-warnings"><b>Archivos con lectura incompleta</b>${pageErrors.map(note => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}${conflicts.length ? `<div class="inbody-warnings"><b>Ya confirmadas: no se sobrescribieron</b>${conflicts.map(fecha => `<span>${fechaMedicion(fecha)}</span>`).join('')}</div>` : ''}${skippedPages.length ? `<div class="inbody-warnings"><b>Ahorro de IA activado</b><span>${skippedPages.length} página${skippedPages.length > 1 ? 's quedaron' : ' quedó'} guardada${skippedPages.length > 1 ? 's' : ''} sin enviarse a IA porque no contiene métricas comparables.</span></div>` : ''}<div class="inbody-review-list">${rows}</div><p class="inbody-review-note">La confirmación guarda el historial y habilita las comparaciones. No genera diagnósticos médicos.</p><button class="primary wide-button">Confirmar resultados</button></form>`;
   openModal(box, true);
   document.getElementById('inbody-review-form').addEventListener('submit', async event => {
     event.preventDefault(); const form = event.currentTarget; const button = form.querySelector('button'); button.disabled = true; button.textContent = 'Guardando…';
@@ -4975,7 +4996,8 @@ function inbodyReview(client, assessments, pageErrors = [], skippedPages = [], c
         const original = assessments.find(item => item.id === row.dataset.assessment); const values = { ...original.values };
         row.querySelectorAll('[data-inbody-key]').forEach(input => { if (input.value === '') delete values[input.dataset.inbodyKey]; else values[input.dataset.inbodyKey] = Number(input.value); });
         const date = row.querySelector('[data-inbody-date]').value;
-        const testedAt = new Date(`${date}T12:00:00-05:00`).toISOString();
+        const hora = row.querySelector('[data-inbody-time]').value || '12:00';
+        const testedAt = new Date(`${date}T${hora}:00-05:00`).toISOString();
         await api(`/api/inbody/${original.id}`, { method: 'PATCH', body: { testedAt, values, extractionStatus: 'ready' } });
       }
       await loadData(); renderAll(); bodyCompositionView(client.id); toast('Historial InBody confirmado');

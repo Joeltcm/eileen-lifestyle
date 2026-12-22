@@ -89,7 +89,7 @@ Report-type rules:
 - BODY COMPOSITION HISTORY PAGE: return one measurement for every dated column in the charts. Combine all metric rows that share a date. Do not interpret a header date range as a measurement.
 
 General rules:
-- Convert DD.MM.YY and DD.MM.YYYY dates to ISO 8601. Panama is UTC-05:00; use noon when no exact time is readable.
+- Dates are printed as DD.MM.YY or DD.MM.YYYY. Return testedAt as YYYY-MM-DDTHH:mm with the exact time printed next to the date, without converting it and without any time zone. If no time is printed, return only YYYY-MM-DD.
 - Omit any metric that is not clearly visible. Never infer or guess a number.
 - Use decimal points and preserve negative signs.
 - confidence is an object of 0-to-1 scores by metric; use an empty object when uncertain.
@@ -213,20 +213,22 @@ function numberValue(value: unknown) {
   const parsed = Number(normalized); return Number.isFinite(parsed) ? parsed : null;
 }
 
-function isoDate(value: string) {
-  const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (iso) {
-    const parsed = new Date(`${iso[1]}-${iso[2]}-${iso[3]}T12:00:00-05:00`);
-    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-  }
-  const match = value.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:\D.*)?$/);
-  if (match) {
-    const year = match[3].length === 2 ? `20${match[3]}` : match[3];
-    const parsed = new Date(`${year}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')}T12:00:00-05:00`);
-    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-  }
-  const direct = new Date(value);
-  return Number.isNaN(direct.getTime()) ? null : direct.toISOString();
+// Lee la fecha y la hora tal como las imprime el reporte (hora de Panamá). La
+// zona que agregue el modelo se ignora: el reporte no trae ninguna. Sin hora,
+// quedan las 12:00.
+export function reportDate(value: string) {
+  const iso = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})(.*)$/);
+  const local = iso ? null : value.trim().match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})(\D.*)?$/);
+  if (!iso && !local) return null;
+  const [year, month, day, rest] = iso ? iso.slice(1) : [local![3].length === 2 ? `20${local![3]}` : local![3], local![2].padStart(2, '0'), local![1].padStart(2, '0'), local![4] || ''];
+  const time = rest.match(/^[\s.,T]*(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?\s*([ap])?/i);
+  let hour = time ? Number(time[1]) : 12; const minute = time ? Number(time[2]) : 0;
+  if (time?.[3]) hour = (hour % 12) + (time[3].toLowerCase() === 'p' ? 12 : 0);
+  // 00:00 es lo que pone el modelo cuando no ve la hora.
+  if (hour > 23 || minute > 59 || (hour === 0 && minute === 0)) return reportDate(`${year}-${month}-${day}`);
+  const midnight = new Date(`${year}-${month}-${day}T00:00:00Z`);
+  if (Number.isNaN(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== `${year}-${month}-${day}`) return null;
+  return new Date(midnight.getTime() + ((hour + 5) * 60 + minute) * 60_000).toISOString();
 }
 
 function allowedMetricsForFile(fileName: string) {
@@ -242,7 +244,7 @@ export function validateExtraction(raw: z.infer<typeof extractionSchema>, fileNa
   const validated: ValidatedMeasurement[] = [];
   const allowedMetrics = allowedMetricsForFile(fileName);
   for (const measurement of raw.measurements) {
-    const warnings = [...raw.warnings]; const testedAt = isoDate(measurement.testedAt);
+    const warnings = [...raw.warnings]; const testedAt = reportDate(measurement.testedAt);
     if (!testedAt) { warnings.push(`Fecha no reconocida: ${measurement.testedAt}`); continue; }
     const values: InBodyValues = {}; const confidence: Record<string, number> = {};
     for (const key of metricKeys) {
@@ -255,5 +257,9 @@ export function validateExtraction(raw: z.infer<typeof extractionSchema>, fileNa
     warnings.push(...validateInBodyValues(values, false));
     if (Object.keys(values).length) validated.push({ testedAt, values, confidence, warnings: [...new Set(warnings)] });
   }
+  // En una página de historial el puntaje impreso es el de la última medición:
+  // no se reparte a las demás columnas.
+  const latest = validated.reduce((last, item) => item.testedAt > last ? item.testedAt : last, '');
+  for (const item of validated) if (item.testedAt !== latest) { delete item.values.inBodyScore; delete item.confidence.inBodyScore; }
   return { deviceModel: raw.deviceModel || null, measurements: validated };
 }

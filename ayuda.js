@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v373-datos-de-otros-inbody', version: 373, date: '22-12-2026', title: 'InBody de otros lugares, más completos',
+    items: [
+      { icon: '💪', title: 'Brazos, piernas y agua siguen a la vista', text: 'Si un cliente trajo un InBody más completo y luego se mide en tu H40, su análisis conserva esos datos con la fecha y el equipo que los midió.' },
+      { icon: '🏅', title: 'El InBody Score ya no se pierde', text: 'Al leer varios reportes juntos con IA, cada medición conserva su propio puntaje.' },
+      { icon: '🕒', title: 'Hora del reporte', text: 'La lectura con IA también toma la hora impresa en la hoja. Puedes corregirla antes de confirmar.' }
+    ]
+  },
+  {
     id: '2026-12-22-v372-analisis-corporal', version: 372, date: '22-12-2026', title: 'Análisis de composición corporal',
     items: [
       { icon: '📊', title: 'Todo el análisis en una pantalla', text: 'En Clientes, toca el peso, músculo y grasa de una tarjeta para ver su análisis: valores, rangos, equilibrio, evolución e historial. Al guardar un CSV se abre solo.' },

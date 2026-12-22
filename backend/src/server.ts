@@ -11,6 +11,7 @@ import { config } from './config.js';
 import type { Fragment, TransactionSql } from 'postgres';
 import { sql } from './db.js';
 import { createDownloadUrl, createUploadUrl, deleteObject, downloadObject, storageReady, uploadObject, verifyUpload } from './storage.js';
+import { mergeReadings, saveReadings, type PageReading } from './body-composition/ai-readings.js';
 import { extractInBodyDocument, extractInBodyImage, inbodyAnalysisReady, inbodyAnalysisSetup, prepareInBodyImage, validateExtraction, validateInBodyValues } from './inbody-analysis.js';
 import { cancelSessionInGoogle, registerGoogleCalendarRoutes, removeSessionFromGoogle, syncSessionToGoogle } from './google-calendar.js';
 import { moveSessionInTransaction } from './session-reschedule.js';
@@ -8230,60 +8231,24 @@ app.post('/api/inbody/analyze', { preHandler: requireStaff }, async (request, re
   const cupoInBody = await reservarCupoIA(auth, 'inbody_ai_analysis', '/api/inbody/analyze', { clientId: input.clientId, pages: analysisDocuments.length });
   if (!cupoInBody) return reply.code(429).send({ error: CUPOS_IA.inbody_ai_analysis.mensaje });
 
-  const merged = new Map<string, { documentId: string; deviceModel: string | null; values: Record<string, number>; confidence: Record<string, number>; warnings: string[] }>();
+  const pages: PageReading[] = [];
   const pageErrors: string[] = [];
   for (const document of analysisDocuments) {
     try {
+      const file = await downloadObject(document.object_key);
       const raw = document.content_type === 'application/pdf'
-        ? await (async () => { const file = await downloadObject(document.object_key); return extractInBodyDocument(file.body, document.original_name, document.content_type); })()
-        : await (async () => { const file = await downloadObject(document.object_key); return extractInBodyImage(await prepareInBodyImage(file.body, document.original_name), document.original_name); })();
-      const extracted = validateExtraction(raw, document.original_name);
-      for (const measurement of extracted.measurements) {
-        const current = merged.get(measurement.testedAt);
-        merged.set(measurement.testedAt, {
-          documentId: document.id,
-          deviceModel: extracted.deviceModel || current?.deviceModel || null,
-          values: { ...(current?.values || {}), ...measurement.values },
-          confidence: { ...(current?.confidence || {}), ...measurement.confidence },
-          warnings: [...new Set([...(current?.warnings || []), ...measurement.warnings])]
-        });
-      }
+        ? await extractInBodyDocument(file.body, document.original_name, document.content_type)
+        : await extractInBodyImage(await prepareInBodyImage(file.body, document.original_name), document.original_name);
+      pages.push({ documentId: document.id, ...validateExtraction(raw, document.original_name) });
     } catch (error) {
       request.log.warn({ err: error, documentId: document.id }, 'Falló la extracción del reporte InBody');
       pageErrors.push(`${document.original_name}: ${(error as Error).message}`);
     }
   }
-  if (!merged.size) { await liberarCupoIA(cupoInBody); return reply.code(422).send({ error: pageErrors[0] || 'No se encontraron métricas InBody en los archivos' }); }
-  for (const measurement of merged.values()) {
-    measurement.warnings = [...new Set([...measurement.warnings, ...validateInBodyValues(measurement.values)])];
-  }
-
-  // Una medición ya confirmada NO se sobrescribe con lo que lea la IA: la fecha
-  // se devuelve en `conflicts` para que Eileen decida. Las que siguen en revisión sí se actualizan.
-  const conflicts: string[] = [];
-  const assessments = await sql.begin(async transaction => {
-    const saved = [];
-    for (const [testedAt, measurement] of [...merged.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      const [confirmada] = await transaction`
-        SELECT 1 FROM inbody_assessments
-        WHERE client_id = ${input.clientId} AND tested_at = ${testedAt} AND deleted_at IS NULL AND extraction_status = 'ready'`;
-      if (confirmada) { conflicts.push(testedAt); continue; }
-      const [assessment] = await transaction`
-        INSERT INTO inbody_assessments (client_id, document_id, device_model, tested_at, values, confidence, extraction_status, review_notes)
-        VALUES (${input.clientId}, ${measurement.documentId}, ${measurement.deviceModel}, ${testedAt}, ${transaction.json(measurement.values)}, ${transaction.json(measurement.confidence)}, 'review', ${transaction.json(measurement.warnings)})
-        ON CONFLICT (client_id, tested_at) WHERE deleted_at IS NULL DO UPDATE SET
-          document_id = EXCLUDED.document_id,
-          device_model = COALESCE(EXCLUDED.device_model, inbody_assessments.device_model),
-          values = EXCLUDED.values,
-          confidence = EXCLUDED.confidence,
-          extraction_status = 'review',
-          review_notes = EXCLUDED.review_notes
-        RETURNING *
-      `;
-      saved.push(assessment);
-    }
-    return saved;
-  });
+  const readings = mergeReadings(pages);
+  if (!readings.length) { await liberarCupoIA(cupoInBody); return reply.code(422).send({ error: pageErrors[0] || 'No se encontraron métricas InBody en los archivos' }); }
+  for (const reading of readings) reading.warnings = [...new Set([...reading.warnings, ...validateInBodyValues(reading.values)])];
+  const { assessments, conflicts } = await sql.begin(transaction => saveReadings(transaction, input.clientId, readings));
   return { assessments, pageErrors, skippedPages, conflicts, requiresReview: true };
 });
 
