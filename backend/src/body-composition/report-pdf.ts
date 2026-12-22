@@ -3,7 +3,7 @@
 import { brandHeader, colors, ensureSpace, pdfBuffer } from '../billing-reports.js';
 import { fechaDmy } from '../panama-date.js';
 import { withoutTime } from './ai-readings.js';
-import { changeOf, classify, doubtfulHeight, extraKeys, has, metrics, rangeKeys, segments, show, type Sex, type Tone, type Values } from './metrics.js';
+import { changeOf, classify, doubtfulHeight, extraKeys, has, inUnit, metrics, rangeKeys, segments, show, weightText, type Sex, type Tone, type Values, type WeightUnit } from './metrics.js';
 
 export type ReportReading = { testedAt: string; device: string; values: Values };
 export type ReportSnapshot = { client: string; trainer: string; sex: Sex; heightCm: number | null; birthDate: string | null; readings: ReportReading[] };
@@ -106,7 +106,7 @@ function segmentBars(document: PDFKit.PDFDocument, values: Values) {
       if (!has(values, `${key}${suffix}`)) continue;
       const top2 = top + line * 10; const value = Number(values[`${key}${suffix}`]); const most = Math.max(...rows.map(([, other]) => Number(values[`${other}${suffix}`]) || 0), 0.1);
       document.roundedRect(x, top2 + 1, w, 6, 3).fill('#e9e3e7'); document.roundedRect(x, top2 + 1, Math.max(6, value / most * w), 6, 3).fill(color);
-      document.font('Helvetica-Bold').fontSize(8).fillColor(text).text(`${value.toFixed(2)} kg`, x + w + 6, top2, { width: 48, align: 'right', lineBreak: false });
+      document.font('Helvetica-Bold').fontSize(8).fillColor(text).text(weightText(value, 2), x + w + 6, top2, { width: 48, align: 'right', lineBreak: false });
       const share = suffix === 'FatKg' ? ['FatPercent', '% del estándar'] : has(values, `${key}LeanPercentIdeal`) ? ['LeanPercentIdeal', '% del ideal'] : ['LeanPercentCurrent', '% del peso actual'];
       if (has(values, `${key}${share[0]}`)) document.font('Helvetica').fillColor(colors.muted).text(`${Number(values[`${key}${share[0]}`]).toFixed(0)}${share[1]}`, x + w + 62, top2, { lineBreak: false });
     }
@@ -172,13 +172,13 @@ function historyTable(document: PDFKit.PDFDocument, readings: ReportReading[], s
   document.y += 4;
 }
 
-export function bodyCompositionPdf(snapshot: ReportSnapshot, notes: ReportNotes, issuedAt: Date) {
+export function bodyCompositionPdf(snapshot: ReportSnapshot, notes: ReportNotes, issuedAt: Date, unit: WeightUnit = 'kg') {
   const { sex } = snapshot; const readings = snapshot.readings.map(reading => (doubtfulHeight(reading.values) ? { ...reading, values: { ...reading.values, heightCm: null } } : reading)); const current = readings[readings.length - 1]; const { values } = current; const age = ageOn(snapshot.birthDate, current.testedAt);
   // La del expediente; si falta, la última que haya leído un InBody.
   const height = snapshot.heightCm ?? readings.slice().reverse().find(reading => has(reading.values, 'heightCm'))?.values.heightCm;
   // Se compara contra otro día: dos mediciones seguidas sólo muestran la variación de la balanza.
   const dayOf = (reading: ReportReading) => fechaDmy(new Date(reading.testedAt)); const before = readings.slice().reverse().find(reading => dayOf(reading) !== dayOf(current));
-  return pdfBuffer(document => {
+  return pdfBuffer(document => inUnit(unit, () => {
     brandHeader(document, TITLE, `Medición del ${when(current.testedAt)} · ${device(current.device)}`);
     const person = [sex ? (sex === 'female' ? 'Mujer' : 'Hombre') : '', age === null ? '' : `${age} ${age === 1 ? 'año' : 'años'}`, height ? `${Number(height)} cm` : ''].filter(Boolean).join(' · ');
     const top = document.y; const previous = before?.values; const reader = { sex, age };
@@ -229,5 +229,5 @@ export function bodyCompositionPdf(snapshot: ReportSnapshot, notes: ReportNotes,
     if (notes.nextEvaluation) heading(document, 'Próxima evaluación', 0, fechaDmy(notes.nextEvaluation));
     ensureSpace(document, 24, TITLE);
     document.font('Helvetica').fontSize(7.5).fillColor(colors.muted).text(`Mediciones: ${device(current.device)}. Emitido el ${fechaDmy(issuedAt)}. Referencias generales para adultos; este informe no es un diagnóstico médico.`, LEFT, document.y + 6, { width: WIDTH });
-  }, issuedAt);
+  }), issuedAt);
 }

@@ -22,7 +22,18 @@ export const rangeKeys = ['percentBodyFat', 'bmi', 'visceralFatLevel', 'waistHip
 export const direction: Record<string, number> = { skeletalMuscleMassKg: 1, softLeanMassKg: 1, fatFreeMassKg: 1, inBodyScore: 1, percentBodyFat: -1, bodyFatMassKg: -1, visceralFatLevel: -1, waistHipRatio: -1, ecwRatio: -1 };
 
 export const has = (values: Values, key: string) => values[key] !== null && values[key] !== undefined && values[key] !== '' && Number.isFinite(Number(values[key]));
-export const show = (values: Values, key: string) => (has(values, key) ? `${Number(values[key]).toFixed(metrics[key][2])}${metrics[key][1]}` : '-');
+export type WeightUnit = 'kg' | 'lb';
+// Todo se guarda en kilogramos; la unidad sólo cambia lo que se escribe. Dibujar
+// es síncrono, así que basta con fijarla mientras dura el dibujo.
+let weightUnit: WeightUnit = 'kg';
+export function inUnit<T>(unit: WeightUnit, draw: () => T): T {
+  const before = weightUnit; weightUnit = unit;
+  try { return draw(); } finally { weightUnit = before; }
+}
+const LB_PER_KG = 2.20462262;
+export const weightText = (kg: number, digits: number) => `${(weightUnit === 'lb' ? kg * LB_PER_KG : kg).toFixed(digits)} ${weightUnit}`;
+const withUnit = (key: string, value: number) => { const [, unit, digits] = metrics[key]; return unit === ' kg' ? weightText(value, digits) : `${value.toFixed(digits)}${unit}`; };
+export const show = (values: Values, key: string) => (has(values, key) ? withUnit(key, Number(values[key])) : '-');
 
 // El peso y el IMC dicen con qué estatura midió la balanza; si la leída del
 // reporte difiere más de 1 cm (suele pasar con pies y pulgadas), se devuelve esa.
@@ -57,5 +68,5 @@ export function classify(key: string, value: number, sex: Sex, age: number | nul
 export function changeOf(key: string, now: Values, before: Values | undefined): { value: number; tone: Tone; text: string } | null {
   if (!before || !has(now, key) || !has(before, key)) return null;
   const [, unit, digits] = metrics[key]; const value = Number((Number(now[key]) - Number(before[key])).toFixed(digits)); const way = direction[key] || 0;
-  return { value, tone: !value || !way ? 'neutral' : (value > 0) === (way > 0) ? 'good' : 'bad', text: value ? `${value > 0 ? '+' : '-'}${Math.abs(value).toFixed(digits)}${unit === '%' ? ' pp' : unit}` : 'sin cambio' };
+  return { value, tone: !value || !way ? 'neutral' : (value > 0) === (way > 0) ? 'good' : 'bad', text: value ? `${value > 0 ? '+' : '-'}${unit === '%' ? `${Math.abs(value).toFixed(digits)} pp` : withUnit(key, Math.abs(value))}` : 'sin cambio' };
 }

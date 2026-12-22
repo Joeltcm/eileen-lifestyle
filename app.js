@@ -1,4 +1,4 @@
-const APP_VERSION = '379';
+const APP_VERSION = '380';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -494,7 +494,7 @@ async function loadData() {
     const latest = history.at(-1);
     const inbodyReviews = clientAssessments.filter(item => item.extraction_status === 'review');
     const serviceMode = client.service_mode || 'standard';
-    return { id: client.id, name: client.full_name, cicloClases: client.ciclo_clases || null, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', sex: client.sex || '', heightCm: client.height_cm == null ? '' : Number(client.height_cm), inbodyEveryWeeks: client.inbody_every_weeks || '', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
+    return { id: client.id, name: client.full_name, cicloClases: client.ciclo_clases || null, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', sex: client.sex || '', heightCm: client.height_cm == null ? '' : Number(client.height_cm), inbodyEveryWeeks: client.inbody_every_weeks || '', weightUnit: client.weight_unit || 'kg', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
   });
   data.invoices = invoices.map(item => ({ id: item.id, clientId: item.client_id, client: item.full_name, billedForSpecified: Boolean(item.auto_generated && item.billed_for_client_id != null), billedForClientId: item.billed_for_client_id || item.client_id, billedFor: item.billed_for_name || item.full_name, packageId: item.package_id || null, coverageApplied: Number(item.coverage_applied || 0), lineItems: Array.isArray(item.line_items) ? item.line_items : [], concept: item.concept, amount: Number(item.amount), paidAmount: Number(item.paid_amount || 0), balance: Number(item.balance_amount ?? (item.source_system ? item.balance : item.status === 'pending' ? item.amount : 0)), due: dateOnly(item.due_on), issued: dateOnly(item.issued_on || item.due_on), billingPeriod: item.billing_period ? dateOnly(item.billing_period) : dateOnly(item.due_on), paidOn: item.confirmed_at ? String(item.confirmed_at).slice(0, 10) : '', method: item.payment_method || 'pending', reference: item.payment_reference, status: item.status, source: item.source_system || 'eileen', invoiceNumber: item.invoice_number || '', externalStatus: item.external_status || '', autoGenerated: item.auto_generated || false, creditInvoice: Boolean(item.credit_invoice), coverageStart: item.coverage_start ? dateOnly(item.coverage_start) : '' }));
   data.sessions = sessions.map(sessionFromApi);
@@ -654,9 +654,9 @@ function renderDashboard() {
   document.getElementById('progress-list').innerHTML = monitored.length ? monitored.map(client => {
     const history = client.inbody.history;
     const previous = anteriorInbody(history) || client.inbody;
-    const muscleDelta = (client.inbody.smm - previous.smm).toFixed(1);
-    const fatDelta = (client.inbody.fat - previous.fat).toFixed(1);
-    return `<div class="progress-item"><span class="initials">${escapeHtml(initials(client.name))}</span><div><b>${escapeHtml(client.name)}</b><small>${escapeHtml(client.goal)} · InBody ${client.inbody.date}</small></div><span class="delta ${Number(fatDelta) > 0 ? 'warn' : ''}">Músculo ${muscleDelta > 0 ? '+' : ''}${muscleDelta} kg<br>Grasa ${fatDelta > 0 ? '+' : ''}${fatDelta} kg</span></div>`;
+    const fatDelta = Number((client.inbody.fat - previous.fat).toFixed(1));
+    const cambio = delta => conUnidad(client.weightUnit, () => `${delta > 0 ? '+' : ''}${textoPeso(delta)}`);
+    return `<div class="progress-item"><span class="initials">${escapeHtml(initials(client.name))}</span><div><b>${escapeHtml(client.name)}</b><small>${escapeHtml(client.goal)} · InBody ${client.inbody.date}</small></div><span class="delta ${fatDelta > 0 ? 'warn' : ''}">Músculo ${cambio(Number((client.inbody.smm - previous.smm).toFixed(1)))}<br>Grasa ${cambio(fatDelta)}</span></div>`;
   }).join('') : '<p class="empty">Aún no hay evaluaciones InBody.</p>';
   const todaySessions = data.sessions.filter(session => !session.dePrueba && session.date === dateKey(today)).sort((a, b) => a.time.localeCompare(b.time));
   document.getElementById('today-sessions').innerHTML = todaySessions.length ? todaySessions.map(session => `<div class="agenda-item"><span class="agenda-time">${session.time}</span><div><b>${escapeHtml(session.client)}</b><span>${escapeHtml(session.routine)} · ${escapeHtml(session.mode.toLowerCase())}</span></div><span class="session-state ${estadoSesion(session)}">${sessionStateLabel(session)}</span></div>`).join('') : '<p class="empty">No hay sesiones para hoy.</p>';
@@ -720,7 +720,7 @@ function renderClients(filter = '') {
       : client.billingModel === 'single'
       ? `<span class="commercial-label single-label">Sesión suelta</span><b>${escapeHtml(client.planName || 'Sesiones individuales')} · ${money.format(client.plan)}</b><small>Por sesión, sin corte mensual</small>`
       : `<span class="commercial-label">Mensualidad</span><b>${escapeHtml(client.planName || 'Mensualidad')} · ${money.format(client.plan)}</b><small>${client.catalogPlan != null && Math.abs(client.plan - client.catalogPlan) > 0.009 ? `Precio propio · catálogo ${money.format(client.catalogPlan)} · ` : ''}${client.cicloClases ? `${textoClasesDelCiclo(client.cicloClases)} · ` : ''}Corte día ${client.cutoffDay}</small>`;
-    return `<article class="client-card"><header><span class="initials">${escapeHtml(initials(client.name))}</span><div><h3>${escapeHtml(client.name)}</h3><small>${escapeHtml(client.goal)}</small></div><span class="status estado-${client.statusRaw}">${client.status}</span></header><p>${client.inbody ? `Último InBody: ${client.inbody.date}${client.inbodyEveryWeeks ? ` · ${proximoInbody(client).texto}` : ''}` : 'Aún no se ha cargado un InBody.'}${client.portalActive ? ' · Portal activo' : ''}</p>${etiquetaViaje(client.id)}<div class="commercial-summary">${commercial}</div>${alertaCredito}${client.serviceMode !== 'demo' ? movimientosDelCiclo(client) : ''}${client.inbody ? `<button type="button" class="mini-data mini-data-boton" data-composicion="${client.id}" aria-label="Ver composición corporal de ${escapeHtml(client.name)}"><span><b>${textoMedida(client.inbody.values, 'weightKg')}</b><span>Peso</span></span><span><b>${textoMedida(client.inbody.values, 'skeletalMuscleMassKg')}</b><span>Músculo</span></span><span><b>${textoMedida(client.inbody.values, 'percentBodyFat')}</b><span>Grasa</span></span><em>Ver análisis ›</em></button>` : '<div class="mini-data"><div><b>—</b><span>Evaluación pendiente</span></div></div>'}<div class="client-actions"><button class="secondary" data-client="${client.id}">Ver expediente</button><button class="secondary" data-edit-client="${client.id}">Editar</button><button class="secondary" data-inbody="${client.id}">+ InBody</button></div></article>`;
+    return `<article class="client-card"><header><span class="initials">${escapeHtml(initials(client.name))}</span><div><h3>${escapeHtml(client.name)}</h3><small>${escapeHtml(client.goal)}</small></div><span class="status estado-${client.statusRaw}">${client.status}</span></header><p>${client.inbody ? `Último InBody: ${client.inbody.date}${client.inbodyEveryWeeks ? ` · ${proximoInbody(client).texto}` : ''}` : 'Aún no se ha cargado un InBody.'}${client.portalActive ? ' · Portal activo' : ''}</p>${etiquetaViaje(client.id)}<div class="commercial-summary">${commercial}</div>${alertaCredito}${client.serviceMode !== 'demo' ? movimientosDelCiclo(client) : ''}${client.inbody ? `<button type="button" class="mini-data mini-data-boton" data-composicion="${client.id}" aria-label="Ver composición corporal de ${escapeHtml(client.name)}"><span><b>${conUnidad(client.weightUnit, () => textoMedida(client.inbody.values, 'weightKg'))}</b><span>Peso</span></span><span><b>${conUnidad(client.weightUnit, () => textoMedida(client.inbody.values, 'skeletalMuscleMassKg'))}</b><span>Músculo</span></span><span><b>${textoMedida(client.inbody.values, 'percentBodyFat')}</b><span>Grasa</span></span><em>Ver análisis ›</em></button>` : '<div class="mini-data"><div><b>—</b><span>Evaluación pendiente</span></div></div>'}<div class="client-actions"><button class="secondary" data-client="${client.id}">Ver expediente</button><button class="secondary" data-edit-client="${client.id}">Editar</button><button class="secondary" data-inbody="${client.id}">+ InBody</button></div></article>`;
   };
 
   const grupos = ESTADOS_CLIENTE
@@ -3685,7 +3685,14 @@ function escalaInbody(key, sexo) {
 }
 const inbodyConEscala = ['percentBodyFat', 'bmi', 'visceralFatLevel', 'waistHipRatio'];
 const tieneMedida = (values, key) => values?.[key] !== null && values?.[key] !== undefined && values[key] !== '' && Number.isFinite(Number(values[key]));
-const textoMedida = (values, key) => { const [, unidad, decimales] = inbodyMetricas[key]; return tieneMedida(values, key) ? `${Number(values[key]).toFixed(decimales)}${unidad}` : '—'; };
+// Todo se guarda en kilogramos; la unidad del cliente sólo cambia lo que se lee.
+// Pintar es síncrono: basta con fijarla mientras se arma el texto.
+const LIBRAS_POR_KG = 2.20462262; let unidadPeso = 'kg';
+function conUnidad(unidad, pintar) { const antes = unidadPeso; unidadPeso = unidad === 'lb' ? 'lb' : 'kg'; try { return pintar(); } finally { unidadPeso = antes; } }
+const textoPeso = (kg, decimales = 1) => `${(unidadPeso === 'lb' ? kg * LIBRAS_POR_KG : kg).toFixed(decimales)} ${unidadPeso}`;
+const conSuUnidad = (key, valor) => { const [, unidad, decimales] = inbodyMetricas[key]; return unidad === ' kg' ? textoPeso(valor, decimales) : `${valor.toFixed(decimales)}${unidad}`; };
+const textoMedida = (values, key) => (tieneMedida(values, key) ? conSuUnidad(key, Number(values[key])) : '—');
+const selectorUnidad = unidad => `<div class="cc-unidad"><span>Ver los pesos en</span><div role="group" aria-label="Unidad de peso">${[['kg', 'kg'], ['lb', 'lb']].map(([valor, texto]) => `<button type="button" data-unidad="${valor}" aria-pressed="${valor === (unidad || 'kg')}">${texto}</button>`).join('')}</div></div>`;
 
 function edadEnFecha(nacimiento, fechaDmy) {
   if (!nacimiento || !fechaDmy) return null;
@@ -3706,7 +3713,7 @@ function cambioInbody(key, ahora, antes) {
   if (!tieneMedida(ahora, key) || !tieneMedida(antes, key)) return null;
   const [, unidad, decimales] = inbodyMetricas[key]; const valor = Number((Number(ahora[key]) - Number(antes[key])).toFixed(decimales));
   const direccion = inbodyDireccion[key] || 0;
-  return { valor, tono: !valor || !direccion ? 'neutral' : (valor > 0) === (direccion > 0) ? 'good' : 'bad', texto: valor ? `${valor > 0 ? '▲ +' : '▼ -'}${Math.abs(valor).toFixed(decimales)}${unidad === '%' ? ' pp' : unidad}` : 'sin cambio' };
+  return { valor, tono: !valor || !direccion ? 'neutral' : (valor > 0) === (direccion > 0) ? 'good' : 'bad', texto: valor ? `${valor > 0 ? '▲ +' : '▼ -'}${unidad === '%' ? `${Math.abs(valor).toFixed(decimales)} pp` : conSuUnidad(key, Math.abs(valor))}` : 'sin cambio' };
 }
 const chipCambio = cambio => (cambio ? `<span class="cc-cambio ${cambio.tono}">${cambio.texto}</span>` : '');
 const tarjetaInbody = (key, values, antes) => (tieneMedida(values, key) ? `<article class="cc-dato"><span>${inbodyMetricas[key][0]}</span><strong>${textoMedida(values, key)}</strong>${chipCambio(cambioInbody(key, values, antes))}</article>` : '');
@@ -3736,7 +3743,7 @@ function segmentosInbody(values) {
   const tope = sufijo => Math.max(...filas.map(([, key]) => Number(values[`${key}${sufijo}`]) || 0), 0.1);
   const topes = { LeanKg: tope('LeanKg'), FatKg: tope('FatKg') };
   const barra = (key, sufijo, clase, nombre, detalle) => (tieneMedida(values, `${key}${sufijo}`)
-    ? `<div class="cc-seg-linea ${clase}"><div class="cc-seg-pista" role="img" aria-label="${nombre}"><i style="width:${(Number(values[`${key}${sufijo}`]) / topes[sufijo] * 100).toFixed(1)}%"></i></div><b>${Number(values[`${key}${sufijo}`]).toFixed(2)} kg</b>${detalle ? `<small>${detalle}</small>` : ''}</div>` : '');
+    ? `<div class="cc-seg-linea ${clase}"><div class="cc-seg-pista" role="img" aria-label="${nombre}"><i style="width:${(Number(values[`${key}${sufijo}`]) / topes[sufijo] * 100).toFixed(1)}%"></i></div><b>${textoPeso(Number(values[`${key}${sufijo}`]), 2)}</b>${detalle ? `<small>${detalle}</small>` : ''}</div>` : '');
   const parte = (key, sufijo, texto) => (tieneMedida(values, `${key}${sufijo}`) ? texto.replace('#', Number(values[`${key}${sufijo}`]).toFixed(0)) : '');
   return `<h3 class="cc-titulo">Análisis por segmento</h3><div class="cc-segmentos"><p class="cc-leyenda"><span class="magra">Músculo</span><span class="grasa">Grasa</span></p>${filas.map(([nombre, key]) => `<div class="cc-segmento"><b>${nombre}${tieneMedida(values, `${key}EcwRatio`) ? `<small>ECW ${Number(values[`${key}EcwRatio`]).toFixed(3)}</small>` : ''}</b><div>${barra(key, 'LeanKg', 'magra', 'Músculo', parte(key, 'LeanPercentIdeal', '#% del ideal') || parte(key, 'LeanPercentCurrent', '#% del peso actual'))}${barra(key, 'FatKg', 'grasa', 'Grasa', parte(key, 'FatPercent', '#% del estándar'))}</div></div>`).join('')}</div>`;
 }
@@ -3814,7 +3821,8 @@ function avisosInbody(clientes) {
 const historialInbody = lista => lista.map(item => ({ id: item.id, documentId: item.document_id || null, date: fechaHoraPanama(item.tested_at, false), testedAt: item.tested_at, source: item.source, device: item.device_model || '', smm: Number(item.values?.skeletalMuscleMassKg), fat: Number(item.values?.bodyFatMassKg), values: sinEstaturaDudosa(item.values || {}) }));
 
 // El mismo panel para Eileen y para el portal del cliente.
-function panelInbody(client, history, portal = false) {
+const panelInbody = (client, history, portal = false) => conUnidad(client.weightUnit, () => armarPanelInbody(client, history, portal));
+function armarPanelInbody(client, history, portal) {
   const actual = history.at(-1); const anterior = anteriorInbody(history); const { values } = actual; const { sex } = client; const edad = edadEnFecha(client.birthDate, actual.date);
   // La del expediente; si falta, la última que haya leído un InBody.
   const estatura = client.heightCm || history.findLast(reading => tieneMedida(reading.values, 'heightCm'))?.values.heightCm;
@@ -3826,6 +3834,7 @@ function panelInbody(client, history, portal = false) {
     + (tieneMedida(values, 'legMuscleLevel') ? `<article class="cc-dato"><span>Músculo de piernas</span><strong class="cc-texto">Nivel ${Number(values.legMuscleLevel)}</strong></article>` : '');
   return `<header class="cc-cabecera"><div><p class="eyebrow">ÚLTIMA MEDICIÓN</p><b>${fechaMedicion(actual.testedAt)}</b><small>${[nombreEquipo(actual.device), persona].filter(Boolean).join(' · ')}</small></div>${tieneMedida(values, 'inBodyScore') ? `<div class="cc-score"><strong>${textoMedida(values, 'inBodyScore')}</strong><small>InBody Score</small></div>` : ''}</header>
     <p class="cc-nota">${anterior ? `Cambios contra la medición del ${anterior.date}${anterior.device !== actual.device ? ` (${nombreEquipo(anterior.device)})` : ''}. Verde, mejora; rojo, retrocede.` : history.length > 1 ? 'Todas las mediciones son del mismo día: los cambios aparecen con la de otro día.' : 'Medición inicial: los cambios y la evolución aparecen con la segunda.'}</p>
+    ${selectorUnidad(client.weightUnit)}
     <h3 class="cc-titulo">Composición corporal</h3><div class="cc-grid cc-tres">${inbodyPrincipales.map(key => tarjetaInbody(key, values, anterior?.values)).join('')}</div>
     ${indicadores ? `<h3 class="cc-titulo">Indicadores</h3><div class="cc-indicadores">${indicadores}</div>${faltaSexo ? '<button type="button" class="secondary wide-button" id="completar-sexo">Agregar el sexo al expediente</button>' : ''}` : ''}
     ${equilibrio ? `<h3 class="cc-titulo">Equilibrio y piernas</h3><div class="cc-grid">${equilibrio}</div>` : ''}
@@ -3841,7 +3850,7 @@ function bodyCompositionSection(client) {
   if (!inbody) return `<section class="cc" id="composicion-corporal"><p class="eyebrow">COMPOSICIÓN CORPORAL</p><p class="empty">Aún no se ha confirmado una evaluación InBody.</p>${acciones}</section>`;
   const proximo = proximoInbody(client);
   const frecuencia = `<button type="button" class="cc-frecuencia${proximo?.faltan < 0 ? ' vencido' : ''}" id="definir-frecuencia"><span><b>${proximo ? proximo.texto : 'Próximo InBody sin definir'}</b><small>${proximo ? frecuenciasInbody[client.inbodyEveryWeeks] || `Cada ${client.inbodyEveryWeeks} semanas` : 'Elige cada cuánto le toca medirse.'}</small></span><em>${proximo ? 'Cambiar' : 'Definir'}</em></button>`;
-  const historial = inbody.history.slice().reverse().map(reading => `<li><div><b>${fechaMedicion(reading.testedAt)}</b><small>${nombreEquipo(reading.device)} · ${['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat'].map((key, i) => `${['', 'músculo ', 'grasa '][i]}${textoMedida(reading.values, key)}`).join(' · ')}</small></div><div class="cc-historial-botones">${reading.documentId ? `<button type="button" class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button type="button" class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></div></li>`).join('');
+  const historial = conUnidad(client.weightUnit, () => inbody.history.slice().reverse().map(reading => `<li><div><b>${fechaMedicion(reading.testedAt)}</b><small>${nombreEquipo(reading.device)} · ${['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat'].map((key, i) => `${['', 'músculo ', 'grasa '][i]}${textoMedida(reading.values, key)}`).join(' · ')}</small></div><div class="cc-historial-botones">${reading.documentId ? `<button type="button" class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button type="button" class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></div></li>`).join(''));
   return `<section class="cc" id="composicion-corporal">${frecuencia}${panelInbody(client, inbody.history)}
     <h3 class="cc-titulo">Informes</h3><div id="cc-informes"><p class="empty">Cargando informes…</p></div>
     <h3 class="cc-titulo">Mediciones</h3><ul class="cc-historial">${historial}</ul>
@@ -3890,6 +3899,13 @@ function wireBodyComposition(box, client) {
   accion('open-inbody-trash', () => inbodyTrash(client));
   accion('review-inbody', () => inbodyReview(client, client.inbodyReviews));
   const completar = campo => () => { editClient(client, () => bodyCompositionView(client.id)); document.querySelector(`#edit-client-form [name="${campo}"]`)?.focus(); };
+  // Se repinta sólo la sección, sin perder el lugar en el expediente.
+  box.querySelectorAll('[data-unidad]').forEach(boton => boton.addEventListener('click', async () => {
+    try {
+      client.weightUnit = (await api(`/api/clients/${client.id}/weight-unit`, { method: 'PUT', body: { unit: boton.dataset.unidad } })).weight_unit;
+      box.querySelector('#composicion-corporal').outerHTML = bodyCompositionSection(client); wireBodyComposition(box, client); renderDashboard(); renderClients();
+    } catch (error) { toast(error.message, true); }
+  }));
   accion('completar-sexo', completar('sex')); accion('definir-frecuencia', completar('inbodyEveryWeeks'));
 }
 // Acceso directo: desde la tarjeta y después de guardar, sin recorrer el expediente.
@@ -4449,7 +4465,7 @@ function photosSection(target, client) {
     target.innerHTML = `${photos.length ? `<div class="photo-grid">${photos.map(photo => {
       const near = photo.nearest_inbody;
       const linked = near
-        ? `<small>InBody ${fechaHoraPanama(near.testedAt, false)} · ${near.daysApart === 0 ? 'mismo día' : `${near.daysApart} día${near.daysApart === 1 ? '' : 's'} de diferencia`}${Number.isFinite(Number(near.values?.weightKg)) ? ` · ${Number(near.values.weightKg)} kg` : ''}${Number.isFinite(Number(near.values?.percentBodyFat)) ? ` · ${Number(near.values.percentBodyFat)}% grasa` : ''}</small>`
+        ? `<small>InBody ${fechaHoraPanama(near.testedAt, false)} · ${near.daysApart === 0 ? 'mismo día' : `${near.daysApart} día${near.daysApart === 1 ? '' : 's'} de diferencia`}${Number.isFinite(Number(near.values?.weightKg)) ? ` · ${conUnidad(client.weightUnit, () => textoPeso(Number(near.values.weightKg)))}` : ''}${Number.isFinite(Number(near.values?.percentBodyFat)) ? ` · ${Number(near.values.percentBodyFat)}% grasa` : ''}</small>`
         : '<small>Sin InBody con el cual comparar</small>';
       return `<figure class="photo-card">${photo.viewUrl ? `<img src="${escapeHtml(photo.viewUrl)}" alt="Foto de progreso del ${fechaCorta(photo.taken_on)}" loading="lazy" />` : '<div class="photo-missing">Archivo no disponible</div>'}
         <figcaption><b>${fechaCorta(photo.taken_on)}</b><span>${poseLabels[photo.pose]}</span>${linked}${photo.notes ? `<small>${escapeHtml(photo.notes)}</small>` : ''}
@@ -6401,7 +6417,7 @@ function renderPortalCalendar(ownSessions) {
 
 const portalWeightValue = (entry, unit = portalWeightUnit) => {
   const kg = Number(entry.weight_kg);
-  return Number.isFinite(kg) ? (unit === 'lb' ? kg * 2.20462262 : kg) : null;
+  return Number.isFinite(kg) ? (unit === 'lb' ? kg * LIBRAS_POR_KG : kg) : null;
 };
 const portalWeightLabel = (entry, unit = portalWeightUnit) => {
   const value = portalWeightValue(entry, unit);
@@ -6416,7 +6432,7 @@ function portalWeightLineChart(entries) {
   const x = index => pad + (index * (width - pad * 2) / Math.max(1, points.length - 1));
   const y = value => height - pad - ((value - min) / span) * (height - pad * 2);
   const line = points.map((item, index) => `${x(index).toFixed(1)},${y(portalWeightValue(item)).toFixed(1)}`).join(' ');
-  const dots = points.map((item, index) => `<circle cx="${x(index).toFixed(1)}" cy="${y(portalWeightValue(item)).toFixed(1)}" r="4" fill="#b86e8d"><title>${String(item.measured_at).slice(0, 10)} · ${portalWeightLabel(item)}</title></circle>`).join('');
+  const dots = points.map((item, index) => `<circle cx="${x(index).toFixed(1)}" cy="${y(portalWeightValue(item)).toFixed(1)}" r="4" fill="#b86e8d"><title>${fechaHoraPanama(item.measured_at, false)} · ${portalWeightLabel(item)}</title></circle>`).join('');
   const labels = points.map((item, index) => index === 0 || index === points.length - 1 ? `<text x="${x(index).toFixed(1)}" y="${height - 7}" text-anchor="middle">${String(item.measured_at).slice(5, 10)}</text>` : '').join('');
   return `<svg class="portal-weight-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Evolución de peso en ${portalWeightUnit}"><line x1="${pad}" y1="${pad}" x2="${pad}" y2="${height - pad}"/><line x1="${pad}" y1="${height - pad}" x2="${width - pad}" y2="${height - pad}"/><polyline points="${line}" fill="none" stroke="#b86e8d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>${dots}${labels}</svg>`;
 }
@@ -6461,15 +6477,21 @@ function portalAttendanceReport(sessions = portalPeriodSessions()) {
   }).join('');
   return `<section class="portal-report-section"><div class="card-head"><div><h3>Asistencia y cancelaciones</h3><p>${period.label} · ${fechaCorta(period.labelFrom || period.from)} al ${fechaCorta(period.to)}</p></div><span class="portal-report-period"><b>${completed}/${denominator || 0} · ${percent}% cumplimiento</b><small>${cancelled}/${denominator || 0} · ${cancelledPercent}% cancelaciones</small></span></div><div class="portal-report-stats"><article><strong>${completed}</strong><span>Asistencias</span></article><article><strong>${cancelled}</strong><span>Cancelaciones cliente</span></article><article><strong>${reprogrammed}</strong><span>Reprogramadas</span></article><article><strong>${pending}</strong><span>Pendientes</span></article></div><div class="table-wrap"><table class="stack-mobile portal-attendance-table"><thead><tr><th>Fecha</th><th>Hora</th><th>Sesión</th><th>Estado</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="empty">Todavía no hay sesiones registradas en este período.</td></tr>'}</tbody></table></div></section>`;
 }
+// Una sola preferencia para todo su portal, también para el PDF.
+async function elegirUnidadPortal(unit) {
+  try { portalWeightUnit = (await api('/api/portal/weight-unit', { method: 'PUT', body: { unit } })).weight_unit; portalData.client.weight_unit = portalWeightUnit; }
+  catch (error) { toast(error.message, true); }
+  renderPortal();
+}
 function renderPortalReports() {
   const informes = document.getElementById('portal-reports-list'); if (!informes) return;
   const weights = Array.isArray(portalData.weightLogs) ? portalData.weightLogs : [];
   const history = weights.slice().sort((a, b) => new Date(b.measured_at) - new Date(a.measured_at));
-  const weightRows = history.slice(0, 20).map(item => `<tr><td data-label="Fecha">${String(item.measured_at).slice(0, 10)}</td><td data-label="Peso">${portalWeightLabel(item)}</td><td data-label="Origen">Registro personal</td><td data-label="Acciones"><button type="button" class="secondary" data-delete-weight="${item.id}">Eliminar</button></td></tr>`).join('');
+  const weightRows = history.slice(0, 20).map(item => `<tr><td data-label="Fecha">${fechaHoraPanama(item.measured_at, false)}</td><td data-label="Peso">${portalWeightLabel(item)}</td><td data-label="Origen">Registro personal</td><td data-label="Acciones"><button type="button" class="secondary" data-delete-weight="${item.id}">Eliminar</button></td></tr>`).join('');
   informes.innerHTML = `${portalPeriodControlsMarkup()}${portalAttendanceReport()}<section class="portal-report-section"><div class="card-head"><div><h3>Evolución de peso</h3><p>Registros personales, separados de tus InBody.</p></div><label class="portal-unit-select">Mostrar en<select id="portal-weight-unit"><option value="kg" ${portalWeightUnit === 'kg' ? 'selected' : ''}>kg</option><option value="lb" ${portalWeightUnit === 'lb' ? 'selected' : ''}>lb</option></select></label></div>${portalWeightLineChart(weights)}${history.length ? `<div class="table-wrap"><table class="stack-mobile portal-weight-table"><thead><tr><th>Fecha</th><th>Peso</th><th>Origen</th><th>Acciones</th></tr></thead><tbody>${weightRows}</tbody></table></div>` : '<p class="empty">Aún no tienes registros de peso.</p>'}</section><section class="portal-report-downloads"><article class="card portal-report"><div><h3>Mi cumplimiento</h3><p>Descarga un PDF con tu avance.</p></div><button class="secondary" data-portal-report="compliance">Descargar PDF</button></article><article class="card portal-report"><div><h3>Estado de cuenta</h3><p>Lo facturado, pagado y pendiente.</p></div><button class="secondary" data-portal-report="statement">Descargar PDF</button></article></section>${portalData?.client?.service_type === 'rutinas' ? `<section class="portal-report-section" id="portal-routine-report"><div class="card-head"><div><h3>Mis rutinas</h3><p>Rutinas enviadas y hechas por ciclo, con repeticiones y avance.</p></div></div>${routineReportActions({ portal: true })}</section>` : ''}`;
   bindPortalPeriodControls('portal-report-period');
   const bloqueRutinasPortal = document.getElementById('portal-routine-report'); if (bloqueRutinasPortal) bindRoutineReportActions(bloqueRutinasPortal, { portal: true });
-  document.getElementById('portal-weight-unit').onchange = event => { portalWeightUnit = event.target.value; renderPortalReports(); };
+  document.getElementById('portal-weight-unit').onchange = event => elegirUnidadPortal(event.target.value);
   informes.querySelectorAll('[data-delete-weight]').forEach(button => button.onclick = async () => { if (!confirm('¿Eliminar este registro de peso?')) return; try { await api(`/api/portal/weight-logs/${button.dataset.deleteWeight}`, { method: 'DELETE' }); await loadPortalData(); toast('Registro eliminado'); } catch (error) { toast(error.message, true); } });
   informes.querySelectorAll('[data-portal-report]').forEach(button => button.onclick = async () => {
     const cual = button.dataset.portalReport; const ruta = cual === 'compliance' ? '/api/portal/reports/compliance.pdf' : '/api/portal/reports/account-statement.pdf'; const texto = button.textContent; button.disabled = true; button.textContent = 'Preparando…';
@@ -6479,7 +6501,7 @@ function renderPortalReports() {
 function clientWeightLogsSection(target, clientId) {
   if (!target) return;
   api(`/api/clients/${clientId}/weight-logs`).then(entries => {
-    const rows = entries.slice(0, 30).map(item => `<tr><td>${String(item.measured_at).slice(0, 10)}</td><td>${Number(item.weight_value).toFixed(1)} ${item.unit === 'lb' ? 'lb' : 'kg'}</td><td>Registro personal</td><td>${item.note ? escapeHtml(item.note) : '—'}</td></tr>`).join('');
+    const rows = entries.slice(0, 30).map(item => `<tr><td>${fechaHoraPanama(item.measured_at, false)}</td><td>${Number(item.weight_value).toFixed(1)} ${item.unit === 'lb' ? 'lb' : 'kg'}</td><td>Registro personal</td><td>${item.note ? escapeHtml(item.note) : '—'}</td></tr>`).join('');
     target.innerHTML = entries.length ? `<div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Peso</th><th>Origen</th><th>Nota</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="empty">El cliente todavía no ha registrado su peso voluntariamente.</p>';
   }).catch(error => { target.innerHTML = `<p class="empty">${escapeHtml(error.message)}</p>`; });
 }
@@ -6741,7 +6763,8 @@ function renderPortal() {
     return `<div class="chart-column" title="${completed} de ${measured} sesiones medibles · ${percent === null ? 'sin datos' : `${percent}% promedio`}"><span>${label}</span><i style="height:${Math.max(4, percent || 0)}%"></i><small>${monthLabel(bucket.date)}</small></div>`;
   }).join('');
   const perfil = portalData.client;
-  document.getElementById('portal-inbody').innerHTML = portalData.assessments.length ? `<div class="cc">${panelInbody({ sex: perfil.sex, birthDate: perfil.birth_date, heightCm: perfil.height_cm }, historialInbody(portalData.assessments), true)}<p class="inbody-review-note">Referencias generales para adultos; no son un diagnóstico médico.</p></div>${portalData.bodyReports?.length ? `<div class="portal-informes">${portalData.bodyReports.map(informe => `<button type="button" class="secondary" data-portal-informe="${informe.id}">Ver informe del ${fechaHoraPanama(informe.tested_at, false)}</button>`).join('')}</div>` : ''}` : '<p class="empty">Todavía no hay evaluaciones confirmadas.</p>';
+  document.getElementById('portal-inbody').innerHTML = portalData.assessments.length ? `<div class="cc">${panelInbody({ sex: perfil.sex, birthDate: perfil.birth_date, heightCm: perfil.height_cm, weightUnit: perfil.weight_unit }, historialInbody(portalData.assessments), true)}<p class="inbody-review-note">Referencias generales para adultos; no son un diagnóstico médico.</p></div>${portalData.bodyReports?.length ? `<div class="portal-informes">${portalData.bodyReports.map(informe => `<button type="button" class="secondary" data-portal-informe="${informe.id}">Ver informe del ${fechaHoraPanama(informe.tested_at, false)}</button>`).join('')}</div>` : ''}` : '<p class="empty">Todavía no hay evaluaciones confirmadas.</p>';
+  document.querySelectorAll('#portal-inbody [data-unidad]').forEach(boton => boton.addEventListener('click', () => elegirUnidadPortal(boton.dataset.unidad)));
   document.querySelectorAll('[data-portal-informe]').forEach(boton => boton.addEventListener('click', () => { const informe = portalData.bodyReports.find(item => item.id === boton.dataset.portalInforme); previewProtectedPdf(`/api/portal/body-composition/reports/${informe.id}/pdf`, 'Composición corporal', `composicion-corporal-${fechaHoraPanama(informe.tested_at, false)}.pdf`); }));
   document.getElementById('portal-routines-list').innerHTML = portalData.routines.length ? portalData.routines.map(portalRoutineCard).join('') : '<p class="empty">La entrenadora todavía no te ha asignado una rutina.</p>';
   portalRoutineHistoryMarkup();
@@ -6776,6 +6799,7 @@ function renderPortal() {
 async function loadPortalData() {
   const [summary, notifications, routineOffers] = await Promise.all([api('/api/portal/summary'), api('/api/notifications'), api('/api/portal/routine-offers').catch(() => [])]);
   portalData = { ...summary, notifications, routineOffers };
+  portalWeightUnit = portalData.client?.weight_unit === 'lb' ? 'lb' : 'kg';
   if (portalData.heroPhotoUrl) applyHeroPhoto(portalData.heroPhotoUrl);
   // El expediente es la fuente de verdad del nombre. El usuario del portal
   // puede conservar un nombre antiguo, por eso se actualiza también el menú y

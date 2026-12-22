@@ -115,3 +115,37 @@ test('IN7) el PDF compara contra otro día y descarta la estatura que no cuadra;
   const { validateInBodyValues } = await import('../dist/inbody-analysis.js');
   assert.match(validateInBodyValues({ ...lectura, heightCm: 154.9 }).join(), /154\.9 cm\) no cuadra.*unos 164 cm/); assert.match(validateInBodyValues({ ...lectura, heightCm: 162.6 }).join(), /no cuadra/); assert.doesNotMatch(validateInBodyValues({ ...lectura, heightCm: 164 }).join(), /cuadra/);
 });
+
+test('IN8) la unidad se elige junto a los valores, vale para Eileen, el portal y el PDF, y los datos siguen en kilos', async () => {
+  const c = await crear('Pdf En Libras', { sex: 'female' }); const otro = await crear('Sigue En Kilos'); await medir(otro.id, '2026-11-01T15:00:00.000Z', H40);
+  await medir(c.id, '2026-10-01T15:00:00.000Z', { ...H40, weightKg: 72, rightArmLeanKg: 2.5, rightArmFatKg: 1 }, 'InBody770'); const m = await medir(c.id, '2026-11-01T15:00:00.000Z', { ...H40, weightKg: 70 });
+  const { id } = (await informar(c.id, m.id, { shared: true })).datos; const texto = async () => pdfText((await bajar(deInforme(id))).bytes).replace(/\s/g, '');
+  const enKilos = await texto(); assert.ok(enKilos.includes('70.0kg') && enKilos.includes('-2.0kg')); assert.doesNotMatch(enKilos, /\dlb/);
+  const p = await abrirPantalla({ baseApi: servidor.base, token, hash: '#clients', ancho: 375 });
+  try {
+    p.clic(await esperar(() => p.q(`[data-composicion="${c.id}"]`), { mensaje: 'tarjeta' })); await esperar(() => p.q('.cc-unidad'), { mensaje: 'selector' });
+    assert.match(p.q('.cc-grid').textContent, /70\.0 kg▼ -2\.0 kg/); assert.equal(p.q('[data-unidad="kg"]').getAttribute('aria-pressed'), 'true');
+    p.clic(p.q('[data-unidad="lb"]')); await esperar(() => /154\.3 lb/.test(p.q('.cc-grid').textContent), { mensaje: 'en libras' });
+    const seccion = p.q('#composicion-corporal').textContent; assert.match(seccion, /▼ -4\.4 lb/); assert.match(seccion, /5\.51 lb/, 'segmentos'); assert.doesNotMatch(seccion.replace('Ver los pesos enkglb', ''), /\d kg/, 'ningún peso se queda en kilos'); assert.doesNotMatch(seccion, /NaN/);
+    assert.match(p.q(`[data-composicion="${c.id}"]`).textContent, /154\.3 lb/); assert.match(p.q(`[data-composicion="${otro.id}"]`).textContent, / kg/, 'cada cliente en la suya');
+    assert.match(p.q('#progress-list').textContent, /-?\d+\.\d lb/); assert.equal(p.errores.length, 0, p.errores.join(' | '));
+  } finally { await p.cerrar(); }
+  const enLibras = await texto(); assert.ok(enLibras.includes('154.3lb') && enLibras.includes('-4.4lb') && enLibras.includes('5.51lb')); assert.doesNotMatch(enLibras, /\dkg|NaN/);
+  assert.equal((await api.get(`/api/inbody?clientId=${c.id}`)).datos.find(x => x.id === m.id).values.weightKg, 70, 'el dato guardado no cambia');
+  for (const unit of ['g', '', null]) assert.equal((await api.put(`/api/clients/${c.id}/weight-unit`, { unit })).estado, 400);
+  assert.equal((await api.put('/api/portal/weight-unit', { unit: 'kg' })).estado, 403, 'la ruta del portal es del cliente');
+});
+
+test('IN9) el cliente la cambia en su portal: valores, registros de peso y su PDF salen en libras, y Eileen lo ve igual', async () => {
+  const c = await crear('Portal En Libras', { email: 'libras@prueba.test' }); const m = await medir(c.id, '2026-11-01T15:00:00.000Z', { ...H40, weightKg: 70 }); const { id } = (await informar(c.id, m.id, { shared: true })).datos;
+  const suyo = await entrar(c.id, 'clave-del-portal-larga'); assert.ok((await suyo.portal.post('/api/portal/weight-logs', { weight: 70, measuredAt: '2026-11-02T17:00:00.000Z' })).estado < 300);
+  const q = await abrirPantalla({ baseApi: servidor.base, token: suyo.token, ancho: 375 });
+  try {
+    await esperar(() => q.q('#portal-inbody [data-unidad="lb"]'), { mensaje: 'selector en el portal' });
+    assert.match(q.q('#portal-inbody').textContent, /70\.0 kg/); q.clic(q.q('#portal-inbody [data-unidad="lb"]'));
+    await esperar(() => /154\.3 lb/.test(q.q('#portal-inbody').textContent), { mensaje: 'portal en libras' }); assert.equal(q.q('#portal-inbody [data-unidad="lb"]').getAttribute('aria-pressed'), 'true');
+    assert.match(q.q('#portal-reports-list').textContent, /02-11-2026154\.3 lb/); assert.equal(q.q('#portal-weight-unit').value, 'lb'); assert.equal(q.errores.length, 0, q.errores.join(' | '));
+  } finally { await q.cerrar(); }
+  const pdf = pdfText((await bajar(`/api/portal/body-composition/reports/${id}/pdf`, suyo.token)).bytes).replace(/\s/g, ''); assert.ok(pdf.includes('154.3lb'));
+  assert.equal((await api.get('/api/clients')).datos.find(x => x.id === c.id).weight_unit, 'lb');
+});

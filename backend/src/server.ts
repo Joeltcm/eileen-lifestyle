@@ -7283,7 +7283,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
     payment_mode: client.payment_mode, credit_session_price: client.credit_session_price,
     plan_name: client.plan_name, sessions_included: client.sessions_included, validity_days: client.validity_days,
     service_type: client.service_type, routines_per_month: client.routines_per_month,
-    sex: client.sex, birth_date: client.birth_date ? dateOnly(client.birth_date) : null, height_cm: client.height_cm == null ? null : Number(client.height_cm)
+    sex: client.sex, birth_date: client.birth_date ? dateOnly(client.birth_date) : null, height_cm: client.height_cm == null ? null : Number(client.height_cm), weight_unit: client.weight_unit
   };
   // El portal necesita conocer los intervalos ocupados para que el cliente
   // pueda elegir un horario libre, pero nunca necesita saber quién ocupa el

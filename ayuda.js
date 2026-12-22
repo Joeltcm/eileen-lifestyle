@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v380-kg-o-lb', version: 380, date: '22-12-2026', title: 'Pesos en kilogramos o libras',
+    items: [
+      { icon: '⚖️', title: 'Cada cliente en su unidad', text: 'En el análisis de composición corporal toca «kg» o «lb». Cambia el análisis, la evolución y el informe PDF de ese cliente.' },
+      { icon: '📱', title: 'También desde su portal', text: 'El cliente puede elegir la unidad que entiende mejor. Es la misma preferencia: lo que elija uno lo ve el otro.' }
+    ]
+  },
+  {
     id: '2026-12-22-v379-perfil-de-prueba', version: 379, date: '22-12-2026', title: 'Perfil de prueba',
     items: [
       { icon: '🧪', title: 'Prueba el portal completo', text: 'Al agregar un cliente, marca «Perfil de prueba»: tiene clases, rutinas, InBody e informes como cualquier cliente, sin plan ni cobros.' },

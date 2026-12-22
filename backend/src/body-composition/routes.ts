@@ -46,6 +46,7 @@ const reportBody = z.object({
   shared: z.boolean().default(false)
 });
 // Un informe cuya medición está en la papelera no se ve; vuelve si se restaura.
+const unitBody = z.object({ unit: z.enum(['kg', 'lb']) });
 const reportColumns = sql`r.id, r.assessment_id, r.observations, r.goals, r.next_evaluation::text AS next_evaluation, r.shared_at, r.updated_at, a.tested_at, a.device_model`;
 
 export const sharedBodyReports = (clientId: string) => sql`
@@ -56,7 +57,7 @@ async function sendReport(reply: FastifyReply, row: Record<string, any> | undefi
   if (!row) return reply.code(404).send({ error: 'Informe no encontrado' });
   const snapshot = row.snapshot as ReportSnapshot;
   const name = snapshot.client.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  const pdf = await bodyCompositionPdf(snapshot, { observations: row.observations, goals: row.goals, nextEvaluation: row.next_evaluation }, row.updated_at);
+  const pdf = await bodyCompositionPdf(snapshot, { observations: row.observations, goals: row.goals, nextEvaluation: row.next_evaluation }, row.updated_at, row.weight_unit);
   return sendPdf(reply, pdf, `composicion-corporal-${name}-${fechaDmy(row.tested_at)}.pdf`);
 }
 
@@ -68,6 +69,20 @@ export async function registerBodyCompositionRoutes(app: FastifyInstance, requir
     return { reports: await sql`
       SELECT ${reportColumns} FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id
       WHERE r.client_id = ${clientId} AND a.deleted_at IS NULL ORDER BY a.tested_at DESC` };
+  });
+
+  // Kilogramos o libras: lo elige Eileen en el análisis o el propio cliente en su portal, y vale para ambos y para el PDF.
+  app.put('/api/clients/:clientId/weight-unit', { preHandler: requireStaff }, async (request, reply) => {
+    const auth = request.user as AuthUser; const clientId = z.string().uuid().parse((request.params as { clientId: string }).clientId);
+    const { unit } = unitBody.parse(request.body);
+    const [saved] = await sql`UPDATE clients SET weight_unit = ${unit}, updated_at = now() WHERE id = ${clientId} AND owner_id = ${auth.sub} RETURNING weight_unit`;
+    return saved ?? reply.code(404).send({ error: 'Cliente no encontrado' });
+  });
+  app.put('/api/portal/weight-unit', { preHandler: requireAuth }, async (request, reply) => {
+    const auth = request.user as AuthUser; if (auth.role !== 'client') return reply.code(403).send({ error: 'Acceso exclusivo para clientes' });
+    const { unit } = unitBody.parse(request.body);
+    const [saved] = await sql`UPDATE clients SET weight_unit = ${unit}, updated_at = now() WHERE portal_user_id = ${auth.sub} RETURNING weight_unit`;
+    return saved ?? reply.code(404).send({ error: 'Portal de cliente no encontrado' });
   });
 
   // Crea el informe de una medición o actualiza el que ya tiene, con los valores
@@ -118,7 +133,7 @@ export async function registerBodyCompositionRoutes(app: FastifyInstance, requir
   app.get('/api/body-composition/reports/:id/pdf', { preHandler: requireStaff }, async (request, reply) => {
     const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id);
     const [row] = await sql`
-      SELECT ${reportColumns}, r.snapshot FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id JOIN clients c ON c.id = r.client_id
+      SELECT ${reportColumns}, r.snapshot, c.weight_unit FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id JOIN clients c ON c.id = r.client_id
       WHERE r.id = ${id} AND c.owner_id = ${auth.sub} AND a.deleted_at IS NULL`;
     return sendReport(reply, row);
   });
@@ -127,7 +142,7 @@ export async function registerBodyCompositionRoutes(app: FastifyInstance, requir
     const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id);
     if (auth.role !== 'client') return reply.code(403).send({ error: 'Acceso exclusivo para clientes' });
     const [row] = await sql`
-      SELECT ${reportColumns}, r.snapshot FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id JOIN clients c ON c.id = r.client_id
+      SELECT ${reportColumns}, r.snapshot, c.weight_unit FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id JOIN clients c ON c.id = r.client_id
       WHERE r.id = ${id} AND c.portal_user_id = ${auth.sub} AND r.shared_at IS NOT NULL AND a.deleted_at IS NULL`;
     return sendReport(reply, row);
   });
