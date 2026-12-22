@@ -78,6 +78,7 @@ const whatsNewReleases = [
     items: [
       { icon: '📄', title: 'Un informe por medición', text: 'En el análisis del cliente, toca «Crear informe de la última medición», escribe tus notas y guarda: el PDF queda listo para descargar o imprimir.' },
       { icon: '📝', title: 'Tus notas', text: 'Observaciones, objetivos y fecha de la próxima evaluación salen en el informe. Las corriges en «Editar informe».' },
+      { icon: '📏', title: 'Estatura en el expediente', text: 'Regístrala en Editar para tenerla a mano al configurar a cada cliente en la balanza. También sale en el análisis y en el informe.' },
       { icon: '🔗', title: 'Compartir en el portal', text: 'El cliente solo ve los informes que tú decidas compartir, y puedes dejar de compartirlos cuando quieras.' }
     ]
   },

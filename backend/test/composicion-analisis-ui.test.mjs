@@ -79,3 +79,19 @@ test('AN5) otro InBody muestra agua y segmentos; con varias mediciones hay cambi
     p.clic(p.q('#ver-expediente')); await esperar(() => p.q('#client-documents'), { mensaje: 'expediente completo' }); assert.equal(p.qa('#composicion-corporal').length, 1);
   });
 });
+
+test('AN6) la estatura se guarda en el expediente, se conserva, se vacía y se valida; manda sobre la leída por el InBody', async () => {
+  const c = await crear('Con Estatura', { heightCm: '165.5' }); assert.equal(Number(c.height_cm), 165.5);
+  const editar = async extra => api.patch(`/api/clients/${c.id}`, { fullName: 'Con Estatura', ...extra });
+  assert.equal(Number((await editar({})).datos.height_cm), 165.5);
+  for (const mala of [1.65, 300, 'alta']) assert.equal((await editar({ heightCm: mala })).estado, 400, String(mala));
+  await medir(c.id, '2026-10-01T17:00:00.000Z', { ...H40, heightCm: 170 }, 'InBody580'); await medir(c.id, '2026-11-01T17:00:00.000Z', H40);
+  await abrir(c.id, async p => {
+    assert.match(p.q('.cc-cabecera').textContent, /165\.5 cm/);
+    p.window.eval(`editClient(data.clients.find(item => item.id === ${JSON.stringify(c.id)}))`); assert.equal(p.q('#edit-client-form [name="heightCm"]').value, '165.5');
+    p.q('#edit-client-form [name="heightCm"]').value = '166'; p.q('#edit-client-form').requestSubmit();
+    await esperar(() => p.window.eval(`data.clients.find(item => item.id === ${JSON.stringify(c.id)}).heightCm`) === 166, { mensaje: 'estatura guardada desde Editar' });
+  });
+  assert.equal((await editar({ heightCm: '' })).datos.height_cm, null);
+  await abrir(c.id, async p => { assert.match(p.q('.cc-cabecera').textContent, /170 cm/, 'sin dato propio, la del último InBody que la traiga'); });
+});

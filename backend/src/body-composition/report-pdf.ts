@@ -6,7 +6,7 @@ import { withoutTime } from './ai-readings.js';
 import { classify, extraKeys, has, metrics, rangeKeys, segments, show, type Sex, type Values } from './metrics.js';
 
 export type ReportReading = { testedAt: string; device: string; values: Values };
-export type ReportSnapshot = { client: string; trainer: string; sex: Sex; birthDate: string | null; readings: ReportReading[] };
+export type ReportSnapshot = { client: string; trainer: string; sex: Sex; heightCm: number | null; birthDate: string | null; readings: ReportReading[] };
 export type ReportNotes = { observations: string; goals: string; nextEvaluation: string | null };
 
 const TITLE = 'Composición corporal';
@@ -105,10 +105,11 @@ function change(key: string, now: Values, before: Values) {
 
 export function bodyCompositionPdf(snapshot: ReportSnapshot, notes: ReportNotes, issuedAt: Date) {
   const { readings, sex } = snapshot; const current = readings[readings.length - 1]; const { values } = current; const age = ageOn(snapshot.birthDate, current.testedAt);
-  const height = readings.slice().reverse().find(reading => has(reading.values, 'heightCm'));
+  // La del expediente; si falta, la última que haya leído un InBody.
+  const height = snapshot.heightCm ?? readings.slice().reverse().find(reading => has(reading.values, 'heightCm'))?.values.heightCm;
   return pdfBuffer(document => {
     brandHeader(document, TITLE, `Medición del ${when(current.testedAt)} · ${device(current.device)}`);
-    const person = [sex ? (sex === 'female' ? 'Mujer' : 'Hombre') : '', age === null ? '' : `${age} ${age === 1 ? 'año' : 'años'}`, height ? show(height.values, 'heightCm') : ''].filter(Boolean).join(' · ');
+    const person = [sex ? (sex === 'female' ? 'Mujer' : 'Hombre') : '', age === null ? '' : `${age} ${age === 1 ? 'año' : 'años'}`, height ? `${Number(height)} cm` : ''].filter(Boolean).join(' · ');
     const top = document.y;
     infoPair(document, 'Cliente', printable(snapshot.client), LEFT, top, 190); infoPair(document, 'Datos', person, 240, top, 150); infoPair(document, 'Entrenadora', printable(snapshot.trainer), 400, top, 170);
     document.y = top + 38;

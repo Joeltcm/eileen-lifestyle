@@ -38,14 +38,14 @@ test('IN1) la pantalla y el PDF nombran, redondean y clasifican igual', async ()
 });
 
 test('IN2) el PDF trae los valores guardados, las notas y los datos del equipo anterior, en dos páginas', async () => {
-  const c = await crear('Ana Muñoz', { sex: 'male', birthDate: '1990-01-01' });
+  const c = await crear('Ana Muñoz', { sex: 'male', birthDate: '1990-01-01', heightCm: 173 });
   await medir(c.id, '2026-03-01T15:00:00.000Z', { ...H40, weightKg: 66, percentBodyFat: 20, trunkLeanKg: 23.5, trunkFatKg: 7, totalBodyWaterL: 38.1, heightCm: 172 }, 'InBody580');
   await medir(c.id, '2026-06-01T15:00:00.000Z', { ...H40, weightKg: 69 }); const ultima = await medir(c.id, '2026-12-22T00:59:39.000Z', H40);
   const r = await informar(c.id, ultima.id, { observations: 'Buen avance 💪.\nSeguir así.', goals: 'Bajar grasa', nextEvaluation: '2027-02-15' }); assert.equal(r.estado, 201, JSON.stringify(r.datos)); assert.equal(r.datos.shared_at, null);
   const pdf = await bajar(deInforme(r.datos.id)); assert.equal(pdf.estado, 200); assert.match(pdf.tipo, /pdf/); assert.match(pdf.nombre, /composicion-corporal-ana-munoz-21-12-2026\.pdf/); assert.match(pdf.cache, /no-store/); assert.equal(paginas(pdf.bytes), 2);
   // Cada texto del PDF sale en trozos: se compara sin espacios.
   const texto = pdfText(pdf.bytes).replace(/\s/g, '');
-  for (const esperado of ['AnaMuñoz', 'Hombre·36años·172cm', 'EileendePrueba', '21-12-20267:59p.m.', 'InBodyH40', '70.4kg', '28.9kg', '24.3%', '1480kcal', 'Sobreelrango', 'InBody580·01-03-2026', '38.1L', '23.50kg', '+1.4kg', '+4.4kg', '+4.3pp', 'Buenavance.', 'Seguirasí.', 'Bajargrasa', '15-02-2027']) assert.ok(texto.includes(esperado), `${esperado} en ${texto}`);
+  for (const esperado of ['AnaMuñoz', 'Hombre·36años·173cm', 'EileendePrueba', '21-12-20267:59p.m.', 'InBodyH40', '70.4kg', '28.9kg', '24.3%', '1480kcal', 'Sobreelrango', 'InBody580·01-03-2026', '38.1L', '23.50kg', '+1.4kg', '+4.4kg', '+4.3pp', 'Buenavance.', 'Seguirasí.', 'Bajargrasa', '15-02-2027']) assert.ok(texto.includes(esperado), `${esperado} en ${texto}`);
   assert.doesNotMatch(texto, /NaN|undefined|Infinity|22-12-20267/);
 });
 

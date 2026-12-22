@@ -78,7 +78,7 @@ export async function registerBodyCompositionRoutes(app: FastifyInstance, requir
     const input = reportBody.parse(request.body);
     const saved = await sql.begin(async transaction => {
       const [client] = await transaction`
-        SELECT c.full_name, c.sex, c.birth_date::text AS birth_date, u.full_name AS trainer
+        SELECT c.full_name, c.sex, c.height_cm::float AS height_cm, c.birth_date::text AS birth_date, u.full_name AS trainer
         FROM clients c JOIN users u ON u.id = c.owner_id WHERE c.id = ${clientId} AND c.owner_id = ${auth.sub} FOR UPDATE OF c`;
       if (!client) return null;
       const readings = await transaction`
@@ -89,7 +89,7 @@ export async function registerBodyCompositionRoutes(app: FastifyInstance, requir
         ORDER BY a.tested_at`;
       if (!readings.length) return null;
       const snapshot = {
-        client: client.full_name, trainer: client.trainer, sex: client.sex, birthDate: client.birth_date,
+        client: client.full_name, trainer: client.trainer, sex: client.sex, heightCm: client.height_cm, birthDate: client.birth_date,
         readings: readings.map(row => ({ testedAt: (row.tested_at as Date).toISOString(), device: row.device_model || '', values: row.values }))
       };
       const [report] = await transaction`
