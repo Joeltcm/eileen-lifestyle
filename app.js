@@ -1,4 +1,4 @@
-const APP_VERSION = '374';
+const APP_VERSION = '375';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -490,25 +490,7 @@ async function loadData() {
   data.clients = clients.map((client, index) => {
     const clientAssessments = assessmentsByClient.get(client.id) || [];
     const readyAssessments = clientAssessments.filter(item => item.extraction_status === 'ready');
-    // El delta se calcula sobre el historial ya filtrado a 'ready'. El campo
-    // changes que manda la API compara contra la medición inmediatamente
-    // anterior aunque esté en revisión, y entonces no cuadraría con las filas
-    // que la pantalla muestra.
-    const history = readyAssessments.map((item, position, all) => {
-      const previous = all[position - 1];
-      const reading = {
-        id: item.id, documentId: item.document_id || null,
-        date: fechaHoraPanama(item.tested_at, false), testedAt: item.tested_at, source: item.source, device: item.device_model || '', weight: Number(item.values.weightKg), smm: Number(item.values.skeletalMuscleMassKg),
-        fat: Number(item.values.bodyFatMassKg), pbf: Number(item.values.percentBodyFat), score: Number(item.values.inBodyScore), values: item.values || {}
-      };
-      if (!previous) return { ...reading, delta: null, previousDate: null };
-      const delta = {};
-      for (const [key, source] of [['weight', 'weightKg'], ['smm', 'skeletalMuscleMassKg'], ['fat', 'bodyFatMassKg'], ['pbf', 'percentBodyFat'], ['score', 'inBodyScore']]) {
-        const current = Number(item.values[source]); const before = Number(previous.values[source]);
-        if (Number.isFinite(current) && Number.isFinite(before)) delta[key] = Number((current - before).toFixed(2));
-      }
-      return { ...reading, delta, previousDate: fechaHoraPanama(previous.tested_at, false), previousDevice: previous.device_model || '' };
-    });
+    const history = historialInbody(readyAssessments);
     const latest = history.at(-1);
     const inbodyReviews = clientAssessments.filter(item => item.extraction_status === 'review');
     const serviceMode = client.service_mode || 'standard';
@@ -3658,19 +3640,6 @@ const attendanceMonthLabel = month => {
   return capitalized(new Intl.DateTimeFormat('es-PA', { month: 'long', year: 'numeric' }).format(new Date(Number(year), Number(position) - 1, 1)));
 };
 
-// Dirección favorable por métrica. El peso queda neutro a propósito: subir o
-// bajar sólo es bueno según la meta del cliente, y la app no debe opinar.
-const metricDirection = { weight: 0, smm: 1, fat: -1, pbf: -1, score: 1, visceral: -1 };
-const metricUnits = { weight: ' kg', smm: ' kg', fat: ' kg', pbf: ' pp', score: '', visceral: '' };
-
-function deltaChip(key, value) {
-  if (!Number.isFinite(value)) return '<span class="delta neutral">—</span>';
-  if (value === 0) return '<span class="delta neutral">sin cambio</span>';
-  const direction = metricDirection[key] ?? 0;
-  const tone = direction === 0 ? 'neutral' : (value > 0) === (direction > 0) ? 'good' : 'bad';
-  return `<span class="delta ${tone}">${value > 0 ? '▲' : '▼'} ${Math.abs(value).toFixed(1)}${metricUnits[key] || ''}</span>`;
-}
-
 // ── Composición corporal · análisis en una sola pantalla (Fase 2) ───────────
 // Una sola sección para el expediente y para el acceso directo desde la
 // tarjeta. Sólo se pinta lo que trae la medición: el CSV del H40 no incluye
@@ -3687,17 +3656,26 @@ const inbodyMetricas = {
   phaseAngleDeg: ['Ángulo de fase', '°', 1], waistCircumferenceCm: ['Cintura', ' cm', 1], heightCm: ['Estatura', ' cm', 0],
   targetWeightKg: ['Peso objetivo', ' kg', 1], weightControlKg: ['Control de peso', ' kg', 1], fatControlKg: ['Control de grasa', ' kg', 1], muscleControlKg: ['Control muscular', ' kg', 1]
 };
+// Hacia dónde mejora cada métrica. El peso (y con él el IMC) queda neutro a
+// propósito: subir o bajar sólo es bueno según la meta del cliente.
+const inbodyDireccion = { skeletalMuscleMassKg: 1, softLeanMassKg: 1, fatFreeMassKg: 1, inBodyScore: 1, percentBodyFat: -1, bodyFatMassKg: -1, visceralFatLevel: -1, waistHipRatio: -1, ecwRatio: -1 };
 const inbodyMasDatos = ['softLeanMassKg', 'fatFreeMassKg', 'basalMetabolicRateKcal', 'recommendedCaloriesKcal', 'totalBodyWaterL', 'intracellularWaterL', 'extracellularWaterL', 'ecwRatio', 'proteinKg', 'mineralsKg', 'boneMineralContentKg', 'visceralFatAreaCm2', 'phaseAngleDeg', 'waistCircumferenceCm', 'heightCm', 'targetWeightKg', 'weightControlKg', 'fatControlKg', 'muscleControlKg'];
 const inbodySegmentos = [['Brazo derecho', 'rightArm'], ['Brazo izquierdo', 'leftArm'], ['Tronco', 'trunk'], ['Pierna derecha', 'rightLeg'], ['Pierna izquierda', 'leftLeg']];
-// Rangos para adultos. IMC: OMS. Grasa visceral y % de grasa: guía de la hoja de
-// resultados de InBody (au.inbody.com). Cintura-cadera: hombre, medido sobre las
-// barras de la app de InBody; mujer, referencia clínica (0.80 ± 0.05).
-const inbodyRangos = {
-  bmi: () => [18.5, 25],
-  visceralFatLevel: () => [0, 10],
-  percentBodyFat: sexo => ({ female: [18, 28], male: [10, 20] })[sexo],
-  waistHipRatio: sexo => ({ female: [0.75, 0.85], male: [0.8, 0.9] })[sexo]
-};
+// Escalas para adultos: cada zona es [límite, incluye el límite, color, texto].
+// IMC: OMS. Grasa visceral y % de grasa: guía de la hoja de resultados de InBody
+// (au.inbody.com). Cintura-cadera: hombre, medido sobre las barras de la app de
+// InBody; mujer, referencia clínica (0.80 ± 0.05). ECW: 0.360 a 0.390 (InBody).
+function escalaInbody(key, sexo) {
+  if (key === 'bmi') return { desde: 15, hasta: 35, zonas: [[18.5, false, 'warn', 'Bajo peso'], [25, false, 'good', 'Normal'], [30, false, 'warn', 'Sobrepeso'], [Infinity, true, 'bad', 'Obesidad']], referencia: 'Normal: 18.5 a 24.9' };
+  if (key === 'visceralFatLevel') return { desde: 0, hasta: 20, zonas: [[10, false, 'good', 'Normal'], [15, false, 'warn', 'Elevado'], [Infinity, true, 'bad', 'Alto']], referencia: 'Normal: 1 a 9 · Alto: 15 o más' };
+  if (key === 'ecwRatio') return { desde: 0.34, hasta: 0.42, zonas: [[0.36, false, 'warn', 'Bajo'], [0.39, true, 'good', 'Normal'], [0.4, true, 'warn', 'Límite'], [Infinity, true, 'bad', 'Elevado']], referencia: 'Normal: 0.360 a 0.390' };
+  if (!sexo) return null;
+  const mujer = sexo === 'female'; const quien = mujer ? 'mujer' : 'hombre';
+  const zonas = (min, max) => [[min, false, 'warn', 'Bajo el rango'], [max, true, 'good', 'En rango'], [Infinity, true, 'warn', 'Sobre el rango']];
+  if (key === 'percentBodyFat') return mujer ? { desde: 8, hasta: 43, zonas: zonas(18, 28), referencia: `Rango para ${quien}: 18 a 28%` } : { desde: 0, hasta: 35, zonas: zonas(10, 20), referencia: `Rango para ${quien}: 10 a 20%` };
+  return mujer ? { desde: 0.65, hasta: 1, zonas: zonas(0.75, 0.85), referencia: `Rango para ${quien}: 0.75 a 0.85` } : { desde: 0.7, hasta: 1.05, zonas: zonas(0.8, 0.9), referencia: `Rango para ${quien}: 0.80 a 0.90` };
+}
+const inbodyConEscala = ['percentBodyFat', 'bmi', 'visceralFatLevel', 'waistHipRatio'];
 const tieneMedida = (values, key) => values?.[key] !== null && values?.[key] !== undefined && values[key] !== '' && Number.isFinite(Number(values[key]));
 const textoMedida = (values, key) => { const [, unidad, decimales] = inbodyMetricas[key]; return tieneMedida(values, key) ? `${Number(values[key]).toFixed(decimales)}${unidad}` : '—'; };
 
@@ -3707,30 +3685,36 @@ function edadEnFecha(nacimiento, fechaDmy) {
   const edad = anio - y - (mes < m || (mes === m && dia < d) ? 1 : 0);
   return edad >= 0 && edad < 130 ? edad : null;
 }
-// Devuelve cómo leer un valor: { estado, texto, rango }. Sin sexo o en menores de
-// 18 no se clasifica: los rangos son de adulto.
+// Sin sexo o en menores de 18 no se clasifica: las escalas son de adulto.
 function clasificarInbody(key, valor, sexo, edad) {
-  if (edad !== null && edad < 18) return { estado: 'sin-rango', texto: 'Sin rango: menor de edad', rango: null };
-  const rango = inbodyRangos[key](sexo);
-  if (!rango) return { estado: 'falta-sexo', texto: 'Falta el sexo', rango: null };
-  const [min, max] = rango;
-  // IMC y grasa visceral: el límite superior ya queda fuera («menos de 25», «menos de 10»).
-  const sobre = key === 'bmi' || key === 'visceralFatLevel' ? valor >= max : valor > max;
-  if (sobre) return { estado: 'sobre', texto: 'Sobre el rango', rango };
-  if (valor < min) return { estado: 'bajo', texto: 'Bajo el rango', rango };
-  return { estado: 'en-rango', texto: 'En rango', rango };
+  if (edad !== null && edad < 18) return { tono: null, texto: 'Sin rango: menor de edad', escala: null };
+  const escala = escalaInbody(key, sexo);
+  if (!escala) return { tono: null, texto: 'Falta el sexo', escala: null };
+  const [, , tono, texto] = escala.zonas.find(([limite, incluye]) => valor < limite || (incluye && valor === limite));
+  return { tono, texto, escala };
 }
-function filaRangoInbody(key, values, sexo, edad) {
-  const valor = Number(values[key]); const { estado, texto, rango } = clasificarInbody(key, valor, sexo, edad);
-  const [etiqueta, unidad] = inbodyMetricas[key];
-  let barra = '';
-  if (rango) {
-    const visceral = key === 'visceralFatLevel'; const desde = visceral ? 0 : 25; const ancho = visceral ? 50 : 25;
-    const marca = Math.min(98, Math.max(2, desde + ((valor - rango[0]) / (rango[1] - rango[0])) * ancho));
-    const referencia = visceral ? 'Referencia: menos de 10' : key === 'bmi' ? 'Referencia: 18.5 a 24.9' : `Referencia ${sexo === 'female' ? 'mujer' : 'hombre'}: ${rango[0].toFixed(key === 'waistHipRatio' ? 2 : 0)} a ${rango[1].toFixed(key === 'waistHipRatio' ? 2 : 0)}${unidad}`;
-    barra = `<div class="cc-barra" aria-hidden="true"><i class="cc-zona" style="left:${desde}%;width:${ancho}%"></i><i class="cc-marca" style="left:${marca.toFixed(1)}%"></i></div><small>${referencia}</small>`;
+// Cambio con color: verde si mejora, rojo si empeora, gris si no se juzga.
+function cambioInbody(key, ahora, antes) {
+  if (!tieneMedida(ahora, key) || !tieneMedida(antes, key)) return null;
+  const [, unidad, decimales] = inbodyMetricas[key]; const valor = Number((Number(ahora[key]) - Number(antes[key])).toFixed(decimales));
+  const direccion = inbodyDireccion[key] || 0;
+  return { valor, tono: !valor || !direccion ? 'neutral' : (valor > 0) === (direccion > 0) ? 'good' : 'bad', texto: valor ? `${valor > 0 ? '▲ +' : '▼ -'}${Math.abs(valor).toFixed(decimales)}${unidad === '%' ? ' pp' : unidad}` : 'sin cambio' };
+}
+const chipCambio = cambio => (cambio ? `<span class="cc-cambio ${cambio.tono}">${cambio.texto}</span>` : '');
+const tarjetaInbody = (key, values, antes) => (tieneMedida(values, key) ? `<article class="cc-dato"><span>${inbodyMetricas[key][0]}</span><strong>${textoMedida(values, key)}</strong>${chipCambio(cambioInbody(key, values, antes))}</article>` : '');
+// El estado va siempre escrito además del color. Los colores de la barra cambian
+// justo en los límites del rango.
+function indicadorInbody(key, values, antes, sexo, edad, portal) {
+  if (!tieneMedida(values, key)) return '';
+  const { tono, texto, escala } = clasificarInbody(key, Number(values[key]), sexo, edad); let barra = '';
+  if (escala) {
+    const en = valor => Math.min(100, Math.max(0, (valor - escala.desde) / (escala.hasta - escala.desde) * 100)); let inicio = 0;
+    const zonas = escala.zonas.map(([limite, , color]) => { const fin = en(limite); const zona = `<i class="${color}" style="width:${(fin - inicio).toFixed(1)}%"></i>`; inicio = fin; return zona; }).join('');
+    const decimales = key === 'waistHipRatio' ? 2 : key === 'ecwRatio' ? 3 : 0;
+    const cortes = escala.zonas.slice(0, -1).map(([limite]) => `<span style="left:${en(limite).toFixed(1)}%">${Number.isInteger(limite) ? limite : limite.toFixed(decimales || 1)}</span>`).join('');
+    barra = `<div class="cc-escala" aria-hidden="true"><div class="cc-zonas">${zonas}</div><b style="left:${Math.min(99, Math.max(1, en(Number(values[key])))).toFixed(1)}%"></b><div class="cc-cortes">${cortes}</div></div><small>${escala.referencia}</small>`;
   }
-  return `<div class="cc-rango" data-rango="${key}"><div class="cc-rango-head"><span>${etiqueta} <b>${textoMedida(values, key)}</b></span><span class="cc-estado ${estado}">${texto}</span></div>${barra}</div>`;
+  return `<div class="cc-indicador ${tono || ''}" data-rango="${key}"><header><div><span>${inbodyMetricas[key][0]}</span><p><strong>${textoMedida(values, key)}</strong>${chipCambio(cambioInbody(key, values, antes))}</p></div>${tono || !portal ? `<em class="cc-estado">${texto}</em>` : ''}</header>${barra}</div>`;
 }
 // Las 12:00 en punto son el relleno cuando el reporte no trae hora: no se muestran.
 const medicionSinHora = testedAt => new Date(testedAt).toISOString().slice(11, 19) === '17:00:00';
@@ -3743,20 +3727,25 @@ function segmentosInbody(values) {
   if (!filas.length) return '';
   const tope = sufijo => Math.max(...filas.map(([, key]) => Number(values[`${key}${sufijo}`]) || 0), 0.1);
   const topes = { LeanKg: tope('LeanKg'), FatKg: tope('FatKg') };
-  const barra = (key, sufijo, clase, nombre, detalle) => tieneMedida(values, `${key}${sufijo}`)
-    ? `<div class="cc-seg-linea"><span>${nombre}</span><div class="cc-seg-pista"><i class="${clase}" style="width:${(Number(values[`${key}${sufijo}`]) / topes[sufijo] * 100).toFixed(1)}%"></i></div><b>${Number(values[`${key}${sufijo}`]).toFixed(2)} kg</b>${detalle ? `<small>${detalle}</small>` : ''}</div>` : '';
-  const parte = (key, sufijo, texto, decimales = 0) => (tieneMedida(values, `${key}${sufijo}`) ? texto.replace('#', Number(values[`${key}${sufijo}`]).toFixed(decimales)) : '');
-  return `<h3 class="cc-titulo">Por segmento</h3><div class="cc-segmentos">${filas.map(([nombre, key]) => `<div class="cc-segmento"><b>${nombre}${tieneMedida(values, `${key}EcwRatio`) ? ` <small>ECW ${Number(values[`${key}EcwRatio`]).toFixed(3)}</small>` : ''}</b>${barra(key, 'LeanKg', 'magra', 'Magra', [parte(key, 'LeanPercentIdeal', '#% del ideal'), parte(key, 'LeanPercentCurrent', '#% del peso actual')].filter(Boolean).join(' · '))}${barra(key, 'FatKg', 'grasa', 'Grasa', parte(key, 'FatPercent', '#% del estándar'))}</div>`).join('')}</div>`;
+  const barra = (key, sufijo, clase, nombre, detalle) => (tieneMedida(values, `${key}${sufijo}`)
+    ? `<div class="cc-seg-linea ${clase}"><div class="cc-seg-pista" role="img" aria-label="${nombre}"><i style="width:${(Number(values[`${key}${sufijo}`]) / topes[sufijo] * 100).toFixed(1)}%"></i></div><b>${Number(values[`${key}${sufijo}`]).toFixed(2)} kg</b>${detalle ? `<small>${detalle}</small>` : ''}</div>` : '');
+  const parte = (key, sufijo, texto) => (tieneMedida(values, `${key}${sufijo}`) ? texto.replace('#', Number(values[`${key}${sufijo}`]).toFixed(0)) : '');
+  return `<h3 class="cc-titulo">Análisis por segmento</h3><div class="cc-segmentos"><p class="cc-leyenda"><span class="magra">Músculo</span><span class="grasa">Grasa</span></p>${filas.map(([nombre, key]) => `<div class="cc-segmento"><b>${nombre}${tieneMedida(values, `${key}EcwRatio`) ? `<small>ECW ${Number(values[`${key}EcwRatio`]).toFixed(3)}</small>` : ''}</b><div>${barra(key, 'LeanKg', 'magra', 'Músculo', parte(key, 'LeanPercentIdeal', '#% del ideal') || parte(key, 'LeanPercentCurrent', '#% del peso actual'))}${barra(key, 'FatKg', 'grasa', 'Grasa', parte(key, 'FatPercent', '#% del estándar'))}</div></div>`).join('')}</div>`;
 }
 
-const masDatosInbody = values => {
-  const filas = inbodyMasDatos.filter(key => tieneMedida(values, key)).map(key => `<div><dt>${inbodyMetricas[key][0]}</dt><dd>${textoMedida(values, key)}</dd></div>`).join('');
-  return filas ? `<h3 class="cc-titulo">Más datos</h3><dl class="cc-lista">${filas}</dl>` : '';
-};
+// Todo lo que un InBody trae además de lo principal. Sirve para la medición más
+// reciente y para los datos que se conservan de una anterior.
+const inbodyAgua = ['totalBodyWaterL', 'intracellularWaterL', 'extracellularWaterL'];
+const inbodyPrincipales = ['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat', 'bodyFatMassKg', 'softLeanMassKg', 'basalMetabolicRateKcal'];
+function detalleInbody(values, sexo, edad, portal, yaVistos = []) {
+  const agua = inbodyAgua.map(key => tarjetaInbody(key, values)).join(''); const ecw = indicadorInbody('ecwRatio', values, null, sexo, edad, portal);
+  const filas = inbodyMasDatos.filter(key => tieneMedida(values, key) && ![...inbodyAgua, 'ecwRatio', ...yaVistos].includes(key)).map(key => `<div><dt>${inbodyMetricas[key][0]}</dt><dd>${textoMedida(values, key)}</dd></div>`).join('');
+  return `${agua || ecw ? `<h3 class="cc-titulo">Hidratación</h3>${agua ? `<div class="cc-grid cc-tres">${agua}</div>` : ''}${ecw}` : ''}${segmentosInbody(values)}${filas ? `<h3 class="cc-titulo">Más datos</h3><dl class="cc-lista">${filas}</dl>` : ''}`;
+}
 // Lo que la última medición no trae (la H40 no mide segmentos ni agua) sale de la
 // medición anterior más reciente que sí lo tenga, siempre con su fecha y equipo.
 // Los segmentos van juntos: no se mezclan brazos y piernas de fechas distintas.
-function datosDeOtrasMediciones({ values, history }) {
+function datosDeOtrasMediciones({ values, history }, sexo, edad, portal) {
   const clavesSegmento = reading => Object.keys(reading.values).filter(key => /^(?:rightArm|leftArm|trunk|rightLeg|leftLeg)/.test(key) && tieneMedida(reading.values, key));
   const conSegmentos = reading => Boolean(segmentosInbody(reading.values));
   const anteriores = history.slice(0, -1).reverse();
@@ -3764,22 +3753,51 @@ function datosDeOtrasMediciones({ values, history }) {
   const tomar = (reading, claves) => { if (reading) bloques.set(reading, { ...bloques.get(reading), ...Object.fromEntries(claves.map(key => [key, reading.values[key]])) }); };
   for (const key of inbodyMasDatos) if (!tieneMedida(values, key)) tomar(anteriores.find(reading => tieneMedida(reading.values, key)), [key]);
   if (!segmentosInbody(values)) { const reading = anteriores.find(conSegmentos); if (reading) tomar(reading, clavesSegmento(reading)); }
-  return anteriores.filter(reading => bloques.has(reading)).map(reading => `<div class="cc-anterior"><p class="cc-anterior-titulo"><b>${nombreEquipo(reading.device)} · ${reading.date}</b><small>Datos que la medición más reciente no trae.</small></p>${masDatosInbody(bloques.get(reading))}${segmentosInbody(bloques.get(reading))}</div>`).join('');
+  return anteriores.filter(reading => bloques.has(reading)).map(reading => `<div class="cc-anterior"><p class="cc-anterior-titulo"><b>${nombreEquipo(reading.device)} · ${reading.date}</b><small>Datos que la medición más reciente no trae.</small></p>${detalleInbody(bloques.get(reading), sexo, edad, portal)}</div>`).join('');
 }
 
-const inbodyEvolucion = [['weight', 'weightKg'], ['smm', 'skeletalMuscleMassKg'], ['pbf', 'percentBodyFat'], ['fat', 'bodyFatMassKg'], ['score', 'inBodyScore'], ['visceral', 'visceralFatLevel']];
-function evolucionInbody(history) {
-  const lineas = inbodyEvolucion.map(([corta, key]) => {
-    const puntos = history.filter(reading => tieneMedida(reading.values, key)).map(reading => ({ t: new Date(reading.testedAt).getTime(), v: Number(reading.values[key]), fecha: reading.date }));
-    if (puntos.length < 2) return '';
-    const [t0, t1] = [puntos[0].t, puntos.at(-1).t]; const valores = puntos.map(p => p.v); const [min, max] = [Math.min(...valores), Math.max(...valores)];
-    const xy = puntos.map(p => [6 + (p.t - t0) / ((t1 - t0) || 1) * 148, max === min ? 20 : 34 - (p.v - min) / (max - min) * 28]);
-    const [, unidad, decimales] = inbodyMetricas[key]; const texto = valor => `${valor.toFixed(decimales)}${unidad}`;
-    return `<div class="cc-linea"><div><b>${inbodyMetricas[key][0]}</b><small>${texto(puntos[0].v)} → ${texto(puntos.at(-1).v)}</small></div><svg viewBox="0 0 160 40" role="img" aria-label="${inbodyMetricas[key][0]}: de ${texto(puntos[0].v)} el ${puntos[0].fecha} a ${texto(puntos.at(-1).v)} el ${puntos.at(-1).fecha}"><polyline points="${xy.map(p => p.map(n => n.toFixed(1)).join(',')).join(' ')}" />${xy.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === xy.length - 1 ? 4 : 2.5}"><title>${puntos[i].fecha}: ${texto(puntos[i].v)}</title></circle>`).join('')}</svg>${deltaChip(corta, Number((puntos.at(-1).v - puntos[0].v).toFixed(2)))}</div>`;
+function evolucionInbody(client, history) {
+  if (history.length < 2) return '';
+  const serie = key => history.filter(reading => tieneMedida(reading.values, key)); const texto = (key, valor) => textoMedida({ [key]: valor }, key);
+  const tendencia = ['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat', 'bodyFatMassKg', 'inBodyScore', 'visceralFatLevel'].map(key => {
+    const lecturas = serie(key); if (lecturas.length < 2) return '';
+    const [primera, ultima] = [lecturas[0], lecturas.at(-1)]; const cambio = cambioInbody(key, ultima.values, primera.values);
+    const puntos = lecturas.map(reading => ({ t: new Date(reading.testedAt).getTime(), v: Number(reading.values[key]) })); const valores = puntos.map(p => p.v); const [min, max] = [Math.min(...valores), Math.max(...valores)];
+    const xy = puntos.map(p => [6 + (p.t - puntos[0].t) / ((puntos.at(-1).t - puntos[0].t) || 1) * 148, max === min ? 20 : 34 - (p.v - min) / (max - min) * 28]);
+    return `<article class="cc-tendencia ${cambio.tono}"><span>${inbodyMetricas[key][0]}</span><strong>${cambio.texto}</strong><svg viewBox="0 0 160 40" role="img" aria-label="${inbodyMetricas[key][0]}: de ${texto(key, primera.values[key])} el ${primera.date} a ${texto(key, ultima.values[key])} el ${ultima.date}"><polyline points="${xy.map(p => p.map(n => n.toFixed(1)).join(',')).join(' ')}" />${xy.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === xy.length - 1 ? 4 : 2.5}"><title>${lecturas[i].date}: ${texto(key, valores[i])}</title></circle>`).join('')}</svg><small>${texto(key, primera.values[key])} → ${texto(key, ultima.values[key])}</small></article>`;
   }).join('');
+  const rangos = ['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat', 'bodyFatMassKg'].map(key => {
+    const valores = serie(key).map(reading => Number(reading.values[key])); const [min, max] = [Math.min(...valores), Math.max(...valores)];
+    return valores.length > 1 && max > min ? `<div><b>${inbodyMetricas[key][0]}</b><small>${texto(key, min)}</small><span role="img" aria-label="Actual: ${texto(key, valores.at(-1))}"><i style="left:${((valores.at(-1) - min) / (max - min) * 100).toFixed(1)}%"></i></span><small>${texto(key, max)}</small></div>` : '';
+  }).join('');
+  const columnas = [['weightKg', 'Peso'], ['skeletalMuscleMassKg', 'Músculo'], ['percentBodyFat', 'Grasa'], ['bodyFatMassKg', 'Masa grasa'], ['bmi', 'IMC'], ['visceralFatLevel', 'Visceral'], ['waistHipRatio', 'Cintura-cadera'], ['ecwRatio', 'ECW'], ['inBodyScore', 'Score']].filter(([key]) => serie(key).length);
+  const celda = (key, reading) => { const conColor = key === 'ecwRatio' || inbodyConEscala.includes(key); const tono = conColor && tieneMedida(reading.values, key) ? clasificarInbody(key, Number(reading.values[key]), client.sex, edadEnFecha(client.birthDate, reading.date)).tono : ''; return `<td class="${tono || ''}">${textoMedida(reading.values, key)}</td>`; };
   const equipos = [...new Set(history.map(reading => nombreEquipo(reading.device)))];
-  const aviso = equipos.length > 1 ? `<p class="cc-nota">Medido con equipos distintos (${equipos.join(', ')}): una parte del cambio puede deberse al equipo.</p>` : '';
-  return lineas ? `<h3 class="cc-titulo">Evolución desde el ${history[0].date}</h3>${aviso}<div class="cc-lineas">${lineas}</div>` : '';
+  return `${tendencia ? `<h3 class="cc-titulo">Tendencia desde el ${history[0].date} (${plural(history.length, 'medición', 'mediciones')})</h3>${equipos.length > 1 ? `<p class="cc-nota">Medido con equipos distintos (${equipos.join(', ')}): una parte del cambio puede deberse al equipo.</p>` : ''}<div class="cc-grid cc-tres">${tendencia}</div>` : ''}
+    ${rangos ? `<h3 class="cc-titulo">Rango histórico</h3><p class="cc-nota">Del valor más bajo al más alto; la marca es el actual.</p><div class="cc-historico">${rangos}</div>` : ''}
+    <h3 class="cc-titulo">Evolución completa</h3><div class="cc-tabla" tabindex="0"><table><thead><tr><th>Fecha</th>${columnas.map(([, titulo]) => `<th>${titulo}</th>`).join('')}</tr></thead><tbody>${history.map(reading => `<tr><th>${reading.date}</th>${columnas.map(([key]) => celda(key, reading)).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+const historialInbody = lista => lista.map(item => ({ id: item.id, documentId: item.document_id || null, date: fechaHoraPanama(item.tested_at, false), testedAt: item.tested_at, source: item.source, device: item.device_model || '', smm: Number(item.values?.skeletalMuscleMassKg), fat: Number(item.values?.bodyFatMassKg), values: item.values || {} }));
+
+// El mismo panel para Eileen y para el portal del cliente.
+function panelInbody(client, history, portal = false) {
+  const actual = history.at(-1); const anterior = history.at(-2); const { values } = actual; const { sex } = client; const edad = edadEnFecha(client.birthDate, actual.date);
+  // La del expediente; si falta, la última que haya leído un InBody.
+  const estatura = client.heightCm || history.findLast(reading => tieneMedida(reading.values, 'heightCm'))?.values.heightCm;
+  const persona = [sexoLabels[sex], edad === null ? '' : plural(edad, 'año', 'años'), estatura ? `${Number(estatura)} cm` : ''].filter(Boolean).join(' · ');
+  const indicadores = inbodyConEscala.map(key => indicadorInbody(key, values, anterior?.values, sex, edad, portal)).join('');
+  const faltaSexo = !portal && !sex && (edad === null || edad >= 18) && inbodyConEscala.some(key => tieneMedida(values, key) && !escalaInbody(key, sex));
+  const equilibrio = ['upperBalanceCode', 'lowerBalanceCode', 'upperLowerBalanceCode'].filter(key => tieneMedida(values, key))
+    .map(key => `<article class="cc-dato"><span>${inbodyMetricas[key][0].replace('Equilibrio s', 'S').replace('Equilibrio i', 'I')}</span><strong class="cc-texto">${textoEquilibrio(values[key])}</strong></article>`).join('')
+    + (tieneMedida(values, 'legMuscleLevel') ? `<article class="cc-dato"><span>Músculo de piernas</span><strong class="cc-texto">Nivel ${Number(values.legMuscleLevel)}</strong></article>` : '');
+  return `<header class="cc-cabecera"><div><p class="eyebrow">ÚLTIMA MEDICIÓN</p><b>${fechaMedicion(actual.testedAt)}</b><small>${[nombreEquipo(actual.device), persona].filter(Boolean).join(' · ')}</small></div>${tieneMedida(values, 'inBodyScore') ? `<div class="cc-score"><strong>${textoMedida(values, 'inBodyScore')}</strong><small>InBody Score</small></div>` : ''}</header>
+    <p class="cc-nota">${anterior ? `Cambios contra la medición del ${anterior.date}${anterior.device !== actual.device ? ` (${nombreEquipo(anterior.device)})` : ''}. Verde, mejora; rojo, retrocede.` : 'Medición inicial: los cambios y la evolución aparecen con la segunda.'}</p>
+    <h3 class="cc-titulo">Composición corporal</h3><div class="cc-grid cc-tres">${inbodyPrincipales.map(key => tarjetaInbody(key, values, anterior?.values)).join('')}</div>
+    ${indicadores ? `<h3 class="cc-titulo">Indicadores</h3><div class="cc-indicadores">${indicadores}</div>${faltaSexo ? '<button type="button" class="secondary wide-button" id="completar-sexo">Agregar el sexo al expediente</button>' : ''}` : ''}
+    ${equilibrio ? `<h3 class="cc-titulo">Equilibrio y piernas</h3><div class="cc-grid">${equilibrio}</div>` : ''}
+    ${detalleInbody(values, sex, edad, portal, inbodyPrincipales)}
+    ${datosDeOtrasMediciones({ values, history }, sex, edad, portal)}
+    ${evolucionInbody(client, history)}`;
 }
 
 function bodyCompositionSection(client) {
@@ -3787,27 +3805,8 @@ function bodyCompositionSection(client) {
   const revisar = client.inbodyReviews.length ? `<button type="button" class="secondary wide-button" id="review-inbody">Revisar ${plural(client.inbodyReviews.length, 'evaluación pendiente', 'evaluaciones pendientes')}</button>` : '';
   const acciones = `${revisar}<button type="button" class="primary wide-button" id="open-csv-import">Importar CSV de InBody H40</button><div class="cc-acciones"><button type="button" class="secondary" id="open-scan">Leer reporte con IA</button><button type="button" class="secondary" id="open-inbody-trash">Papelera de mediciones</button></div>`;
   if (!inbody) return `<section class="cc" id="composicion-corporal"><p class="eyebrow">COMPOSICIÓN CORPORAL</p><p class="empty">Aún no se ha confirmado una evaluación InBody.</p>${acciones}</section>`;
-  const { values, delta, previousDate, previousDevice } = inbody; const edad = edadEnFecha(client.birthDate, inbody.date);
-  // La del expediente; si falta, la última que haya leído un InBody.
-  const estatura = client.heightCm || inbody.history.findLast(reading => tieneMedida(reading.values, 'heightCm'))?.values.heightCm;
-  const persona = [sexoLabels[client.sex], edad === null ? '' : plural(edad, 'año', 'años'), estatura ? `${Number(estatura)} cm` : ''].filter(Boolean).join(' · ');
-  const principales = [['weight', 'weightKg'], ['smm', 'skeletalMuscleMassKg'], ['pbf', 'percentBodyFat'], ['fat', 'bodyFatMassKg']]
-    .map(([corta, key]) => `<article class="cc-dato"><span>${inbodyMetricas[key][0]}</span><strong>${textoMedida(values, key)}</strong>${delta ? deltaChip(corta, delta[corta]) : ''}</article>`).join('');
-  const conRango = Object.keys(inbodyRangos).filter(key => tieneMedida(values, key));
-  const faltaSexo = !client.sex && (edad === null || edad >= 18) && conRango.some(key => !inbodyRangos[key](client.sex));
-  const equilibrio = ['upperBalanceCode', 'lowerBalanceCode', 'upperLowerBalanceCode'].filter(key => tieneMedida(values, key))
-    .map(key => `<article class="cc-dato"><span>${inbodyMetricas[key][0].replace('Equilibrio s', 'S').replace('Equilibrio i', 'I')}</span><strong class="cc-texto">${textoEquilibrio(values[key])}</strong></article>`).join('')
-    + (tieneMedida(values, 'legMuscleLevel') ? `<article class="cc-dato"><span>Músculo de piernas</span><strong class="cc-texto">Nivel ${Number(values.legMuscleLevel)}</strong></article>` : '');
   const historial = inbody.history.slice().reverse().map(reading => `<li><div><b>${fechaMedicion(reading.testedAt)}</b><small>${nombreEquipo(reading.device)} · ${['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat'].map((key, i) => `${['', 'músculo ', 'grasa '][i]}${textoMedida(reading.values, key)}`).join(' · ')}</small></div><div class="cc-historial-botones">${reading.documentId ? `<button type="button" class="secondary session-use" data-view-inbody="${reading.documentId}" data-inbody-client="${client.id}">Ver reporte</button>` : ''}<button type="button" class="secondary session-use" data-delete-inbody="${reading.id}">Eliminar</button></div></li>`).join('');
-  return `<section class="cc" id="composicion-corporal"><header class="cc-cabecera"><div><p class="eyebrow">COMPOSICIÓN CORPORAL</p><b>${fechaMedicion(inbody.testedAt)}</b><small>${[nombreEquipo(inbody.device), persona].filter(Boolean).join(' · ')}</small></div>${tieneMedida(values, 'inBodyScore') ? `<div class="cc-score"><strong>${textoMedida(values, 'inBodyScore')}</strong><small>InBody Score</small></div>` : ''}</header>
-    <p class="cc-nota">${delta ? `Cambios contra la medición del ${previousDate}${previousDevice !== inbody.device ? ` (${nombreEquipo(previousDevice)})` : ''}.` : 'Medición inicial: los cambios y la evolución aparecen con la segunda.'}</p>
-    <div class="cc-grid">${principales}</div>
-    ${conRango.length ? `<h3 class="cc-titulo">Dónde está cada valor</h3>${conRango.map(key => filaRangoInbody(key, values, client.sex, edad)).join('')}${faltaSexo ? '<button type="button" class="secondary wide-button" id="completar-sexo">Agregar el sexo al expediente</button>' : ''}` : ''}
-    ${equilibrio ? `<h3 class="cc-titulo">Equilibrio y piernas</h3><div class="cc-grid">${equilibrio}</div>` : ''}
-    ${masDatosInbody(values)}
-    ${segmentosInbody(values)}
-    ${datosDeOtrasMediciones(inbody)}
-    ${evolucionInbody(inbody.history)}
+  return `<section class="cc" id="composicion-corporal">${panelInbody(client, inbody.history)}
     <h3 class="cc-titulo">Informes</h3><div id="cc-informes"><p class="empty">Cargando informes…</p></div>
     <h3 class="cc-titulo">Mediciones</h3><ul class="cc-historial">${historial}</ul>
     <p class="inbody-review-note">Referencias generales para adultos; no son un diagnóstico médico.</p>${acciones}</section>`;
@@ -6689,7 +6688,8 @@ function renderPortal() {
     const label = measured ? `<b>${percent}%</b><small>${completed}/${measured} cumplidas</small>` : '<b>—</b><small>sin datos</small>';
     return `<div class="chart-column" title="${completed} de ${measured} sesiones medibles · ${percent === null ? 'sin datos' : `${percent}% promedio`}"><span>${label}</span><i style="height:${Math.max(4, percent || 0)}%"></i><small>${monthLabel(bucket.date)}</small></div>`;
   }).join('');
-  document.getElementById('portal-inbody').innerHTML = portalData.assessments.length ? `<div class="portal-inbody-grid">${portalData.assessments.slice(-4).reverse().map(item => `<article><span>${fechaHoraPanama(item.tested_at, false)}</span><b>${Number(item.values.weightKg || 0).toFixed(1)} kg</b><small>${Number(item.values.percentBodyFat || 0).toFixed(1)}% grasa · ${Number(item.values.skeletalMuscleMassKg || 0).toFixed(1)} kg músculo</small></article>`).join('')}</div>${portalData.bodyReports?.length ? `<div class="portal-informes">${portalData.bodyReports.map(informe => `<button type="button" class="secondary" data-portal-informe="${informe.id}">Ver informe del ${fechaHoraPanama(informe.tested_at, false)}</button>`).join('')}</div>` : ''}` : '<p class="empty">Todavía no hay evaluaciones confirmadas.</p>';
+  const perfil = portalData.client;
+  document.getElementById('portal-inbody').innerHTML = portalData.assessments.length ? `<div class="cc">${panelInbody({ sex: perfil.sex, birthDate: perfil.birth_date, heightCm: perfil.height_cm }, historialInbody(portalData.assessments), true)}<p class="inbody-review-note">Referencias generales para adultos; no son un diagnóstico médico.</p></div>${portalData.bodyReports?.length ? `<div class="portal-informes">${portalData.bodyReports.map(informe => `<button type="button" class="secondary" data-portal-informe="${informe.id}">Ver informe del ${fechaHoraPanama(informe.tested_at, false)}</button>`).join('')}</div>` : ''}` : '<p class="empty">Todavía no hay evaluaciones confirmadas.</p>';
   document.querySelectorAll('[data-portal-informe]').forEach(boton => boton.addEventListener('click', () => { const informe = portalData.bodyReports.find(item => item.id === boton.dataset.portalInforme); previewProtectedPdf(`/api/portal/body-composition/reports/${informe.id}/pdf`, 'Composición corporal', `composicion-corporal-${fechaHoraPanama(informe.tested_at, false)}.pdf`); }));
   document.getElementById('portal-routines-list').innerHTML = portalData.routines.length ? portalData.routines.map(portalRoutineCard).join('') : '<p class="empty">La entrenadora todavía no te ha asignado una rutina.</p>';
   portalRoutineHistoryMarkup();

@@ -42,8 +42,8 @@ test('AN2) sin sexo no clasifica; al registrarlo en el expediente vuelve al aná
     const texto = p.q('#composicion-corporal').textContent;
     assert.match(texto, /21-12-2026/, 'fecha de Panamá, no la de UTC'); assert.doesNotMatch(texto, /22-12-2026|2026-12-2/);
     assert.match(texto, /Medición inicial/); assert.match(texto, /Código 2/); assert.match(texto, /Equilibrado/);
-    assert.doesNotMatch(texto, /Agua corporal|Por segmento|Evolución desde/, 'nada que el H40 no mida');
-    assert.equal(estado(p, 'bmi'), 'En rango'); assert.equal(estado(p, 'visceralFatLevel'), 'En rango');
+    assert.doesNotMatch(texto, /Agua corporal|por segmento|Hidratación|Tendencia desde|Evolución completa/, 'nada que el H40 no mida');
+    assert.equal(estado(p, 'bmi'), 'Normal'); assert.equal(estado(p, 'visceralFatLevel'), 'Normal');
     assert.equal(estado(p, 'percentBodyFat'), 'Falta el sexo'); assert.equal(estado(p, 'waistHipRatio'), 'Falta el sexo');
     p.clic(p.q('#completar-sexo'));
     const select = await esperar(() => p.q('#edit-client-form [name="sex"]'), { mensaje: 'campo sexo' });
@@ -57,12 +57,14 @@ test('AN3) el mismo valor se lee distinto en hombre; un menor de edad no se clas
   const h = await crear('Hombre Adulto', { sex: 'male', birthDate: '1990-01-01' }); await medir(h.id, '2026-11-01T17:00:00.000Z', H40);
   await abrir(h.id, async p => { assert.equal(estado(p, 'percentBodyFat'), 'Sobre el rango'); assert.equal(estado(p, 'waistHipRatio'), 'En rango'); assert.match(p.q('.cc-cabecera').textContent, /Hombre · 36 años/); });
   const m = await crear('Menor De Edad', { birthDate: '2012-01-01' }); await medir(m.id, '2026-11-01T17:00:00.000Z', H40);
-  await abrir(m.id, async p => { assert.match(estado(p, 'bmi'), /menor de edad/); assert.match(estado(p, 'percentBodyFat'), /menor de edad/); assert.equal(p.q('.cc-barra'), null); assert.equal(p.q('#completar-sexo'), null); });
+  await abrir(m.id, async p => { assert.match(estado(p, 'bmi'), /menor de edad/); assert.match(estado(p, 'percentBodyFat'), /menor de edad/); assert.equal(p.q('.cc-escala'), null); assert.equal(p.q('#completar-sexo'), null); });
 });
 
-test('AN4) límites: IMC 25 y visceral 10 ya están sobre el rango; % de grasa 28 en mujer sigue en rango', async () => {
+test('AN4) límites y colores: IMC 25 y visceral 10 ya son ámbar; % de grasa 28 en mujer sigue en verde; IMC 30 es rojo', async () => {
   const c = await crear('En El Limite', { sex: 'female' }); await medir(c.id, '2026-11-01T17:00:00.000Z', { ...H40, bmi: 25, visceralFatLevel: 10, percentBodyFat: 28 });
-  await abrir(c.id, async p => { assert.equal(estado(p, 'bmi'), 'Sobre el rango'); assert.equal(estado(p, 'visceralFatLevel'), 'Sobre el rango'); assert.equal(estado(p, 'percentBodyFat'), 'En rango'); });
+  await abrir(c.id, async p => { const color = key => p.q(`[data-rango="${key}"]`).className; assert.equal(estado(p, 'bmi'), 'Sobrepeso'); assert.match(color('bmi'), /warn/); assert.equal(estado(p, 'visceralFatLevel'), 'Elevado'); assert.match(color('visceralFatLevel'), /warn/); assert.equal(estado(p, 'percentBodyFat'), 'En rango'); assert.match(color('percentBodyFat'), /good/); });
+  const d = await crear('En Rojo'); await medir(d.id, '2026-11-01T17:00:00.000Z', { ...H40, bmi: 30, visceralFatLevel: 15 });
+  await abrir(d.id, async p => { assert.equal(estado(p, 'bmi'), 'Obesidad'); assert.match(p.q('[data-rango="bmi"]').className, /bad/); assert.equal(estado(p, 'visceralFatLevel'), 'Alto'); });
 });
 
 test('AN5) otro InBody muestra agua y segmentos; con varias mediciones hay cambios y evolución', async () => {
@@ -73,8 +75,9 @@ test('AN5) otro InBody muestra agua y segmentos; con varias mediciones hay cambi
   await abrir(c.id, async p => {
     const texto = p.q('#composicion-corporal').textContent;
     assert.match(texto, /InBody 770/); assert.match(texto, /34\.9 L/); assert.match(texto, /0\.387/); assert.match(texto, /Tronco/); assert.doesNotMatch(texto, /Pierna derecha|Equilibrio y piernas|NaN|undefined/);
-    assert.match(p.q('.cc-grid').textContent, /▼ 1\.0 kg/); assert.match(p.q('.cc-grid').textContent, /▼ 1\.5 pp/);
-    assert.match(texto, /Evolución desde el 01-09-2026/); assert.match(p.q('.cc-lineas').textContent, /▼ 2\.0 kg/); assert.match(p.q('.cc-lineas').textContent, /▼ 2\.5 pp/);
+    assert.match(p.q('.cc-grid').textContent, /▼ -1\.0 kg/); assert.match(p.q('.cc-grid').textContent, /▼ -1\.5 pp/);
+    const cambio = etiqueta => p.qa('.cc-dato').find(t => t.textContent.startsWith(etiqueta)).querySelector('.cc-cambio').className; assert.match(cambio('Peso'), /neutral/); assert.match(cambio('Músculo'), /good/); assert.match(cambio('Grasa corporal'), /good/);
+    assert.match(texto, /Tendencia desde el 01-09-2026 \(3 mediciones\)/); const tendencia = p.qa('.cc-tendencia').map(t => t.textContent).join(); assert.match(tendencia, /▼ -2\.0 kg/); assert.match(tendencia, /▼ -2\.5 pp/); assert.equal(p.qa('.cc-tabla tbody tr').length, 3);
     assert.equal(p.qa('.cc-historial li').length, 3);
     p.clic(p.q('#ver-expediente')); await esperar(() => p.q('#client-documents'), { mensaje: 'expediente completo' }); assert.equal(p.qa('#composicion-corporal').length, 1);
   });
@@ -94,4 +97,17 @@ test('AN6) la estatura se guarda en el expediente, se conserva, se vacía y se v
   });
   assert.equal((await editar({ heightCm: '' })).datos.height_cm, null);
   await abrir(c.id, async p => { assert.match(p.q('.cc-cabecera').textContent, /170 cm/, 'sin dato propio, la del último InBody que la traiga'); });
+});
+
+test('AN7) el portal muestra el mismo panel, sin acciones de Eileen y sin pedir el sexo', async () => {
+  const c = await crear('Con Portal', { email: 'panel@prueba.test' });
+  await medir(c.id, '2026-10-01T17:00:00.000Z', { ...H40, weightKg: 72, trunkLeanKg: 21.5, ecwRatio: 0.401 }, 'InBody770'); await medir(c.id, '2026-11-01T17:00:00.000Z', H40);
+  const enlace = await api.post(`/api/clients/${c.id}/access-link`, {}); const acceso = await api.post(`/api/auth/access-link/${String(enlace.datos.url).split('acceso=')[1]}`, { password: 'clave-del-portal-larga' });
+  const abrirPortal = async fn => { const p = await abrirPantalla({ baseApi: servidor.base, token: acceso.datos.token, ancho: 375 }); try { await esperar(() => p.q('#portal-inbody .cc-cabecera'), { mensaje: 'panel en el portal' }); await fn(p, p.q('#portal-inbody')); assert.equal(p.errores.length, 0, p.errores.join(' | ')); } finally { await p.cerrar(); } };
+  await abrirPortal(async (p, panel) => {
+    assert.match(panel.textContent, /70\.4 kg/); assert.match(panel.textContent, /InBody 770 · 01-10-2026/); assert.equal(panel.querySelector('[data-rango="ecwRatio"] .cc-estado').textContent, 'Elevado'); assert.equal(panel.querySelector('[data-rango="bmi"] .cc-estado').textContent, 'Normal');
+    assert.equal(panel.querySelector('[data-rango="percentBodyFat"] .cc-estado'), null); assert.doesNotMatch(panel.textContent, /Falta el sexo|Agregar el sexo|Eliminar|Importar|NaN|undefined/);
+  });
+  await api.patch(`/api/clients/${c.id}`, { fullName: 'Con Portal', sex: 'female', birthDate: '1990-05-01', heightCm: 165 });
+  await abrirPortal(async (p, panel) => { assert.match(panel.querySelector('.cc-cabecera').textContent, /Mujer · 36 años · 165 cm/); assert.equal(panel.querySelector('[data-rango="percentBodyFat"] .cc-estado').textContent, 'En rango'); });
 });

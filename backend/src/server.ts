@@ -7156,7 +7156,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
         AND ${complianceSessionCondition()}
       ORDER BY s.starts_at`,
     sql`SELECT s.id, s.starts_at, s.duration_minutes, (s.client_id = ${client.id}) AS is_mine FROM sessions s JOIN clients c ON c.id = s.client_id WHERE c.owner_id = ${client.owner_id} AND s.status <> 'cancelled' AND s.starts_at BETWEEN now() - interval '60 days' AND now() + interval '90 days' ORDER BY s.starts_at`,
-    sql`SELECT tested_at, values FROM inbody_assessments WHERE client_id = ${client.id} AND extraction_status = 'ready' AND deleted_at IS NULL ORDER BY tested_at`,
+    sql`SELECT tested_at, device_model, values FROM inbody_assessments WHERE client_id = ${client.id} AND extraction_status = 'ready' AND deleted_at IS NULL ORDER BY tested_at`,
     sql`SELECT routine_id, completed_on, run_number, completed_at, completion_percent, duration_seconds FROM routine_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number`,
     sql`SELECT routine_id, completed_on, run_number, exercise_index, completed FROM routine_exercise_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number, exercise_index`,
     // El catálogo entero, no sólo lo asignado: la rutina guarda los ejercicios
@@ -7249,7 +7249,8 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
     billing_model: client.billing_model, standard_price: client.standard_price, billing_cutoff_day: client.billing_cutoff_day,
     payment_mode: client.payment_mode, credit_session_price: client.credit_session_price,
     plan_name: client.plan_name, sessions_included: client.sessions_included, validity_days: client.validity_days,
-    service_type: client.service_type, routines_per_month: client.routines_per_month
+    service_type: client.service_type, routines_per_month: client.routines_per_month,
+    sex: client.sex, birth_date: client.birth_date ? dateOnly(client.birth_date) : null, height_cm: client.height_cm == null ? null : Number(client.height_cm)
   };
   // El portal necesita conocer los intervalos ocupados para que el cliente
   // pueda elegir un horario libre, pero nunca necesita saber quién ocupa el

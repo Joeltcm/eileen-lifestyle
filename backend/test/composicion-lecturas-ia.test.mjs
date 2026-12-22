@@ -106,7 +106,7 @@ test('LI6) tras una H40 siguen a la vista los datos avanzados, con fecha y equip
   await abrir(c.id, async p => {
     const bloques = p.qa('.cc-anterior').map(b => b.textContent); assert.equal(bloques.length, 2);
     assert.match(bloques[0], /InBody 580 · 12-07-2026/); assert.match(bloques[0], /33\.3 L/); assert.match(bloques[0], /21\.00 kg/); assert.doesNotMatch(bloques[0], /1300|Pierna/, 'lo que la última sí trae no se repite');
-    assert.match(bloques[1], /InBody 770 · 01-03-2026/); assert.match(bloques[1], /80\.0 cm²/); assert.doesNotMatch(bloques[1], /Por segmento/);
+    assert.match(bloques[1], /InBody 770 · 01-03-2026/); assert.match(bloques[1], /80\.0 cm²/); assert.doesNotMatch(bloques[1], /por segmento/);
     const texto = p.q('#composicion-corporal').textContent; assert.match(texto, /del 12-07-2026 \(InBody 580\)/); assert.match(texto, /equipos distintos \(InBody 770, InBody 580, InBody H40\)/); assert.doesNotMatch(texto, /NaN|undefined/);
   });
   const s = await crear('Solo H40'); await medir(s.id, '2026-11-01T15:00:00.000Z', { weightKg: 60 }, 'H40'); await medir(s.id, '2026-12-01T15:00:00.000Z', { weightKg: 61 }, 'H40');

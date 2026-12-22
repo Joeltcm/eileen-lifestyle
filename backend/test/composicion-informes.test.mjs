@@ -29,12 +29,16 @@ test('IN1) la pantalla y el PDF nombran, redondean y clasifican igual', async ()
   process.env.DATABASE_URL ??= 'postgres://no-usada@127.0.0.1:1/no_usada'; process.env.JWT_SECRET ??= 'j'.repeat(40); process.env.SETUP_TOKEN ??= SETUP_TOKEN;
   const pdf = await import('../dist/body-composition/metrics.js');
   const app = readFileSync(new URL('../../app.js', import.meta.url), 'utf8');
-  const bloque = app.slice(app.indexOf('const inbodyMetricas = {'), app.indexOf('function filaRangoInbody('));
-  const web = new Function(`${bloque}; return { inbodyMetricas, inbodyMasDatos, inbodySegmentos, inbodyRangos, clasificarInbody };`)();
-  assert.deepEqual(pdf.metrics, web.inbodyMetricas); assert.deepEqual(pdf.extraKeys, web.inbodyMasDatos); assert.deepEqual(pdf.segments, web.inbodySegmentos); assert.deepEqual(pdf.rangeKeys, Object.keys(web.inbodyRangos));
-  for (const key of pdf.rangeKeys) for (const sexo of ['female', 'male', null]) for (const edad of [null, 17, 18, 40]) for (const valor of [0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 5, 9, 10, 18, 18.5, 20, 24.9, 25, 28, 30]) {
-    const a = pdf.classify(key, valor, sexo, edad); const b = web.clasificarInbody(key, valor, sexo, edad); assert.deepEqual([a.text, a.range], [b.texto, b.rango], `${key} ${sexo} ${edad} ${valor}`);
+  const bloque = app.slice(app.indexOf('const inbodyMetricas = {'), app.indexOf('const chipCambio ='));
+  const web = new Function(`${bloque}; return { inbodyMetricas, inbodyMasDatos, inbodySegmentos, inbodyConEscala, inbodyDireccion, clasificarInbody, cambioInbody };`)();
+  assert.deepEqual(pdf.metrics, web.inbodyMetricas); assert.deepEqual(pdf.extraKeys, web.inbodyMasDatos); assert.deepEqual(pdf.segments, web.inbodySegmentos); assert.deepEqual(pdf.rangeKeys, web.inbodyConEscala); assert.deepEqual(pdf.direction, web.inbodyDireccion);
+  for (const key of [...pdf.rangeKeys, 'ecwRatio']) for (const sexo of ['female', 'male', null]) for (const edad of [null, 17, 18, 40]) for (const valor of [0.359, 0.36, 0.39, 0.391, 0.4, 0.401, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 5, 9, 10, 18, 18.5, 20, 15, 24.9, 25, 28, 30]) {
+    const a = pdf.classify(key, valor, sexo, edad); const b = web.clasificarInbody(key, valor, sexo, edad); assert.deepEqual([a.tone, a.text, a.scale], [b.tono, b.texto, b.escala], `${key} ${sexo} ${edad} ${valor}`);
   }
+  for (const key of Object.keys(pdf.metrics)) for (const [ahora, antes] of [[10, 9], [9, 10], [9, 9]]) {
+    const a = pdf.changeOf(key, { [key]: ahora }, { [key]: antes }); const b = web.cambioInbody(key, { [key]: ahora }, { [key]: antes }); assert.deepEqual([a.value, a.tone, a.text], [b.valor, b.tono, b.texto.replace(/^[▲▼] /, '')], key);
+  }
+  assert.equal(pdf.changeOf('weightKg', { weightKg: 1 }, {}), null); assert.equal(web.cambioInbody('weightKg', { weightKg: 1 }, undefined), null);
 });
 
 test('IN2) el PDF trae los valores guardados, las notas y los datos del equipo anterior, en dos páginas', async () => {
@@ -45,7 +49,7 @@ test('IN2) el PDF trae los valores guardados, las notas y los datos del equipo a
   const pdf = await bajar(deInforme(r.datos.id)); assert.equal(pdf.estado, 200); assert.match(pdf.tipo, /pdf/); assert.match(pdf.nombre, /composicion-corporal-ana-munoz-21-12-2026\.pdf/); assert.match(pdf.cache, /no-store/); assert.equal(paginas(pdf.bytes), 2);
   // Cada texto del PDF sale en trozos: se compara sin espacios.
   const texto = pdfText(pdf.bytes).replace(/\s/g, '');
-  for (const esperado of ['AnaMuñoz', 'Hombre·36años·173cm', 'EileendePrueba', '21-12-20267:59p.m.', 'InBodyH40', '70.4kg', '28.9kg', '24.3%', '1480kcal', 'Sobreelrango', 'InBody580·01-03-2026', '38.1L', '23.50kg', '+1.4kg', '+4.4kg', '+4.3pp', 'Buenavance.', 'Seguirasí.', 'Bajargrasa', '15-02-2027']) assert.ok(texto.includes(esperado), `${esperado} en ${texto}`);
+  for (const esperado of ['AnaMuñoz', 'Hombre·36años·173cm', 'EileendePrueba', '21-12-20267:59p.m.', 'InBodyH40', '70.4kg', '28.9kg', '24.3%', '1480kcal', 'Sobreelrango', 'Normal', 'InBody580·01-03-2026', '38.1L', '23.50kg', '+1.4kg', '+4.4kg', '+4.3pp', 'Buenavance.', 'Seguirasí.', 'Bajargrasa', '15-02-2027']) assert.ok(texto.includes(esperado), `${esperado} en ${texto}`);
   assert.doesNotMatch(texto, /NaN|undefined|Infinity|22-12-20267/);
 });
 

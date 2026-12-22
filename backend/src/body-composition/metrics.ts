@@ -17,24 +17,38 @@ export const metrics: Record<string, [string, string, number]> = {
 };
 export const extraKeys = ['softLeanMassKg', 'fatFreeMassKg', 'basalMetabolicRateKcal', 'recommendedCaloriesKcal', 'totalBodyWaterL', 'intracellularWaterL', 'extracellularWaterL', 'ecwRatio', 'proteinKg', 'mineralsKg', 'boneMineralContentKg', 'visceralFatAreaCm2', 'phaseAngleDeg', 'waistCircumferenceCm', 'heightCm', 'targetWeightKg', 'weightControlKg', 'fatControlKg', 'muscleControlKg'];
 export const segments: Array<[string, string]> = [['Brazo derecho', 'rightArm'], ['Brazo izquierdo', 'leftArm'], ['Tronco', 'trunk'], ['Pierna derecha', 'rightLeg'], ['Pierna izquierda', 'leftLeg']];
-export const rangeKeys = ['bmi', 'visceralFatLevel', 'percentBodyFat', 'waistHipRatio'];
+export const rangeKeys = ['percentBodyFat', 'bmi', 'visceralFatLevel', 'waistHipRatio'];
+// Hacia dónde mejora cada métrica; las que no están (peso, IMC) no se juzgan.
+export const direction: Record<string, number> = { skeletalMuscleMassKg: 1, softLeanMassKg: 1, fatFreeMassKg: 1, inBodyScore: 1, percentBodyFat: -1, bodyFatMassKg: -1, visceralFatLevel: -1, waistHipRatio: -1, ecwRatio: -1 };
 
 export const has = (values: Values, key: string) => values[key] !== null && values[key] !== undefined && values[key] !== '' && Number.isFinite(Number(values[key]));
 export const show = (values: Values, key: string) => (has(values, key) ? `${Number(values[key]).toFixed(metrics[key][2])}${metrics[key][1]}` : '-');
 
-export function rangeOf(key: string, sex: Sex): [number, number] | null {
-  if (key === 'bmi') return [18.5, 25];
-  if (key === 'visceralFatLevel') return [0, 10];
-  if (!sex) return null;
-  if (key === 'percentBodyFat') return sex === 'female' ? [18, 28] : [10, 20];
-  return sex === 'female' ? [0.75, 0.85] : [0.8, 0.9];
+export type Tone = 'good' | 'warn' | 'bad' | 'neutral' | null;
+export type Zone = [number, boolean, Tone, string];
+export type Scale = { desde: number; hasta: number; zonas: Zone[]; referencia: string };
+// Cada zona es [límite, incluye el límite, color, texto]. Las fuentes de los
+// rangos están en app.js, junto a la misma función.
+export function scaleOf(key: string, sexo: Sex): Scale | null {
+  if (key === 'bmi') return { desde: 15, hasta: 35, zonas: [[18.5, false, 'warn', 'Bajo peso'], [25, false, 'good', 'Normal'], [30, false, 'warn', 'Sobrepeso'], [Infinity, true, 'bad', 'Obesidad']], referencia: 'Normal: 18.5 a 24.9' };
+  if (key === 'visceralFatLevel') return { desde: 0, hasta: 20, zonas: [[10, false, 'good', 'Normal'], [15, false, 'warn', 'Elevado'], [Infinity, true, 'bad', 'Alto']], referencia: 'Normal: 1 a 9 · Alto: 15 o más' };
+  if (key === 'ecwRatio') return { desde: 0.34, hasta: 0.42, zonas: [[0.36, false, 'warn', 'Bajo'], [0.39, true, 'good', 'Normal'], [0.4, true, 'warn', 'Límite'], [Infinity, true, 'bad', 'Elevado']], referencia: 'Normal: 0.360 a 0.390' };
+  if (!sexo) return null;
+  const mujer = sexo === 'female'; const quien = mujer ? 'mujer' : 'hombre';
+  const zonas = (min: number, max: number): Zone[] => [[min, false, 'warn', 'Bajo el rango'], [max, true, 'good', 'En rango'], [Infinity, true, 'warn', 'Sobre el rango']];
+  if (key === 'percentBodyFat') return mujer ? { desde: 8, hasta: 43, zonas: zonas(18, 28), referencia: `Rango para ${quien}: 18 a 28%` } : { desde: 0, hasta: 35, zonas: zonas(10, 20), referencia: `Rango para ${quien}: 10 a 20%` };
+  return mujer ? { desde: 0.65, hasta: 1, zonas: zonas(0.75, 0.85), referencia: `Rango para ${quien}: 0.75 a 0.85` } : { desde: 0.7, hasta: 1.05, zonas: zonas(0.8, 0.9), referencia: `Rango para ${quien}: 0.80 a 0.90` };
 }
-// Sin sexo o en menores de 18 no se clasifica: los rangos son de adulto.
-export function classify(key: string, value: number, sex: Sex, age: number | null): { text: string; range: [number, number] | null } {
-  if (age !== null && age < 18) return { text: 'Sin rango: menor de edad', range: null };
-  const range = rangeOf(key, sex);
-  if (!range) return { text: 'Falta el sexo', range: null };
-  // IMC y grasa visceral: el límite superior ya queda fuera.
-  const over = key === 'bmi' || key === 'visceralFatLevel' ? value >= range[1] : value > range[1];
-  return { text: over ? 'Sobre el rango' : value < range[0] ? 'Bajo el rango' : 'En rango', range };
+// Sin sexo o en menores de 18 no se clasifica: las escalas son de adulto.
+export function classify(key: string, value: number, sex: Sex, age: number | null): { tone: Tone; text: string; scale: Scale | null } {
+  if (age !== null && age < 18) return { tone: null, text: 'Sin rango: menor de edad', scale: null };
+  const scale = scaleOf(key, sex);
+  if (!scale) return { tone: null, text: 'Falta el sexo', scale: null };
+  const [, , tone, text] = scale.zonas.find(([limit, inclusive]) => value < limit || (inclusive && value === limit))!;
+  return { tone, text, scale };
+}
+export function changeOf(key: string, now: Values, before: Values | undefined): { value: number; tone: Tone; text: string } | null {
+  if (!before || !has(now, key) || !has(before, key)) return null;
+  const [, unit, digits] = metrics[key]; const value = Number((Number(now[key]) - Number(before[key])).toFixed(digits)); const way = direction[key] || 0;
+  return { value, tone: !value || !way ? 'neutral' : (value > 0) === (way > 0) ? 'good' : 'bad', text: value ? `${value > 0 ? '+' : '-'}${Math.abs(value).toFixed(digits)}${unit === '%' ? ' pp' : unit}` : 'sin cambio' };
 }

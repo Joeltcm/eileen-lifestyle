@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v375-composicion-con-color', version: 375, date: '22-12-2026', title: 'Composición corporal, más clara y con color',
+    items: [
+      { icon: '🚦', title: 'Indicadores con color', text: 'Verde si el valor está bien, ámbar si está fuera del rango y rojo si está alto. El estado también va escrito.' },
+      { icon: '📈', title: 'Cambios y tendencia', text: 'Cada tarjeta dice cuánto cambió: verde si mejora y rojo si retrocede. El peso queda en gris, porque depende de la meta de cada cliente.' },
+      { icon: '📱', title: 'El cliente ve lo mismo', text: 'Su portal muestra ahora el mismo análisis que tú ves, y el informe en PDF tiene el mismo diseño.' }
+    ]
+  },
+  {
     id: '2026-12-22-v374-informes-composicion', version: 374, date: '22-12-2026', title: 'Informes de composición corporal en PDF',
     items: [
       { icon: '📄', title: 'Un informe por medición', text: 'En el análisis del cliente, toca «Crear informe de la última medición», escribe tus notas y guarda: el PDF queda listo para descargar o imprimir.' },
