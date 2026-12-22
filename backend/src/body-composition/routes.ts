@@ -1,10 +1,13 @@
-// Rutas de composición corporal (Fase 1): importar el CSV de InBody H40 y
-// recuperar mediciones de la papelera. Todo va con requireStaff y filtrado por
-// dueño, igual que el resto del expediente.
-import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
+// Rutas de composición corporal: importar el CSV de InBody H40, recuperar
+// mediciones de la papelera e informes en PDF. Lo del expediente va con
+// requireStaff y filtrado por dueño; lo del portal, por la cuenta del cliente.
+import type { FastifyInstance, FastifyReply, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
 import type { TransactionSql } from 'postgres';
 import { sql } from '../db.js';
+import { sendPdf } from '../pdf-response.js';
+import { fechaDmy } from '../panama-date.js';
+import { bodyCompositionPdf, type ReportSnapshot } from './report-pdf.js';
 import { planCsvImport, sha256Of, type ExistingMeasurement, type PlannedItem } from './import.js';
 
 type AuthUser = { sub: string; role: string; email: string };
@@ -35,7 +38,100 @@ async function medicionesVivas(clientId: string, transaction: TransactionSql): P
   return rows.map(row => ({ testedAt: row.tested_at as Date, values: row.values as Record<string, unknown> }));
 }
 
-export async function registerBodyCompositionRoutes(app: FastifyInstance, requireStaff: preHandlerHookHandler) {
+const reportBody = z.object({
+  assessmentId: z.string().uuid(),
+  observations: z.string().trim().max(1500).default(''),
+  goals: z.string().trim().max(1500).default(''),
+  nextEvaluation: z.union([z.string().date(), z.literal('')]).nullish().transform(value => value || null),
+  shared: z.boolean().default(false)
+});
+// Un informe cuya medición está en la papelera no se ve; vuelve si se restaura.
+const reportColumns = sql`r.id, r.assessment_id, r.observations, r.goals, r.next_evaluation::text AS next_evaluation, r.shared_at, r.updated_at, a.tested_at, a.device_model`;
+
+export const sharedBodyReports = (clientId: string) => sql`
+  SELECT r.id, a.tested_at FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id
+  WHERE r.client_id = ${clientId} AND r.shared_at IS NOT NULL AND a.deleted_at IS NULL ORDER BY a.tested_at DESC`;
+
+async function sendReport(reply: FastifyReply, row: Record<string, any> | undefined) {
+  if (!row) return reply.code(404).send({ error: 'Informe no encontrado' });
+  const snapshot = row.snapshot as ReportSnapshot;
+  const name = snapshot.client.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const pdf = await bodyCompositionPdf(snapshot, { observations: row.observations, goals: row.goals, nextEvaluation: row.next_evaluation }, row.updated_at);
+  return sendPdf(reply, pdf, `composicion-corporal-${name}-${fechaDmy(row.tested_at)}.pdf`);
+}
+
+export async function registerBodyCompositionRoutes(app: FastifyInstance, requireStaff: preHandlerHookHandler, requireAuth: preHandlerHookHandler) {
+  app.get('/api/clients/:clientId/body-composition/reports', { preHandler: requireStaff }, async (request, reply) => {
+    const auth = request.user as AuthUser;
+    const clientId = z.string().uuid().parse((request.params as { clientId: string }).clientId);
+    if (!(await clienteDelDueño(clientId, auth.sub))) return reply.code(404).send({ error: 'Cliente no encontrado' });
+    return { reports: await sql`
+      SELECT ${reportColumns} FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id
+      WHERE r.client_id = ${clientId} AND a.deleted_at IS NULL ORDER BY a.tested_at DESC` };
+  });
+
+  // Crea el informe de una medición o actualiza el que ya tiene, con los valores
+  // de ese momento.
+  app.post('/api/clients/:clientId/body-composition/reports', { preHandler: requireStaff }, async (request, reply) => {
+    const auth = request.user as AuthUser;
+    const clientId = z.string().uuid().parse((request.params as { clientId: string }).clientId);
+    const input = reportBody.parse(request.body);
+    const saved = await sql.begin(async transaction => {
+      const [client] = await transaction`
+        SELECT c.full_name, c.sex, c.birth_date::text AS birth_date, u.full_name AS trainer
+        FROM clients c JOIN users u ON u.id = c.owner_id WHERE c.id = ${clientId} AND c.owner_id = ${auth.sub} FOR UPDATE OF c`;
+      if (!client) return null;
+      const readings = await transaction`
+        SELECT a.tested_at, a.device_model, a.values FROM inbody_assessments a
+        JOIN inbody_assessments current ON current.id = ${input.assessmentId} AND current.client_id = a.client_id
+          AND current.deleted_at IS NULL AND current.extraction_status = 'ready'
+        WHERE a.client_id = ${clientId} AND a.deleted_at IS NULL AND a.extraction_status = 'ready' AND a.tested_at <= current.tested_at
+        ORDER BY a.tested_at`;
+      if (!readings.length) return null;
+      const snapshot = {
+        client: client.full_name, trainer: client.trainer, sex: client.sex, birthDate: client.birth_date,
+        readings: readings.map(row => ({ testedAt: (row.tested_at as Date).toISOString(), device: row.device_model || '', values: row.values }))
+      };
+      const [report] = await transaction`
+        INSERT INTO body_measurement_reports (client_id, assessment_id, snapshot, observations, goals, next_evaluation, shared_at, created_by)
+        VALUES (${clientId}, ${input.assessmentId}, ${transaction.json(snapshot)}, ${input.observations}, ${input.goals}, ${input.nextEvaluation}, ${input.shared ? transaction`now()` : null}, ${auth.sub})
+        ON CONFLICT (assessment_id) DO UPDATE SET snapshot = EXCLUDED.snapshot, observations = EXCLUDED.observations, goals = EXCLUDED.goals,
+          next_evaluation = EXCLUDED.next_evaluation, updated_at = now(),
+          shared_at = CASE WHEN EXCLUDED.shared_at IS NULL THEN NULL ELSE COALESCE(body_measurement_reports.shared_at, EXCLUDED.shared_at) END
+        RETURNING id, shared_at`;
+      await transaction`
+        INSERT INTO audit_log (user_id, user_email, action, route, target_id, detail, ip)
+        VALUES (${auth.sub}, ${auth.email || null}, 'POST', ${request.routeOptions.url || ''}, ${report.id}, ${transaction.json({ clientId, assessmentId: input.assessmentId, shared: input.shared })}, ${request.ip || null})`;
+      return report;
+    });
+    if (!saved) return reply.code(404).send({ error: 'Medición no encontrada' });
+    return reply.code(201).send({ id: saved.id, shared_at: saved.shared_at });
+  });
+
+  app.delete('/api/body-composition/reports/:id', { preHandler: requireStaff }, async (request, reply) => {
+    const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id);
+    const [row] = await sql`DELETE FROM body_measurement_reports r USING clients c WHERE r.id = ${id} AND c.id = r.client_id AND c.owner_id = ${auth.sub} RETURNING r.client_id, r.assessment_id`;
+    if (!row) return reply.code(404).send({ error: 'Informe no encontrado' });
+    return { deleted: true, clientId: row.client_id, assessmentId: row.assessment_id };
+  });
+
+  app.get('/api/body-composition/reports/:id/pdf', { preHandler: requireStaff }, async (request, reply) => {
+    const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id);
+    const [row] = await sql`
+      SELECT ${reportColumns}, r.snapshot FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id JOIN clients c ON c.id = r.client_id
+      WHERE r.id = ${id} AND c.owner_id = ${auth.sub} AND a.deleted_at IS NULL`;
+    return sendReport(reply, row);
+  });
+
+  app.get('/api/portal/body-composition/reports/:id/pdf', { preHandler: requireAuth }, async (request, reply) => {
+    const auth = request.user as AuthUser; const id = z.string().uuid().parse((request.params as { id: string }).id);
+    if (auth.role !== 'client') return reply.code(403).send({ error: 'Acceso exclusivo para clientes' });
+    const [row] = await sql`
+      SELECT ${reportColumns}, r.snapshot FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id JOIN clients c ON c.id = r.client_id
+      WHERE r.id = ${id} AND c.portal_user_id = ${auth.sub} AND r.shared_at IS NOT NULL AND a.deleted_at IS NULL`;
+    return sendReport(reply, row);
+  });
+
   app.post('/api/clients/:clientId/body-composition/import/preview', { preHandler: requireStaff, bodyLimit: BODY_LIMIT }, async (request, reply) => {
     const auth = request.user as AuthUser;
     const clientId = z.string().uuid().parse((request.params as { clientId: string }).clientId);

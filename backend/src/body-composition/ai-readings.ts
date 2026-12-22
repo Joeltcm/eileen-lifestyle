@@ -8,7 +8,7 @@ export type MergedReading = { documentId: string; deviceModel: string | null; te
 
 // Panamá es UTC-5 todo el año. Las 12:00 en punto son el relleno de «el reporte no trae hora».
 const panamaDay = (iso: string) => new Date(Date.parse(iso) - 5 * 3_600_000).toISOString().slice(0, 10);
-const withoutTime = (iso: string) => iso.slice(11, 19) === '17:00:00';
+export const withoutTime = (iso: string) => iso.slice(11, 19) === '17:00:00';
 
 // Las páginas con hora van primero; una sin hora se une a la medición de ese día
 // si hay una sola. Con dos en el mismo día queda aparte y la revisa Eileen.

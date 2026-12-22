@@ -10,6 +10,7 @@
  *  - Los textos pueden llevar variables ({{cliente}}, {{vigencia}}, {{total}}…) que se resuelven al mostrar la cotización.
  *  - El enlace público (#cotizacion=TOKEN) es de solo lectura; cuenta las veces que se abre para que Eileen sepa si la vieron.
  */
+import { sendPdf } from './pdf-response.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import type { TransactionSql } from 'postgres';
@@ -31,14 +32,6 @@ async function requireStaff(request: FastifyRequest) {
     (error as Error & { statusCode: number }).statusCode = 403;
     throw error;
   }
-}
-
-function sendPdf(reply: FastifyReply, buffer: Buffer, fileName: string) {
-  reply.header('Content-Type', 'application/pdf');
-  reply.header('Content-Disposition', `inline; filename="${fileName.replace(/[^a-zA-Z0-9._-]/g, '-')}"`);
-  reply.header('Cache-Control', 'private, no-store');
-  reply.header('X-Content-Type-Options', 'nosniff');
-  return reply.send(buffer);
 }
 
 const visitas = new Map<string, { n: number; desde: number }>();

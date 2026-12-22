@@ -6,7 +6,7 @@ import type { RoutineComplianceAllRow, RoutineComplianceSeries } from './routine
 type PdfRecord = Record<string, any>;
 type Column = { label: string; key: string; width: number; align?: 'left' | 'right' | 'center'; format?: (value: any, row: PdfRecord) => string };
 
-const colors = { ink: '#493740', muted: '#7a6d73', rose: '#b66f8d', blush: '#f3dce5', pale: '#faf5f7', line: '#eadfe3', green: '#5d876f', amber: '#a97725' };
+export const colors = { ink: '#493740', muted: '#7a6d73', rose: '#b66f8d', blush: '#f3dce5', pale: '#faf5f7', line: '#eadfe3', green: '#5d876f', amber: '#a97725' };
 const brand = {
   plum: '#4b3943',
   pink: '#efbfd0',
@@ -20,7 +20,7 @@ const fechaCelda = (value: unknown) => fechaDmy(value);
 const clean = (value: unknown) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 const status = (value: unknown) => value === 'confirmed' ? 'Pagada' : value === 'void' ? 'Anulada' : 'Pendiente';
 
-function pdfBuffer(draw: (document: PDFKit.PDFDocument) => void, createdAt?: Date | string) {
+export function pdfBuffer(draw: (document: PDFKit.PDFDocument) => void, createdAt?: Date | string) {
   return new Promise<Buffer>((resolve, reject) => {
     const document = new PDFDocument({ size: 'LETTER', margin: 42, bufferPages: true, info: { Author: 'Eileen Lifestyle', Creator: 'Eileen Lifestyle', ...(createdAt ? { CreationDate: new Date(createdAt), ModDate: new Date(createdAt) } : {}) } });
     const chunks: Buffer[] = [];
@@ -108,7 +108,7 @@ function brandMark(document: PDFKit.PDFDocument, x: number, y: number, size: num
   document.restore();
 }
 
-function brandHeader(document: PDFKit.PDFDocument, title: string, subtitle: string) {
+export function brandHeader(document: PDFKit.PDFDocument, title: string, subtitle: string) {
   // Keep PDF exports aligned with the canonical PWA artwork in /icon.svg.
   brandMark(document, 42, 38, 38);
   document.font('Helvetica-Bold').fontSize(15).fillColor(colors.ink).text('Eileen Lifestyle', 91, 43);
@@ -119,7 +119,7 @@ function brandHeader(document: PDFKit.PDFDocument, title: string, subtitle: stri
   document.y = 171;
 }
 
-function ensureSpace(document: PDFKit.PDFDocument, height: number, continuedTitle = 'Eileen Lifestyle') {
+export function ensureSpace(document: PDFKit.PDFDocument, height: number, continuedTitle = 'Eileen Lifestyle') {
   if (document.y + height <= document.page.height - 48) return;
   document.addPage();
   document.font('Helvetica-Bold').fontSize(11).fillColor(colors.ink).text(continuedTitle, 42, 38);
@@ -127,12 +127,12 @@ function ensureSpace(document: PDFKit.PDFDocument, height: number, continuedTitl
   document.y = 72;
 }
 
-function infoPair(document: PDFKit.PDFDocument, label: string, value: string, x: number, y: number, width: number) {
+export function infoPair(document: PDFKit.PDFDocument, label: string, value: string, x: number, y: number, width: number) {
   document.font('Helvetica-Bold').fontSize(7).fillColor(colors.muted).text(label.toUpperCase(), x, y, { width });
   document.font('Helvetica').fontSize(10).fillColor(colors.ink).text(value || '-', x, y + 12, { width });
 }
 
-function summaryBoxes(document: PDFKit.PDFDocument, values: Array<{ label: string; value: string }>) {
+export function summaryBoxes(document: PDFKit.PDFDocument, values: Array<{ label: string; value: string }>) {
   const gap = 8; const width = (document.page.width - 84 - gap * (values.length - 1)) / values.length; const y = document.y;
   values.forEach((item, index) => {
     const x = 42 + index * (width + gap);
@@ -143,7 +143,7 @@ function summaryBoxes(document: PDFKit.PDFDocument, values: Array<{ label: strin
   document.y = y + 70;
 }
 
-function table(document: PDFKit.PDFDocument, columns: Column[], rows: PdfRecord[], continuedTitle: string) {
+export function table(document: PDFKit.PDFDocument, columns: Column[], rows: PdfRecord[], continuedTitle: string) {
   const startX = 42; const headerHeight = 24; const rowHeight = 29;
   const drawHeader = () => {
     ensureSpace(document, headerHeight + rowHeight, continuedTitle);

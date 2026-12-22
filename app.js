@@ -1,4 +1,4 @@
-const APP_VERSION = '373';
+const APP_VERSION = '374';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -3806,10 +3806,47 @@ function bodyCompositionSection(client) {
     ${segmentosInbody(values)}
     ${datosDeOtrasMediciones(inbody)}
     ${evolucionInbody(inbody.history)}
+    <h3 class="cc-titulo">Informes</h3><div id="cc-informes"><p class="empty">Cargando informes…</p></div>
     <h3 class="cc-titulo">Mediciones</h3><ul class="cc-historial">${historial}</ul>
     <p class="inbody-review-note">Referencias generales para adultos; no son un diagnóstico médico.</p>${acciones}</section>`;
 }
+// Un informe por medición: lleva las notas de Eileen y los valores de ese momento.
+const verInforme = (informe, client) => previewProtectedPdf(`/api/body-composition/reports/${informe.id}/pdf`, `Composición corporal · ${client.name}`, `composicion-corporal-${fechaHoraPanama(informe.tested_at, false)}.pdf`);
+async function cargarInformes(box, client) {
+  const destino = box.querySelector('#cc-informes'); if (!destino) return;
+  try {
+    const { reports } = await api(`/api/clients/${client.id}/body-composition/reports`);
+    const pendiente = !reports.some(informe => informe.assessment_id === client.inbody.id);
+    destino.innerHTML = `${reports.length ? `<ul class="cc-historial">${reports.map(informe => `<li><div><b>${fechaMedicion(informe.tested_at)}</b><small>${nombreEquipo(informe.device_model)} · ${informe.shared_at ? 'Compartido en el portal' : 'Sin compartir'}</small></div><div class="cc-historial-botones"><button type="button" class="secondary session-use" data-ver-informe="${informe.id}">Ver</button><button type="button" class="secondary session-use" data-editar-informe="${informe.id}">Editar informe</button></div></li>`).join('')}</ul>` : ''}${pendiente ? '<button type="button" class="secondary wide-button" id="crear-informe">Crear informe de la última medición</button>' : ''}`;
+    destino.querySelectorAll('[data-ver-informe]').forEach(boton => boton.addEventListener('click', () => verInforme(reports.find(item => item.id === boton.dataset.verInforme), client)));
+    destino.querySelectorAll('[data-editar-informe]').forEach(boton => boton.addEventListener('click', () => editarInforme(client, reports.find(item => item.id === boton.dataset.editarInforme))));
+    destino.querySelector('#crear-informe')?.addEventListener('click', () => editarInforme(client, { assessment_id: client.inbody.id, tested_at: client.inbody.testedAt }));
+  } catch (error) { destino.innerHTML = `<p class="empty">${escapeHtml(error.message)}</p>`; }
+}
+function editarInforme(client, informe) {
+  const box = document.createElement('div'); const demo = client.serviceMode === 'demo';
+  box.innerHTML = `<form id="informe-form"><p class="eyebrow">INFORME DE COMPOSICIÓN CORPORAL</p><h2>${escapeHtml(client.name)}</h2><p class="cc-nota">Medición: ${fechaMedicion(informe.tested_at)}<br>Las notas son opcionales y salen en el PDF.</p>
+    <label>Observaciones<textarea name="observations" rows="4" maxlength="1500">${escapeHtml(informe.observations || '')}</textarea></label>
+    <label>Objetivos<textarea name="goals" rows="3" maxlength="1500">${escapeHtml(informe.goals || '')}</textarea></label>
+    <label>Próxima evaluación<input name="nextEvaluation" type="date" value="${escapeHtml(informe.next_evaluation || '')}"></label>
+    ${demo ? '<p class="cc-nota">Es un cliente demo: su portal no muestra informes.</p>' : `<label class="cc-compartir"><input name="shared" type="checkbox"${informe.shared_at ? ' checked' : ''}> Compartir en el portal del cliente</label>`}
+    <button class="primary wide-button">Guardar y ver el PDF</button>${informe.id ? '<button type="button" class="secondary wide-button" id="eliminar-informe">Eliminar informe</button>' : ''}<button type="button" class="secondary wide-button" id="volver-analisis">Volver al análisis</button></form>`;
+  openModal(box); modal.scrollTop = 0;
+  box.querySelector('#volver-analisis').addEventListener('click', () => bodyCompositionView(client.id));
+  box.querySelector('#eliminar-informe')?.addEventListener('click', async () => {
+    if (!window.confirm('¿Eliminar este informe? También deja de verse en el portal. La medición no se borra.')) return;
+    try { await api(`/api/body-composition/reports/${informe.id}`, { method: 'DELETE' }); toast('Informe eliminado'); bodyCompositionView(client.id); } catch (error) { toast(error.message, true); }
+  });
+  box.querySelector('form').addEventListener('submit', async event => {
+    event.preventDefault(); const form = new FormData(event.currentTarget); const boton = event.currentTarget.querySelector('.primary'); boton.disabled = true;
+    try {
+      const { id } = await api(`/api/clients/${client.id}/body-composition/reports`, { method: 'POST', body: { assessmentId: informe.assessment_id, observations: form.get('observations'), goals: form.get('goals'), nextEvaluation: form.get('nextEvaluation'), shared: form.get('shared') === 'on' } });
+      toast('Informe guardado'); await verInforme({ ...informe, id }, client);
+    } catch (error) { toast(error.message, true); boton.disabled = false; }
+  });
+}
 function wireBodyComposition(box, client) {
+  if (client.inbody) cargarInformes(box, client);
   const accion = (id, fn) => box.querySelector(`#${id}`)?.addEventListener('click', fn);
   accion('open-scan', () => inbodyImport(client));
   accion('open-csv-import', () => inbodyCsvImport(client));
@@ -6650,7 +6687,8 @@ function renderPortal() {
     const label = measured ? `<b>${percent}%</b><small>${completed}/${measured} cumplidas</small>` : '<b>—</b><small>sin datos</small>';
     return `<div class="chart-column" title="${completed} de ${measured} sesiones medibles · ${percent === null ? 'sin datos' : `${percent}% promedio`}"><span>${label}</span><i style="height:${Math.max(4, percent || 0)}%"></i><small>${monthLabel(bucket.date)}</small></div>`;
   }).join('');
-  document.getElementById('portal-inbody').innerHTML = portalData.assessments.length ? `<div class="portal-inbody-grid">${portalData.assessments.slice(-4).reverse().map(item => `<article><span>${fechaHoraPanama(item.tested_at, false)}</span><b>${Number(item.values.weightKg || 0).toFixed(1)} kg</b><small>${Number(item.values.percentBodyFat || 0).toFixed(1)}% grasa · ${Number(item.values.skeletalMuscleMassKg || 0).toFixed(1)} kg músculo</small></article>`).join('')}</div>` : '<p class="empty">Todavía no hay evaluaciones confirmadas.</p>';
+  document.getElementById('portal-inbody').innerHTML = portalData.assessments.length ? `<div class="portal-inbody-grid">${portalData.assessments.slice(-4).reverse().map(item => `<article><span>${fechaHoraPanama(item.tested_at, false)}</span><b>${Number(item.values.weightKg || 0).toFixed(1)} kg</b><small>${Number(item.values.percentBodyFat || 0).toFixed(1)}% grasa · ${Number(item.values.skeletalMuscleMassKg || 0).toFixed(1)} kg músculo</small></article>`).join('')}</div>${portalData.bodyReports?.length ? `<div class="portal-informes">${portalData.bodyReports.map(informe => `<button type="button" class="secondary" data-portal-informe="${informe.id}">Ver informe del ${fechaHoraPanama(informe.tested_at, false)}</button>`).join('')}</div>` : ''}` : '<p class="empty">Todavía no hay evaluaciones confirmadas.</p>';
+  document.querySelectorAll('[data-portal-informe]').forEach(boton => boton.addEventListener('click', () => { const informe = portalData.bodyReports.find(item => item.id === boton.dataset.portalInforme); previewProtectedPdf(`/api/portal/body-composition/reports/${informe.id}/pdf`, 'Composición corporal', `composicion-corporal-${fechaHoraPanama(informe.tested_at, false)}.pdf`); }));
   document.getElementById('portal-routines-list').innerHTML = portalData.routines.length ? portalData.routines.map(portalRoutineCard).join('') : '<p class="empty">La entrenadora todavía no te ha asignado una rutina.</p>';
   portalRoutineHistoryMarkup();
   portalRoutineCycleSection(client);

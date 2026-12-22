@@ -3,7 +3,7 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import postgres from 'postgres';
 import { createHash } from 'node:crypto';
-import { inflateSync } from 'node:zlib';
+import { pdfText } from './pdf-texto.mjs';
 import { readFile } from 'node:fs/promises';
 import { CREDENCIALES, SETUP_TOKEN, cliente, levantar } from './harness.mjs';
 import { abrirPantalla, esperar } from './ui-harness.mjs';
@@ -48,17 +48,6 @@ async function commercialSnapshot(clientId) {
   const memberships = await db`SELECT * FROM memberships WHERE client_id = ${clientId} ORDER BY id`;
   return JSON.parse(JSON.stringify({ client, subscriptions, billingInvoices, billingLines, legacyInvoices, packages, memberships }));
 }
-// PDFKit usa Helvetica/WinAnsi. Inspeccionamos los operandos hexadecimales de
-// sus streams de texto: no dependemos de una instalación externa en CI.
-function pdfText(bytes) {
-  const source = bytes.toString('latin1'); let text = '';
-  for (const match of source.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
-    let stream; try { stream = inflateSync(Buffer.from(match[1], 'latin1')).toString('latin1'); } catch { continue; }
-    for (const operand of stream.matchAll(/<([0-9a-f]+)>/gi)) text += Buffer.from(operand[1], 'hex').toString('latin1');
-  }
-  return text.replace(/\s+/g, ' ');
-}
-
 test('los tres modelos precargan referencias sin acoplar el contrato al catálogo', async () => {
   for (const model of ['mensualidad', 'paquete', 'rutinas']) {
     const s = await scenario(model);

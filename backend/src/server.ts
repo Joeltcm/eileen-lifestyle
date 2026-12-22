@@ -11,6 +11,7 @@ import { config } from './config.js';
 import type { Fragment, TransactionSql } from 'postgres';
 import { sql } from './db.js';
 import { createDownloadUrl, createUploadUrl, deleteObject, downloadObject, storageReady, uploadObject, verifyUpload } from './storage.js';
+import { sendPdf } from './pdf-response.js';
 import { mergeReadings, saveReadings, type PageReading } from './body-composition/ai-readings.js';
 import { extractInBodyDocument, extractInBodyImage, inbodyAnalysisReady, inbodyAnalysisSetup, prepareInBodyImage, validateExtraction, validateInBodyValues } from './inbody-analysis.js';
 import { cancelSessionInGoogle, registerGoogleCalendarRoutes, removeSessionFromGoogle, syncSessionToGoogle } from './google-calendar.js';
@@ -21,7 +22,7 @@ import { normalizeRegisteredVideo } from './video-upload-normalizer.js';
 import { accountStatementPdf, billingInvoicePdf, billingKindLabel, compliancePdf, contractPdf, invoicePdf, monthlyFinancePdf, routineComplianceAllPdf, routineCompliancePdf } from './billing-reports.js';
 import { routineComplianceAll, routineComplianceSeries } from './routine-compliance-report.js';
 import { registerQuoteRoutes } from './quotes.js';
-import { registerBodyCompositionRoutes } from './body-composition/routes.js';
+import { registerBodyCompositionRoutes, sharedBodyReports } from './body-composition/routes.js';
 import { type BirthdayItem, registerBirthdayRoutes, upcomingBirthdays, birthdayPayload, birthdayPushCandidates, BIRTHDAY_NOTICE_DAYS } from './birthdays.js';
 import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama, fechaDmy } from './panama-date.js';
 import { centavos, desdeCentavos, dinero, saldoPendiente } from './dinero.js';
@@ -95,7 +96,7 @@ app.setErrorHandler((error, _request, reply) => {
 // Cotizador (propuestas informativas con cláusulas). Va después del manejador de errores para que sus 4xx se respondan igual que los demás.
 await registerQuoteRoutes(app);
 await registerBirthdayRoutes(app);
-await registerBodyCompositionRoutes(app, requireStaff);
+await registerBodyCompositionRoutes(app, requireStaff, requireAuth);
 
 async function requireAuth(request: FastifyRequest) {
   await request.jwtVerify();
@@ -5628,15 +5629,6 @@ app.get('/api/pdf-ticket/:id/:name', async (request, reply) => {
 
 const csvCell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
 const csvDate = (value: unknown) => String(value ?? '').slice(0, 10);
-function sendPdf(reply: any, buffer: Buffer, fileName: string) {
-  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '-');
-  reply.header('Content-Type', 'application/pdf');
-  reply.header('Content-Disposition', `inline; filename="${safeName}"`);
-  reply.header('Cache-Control', 'private, no-store');
-  reply.header('X-Content-Type-Options', 'nosniff');
-  return reply.send(buffer);
-}
-
 // Tras el corte (estado `new`) el listado que alimenta el resumen y las fichas mezcla la historia anterior a septiembre de 2026
 // (archivo del sistema anterior) con las facturas nuevas, con la MISMA forma que las viejas para que las pantallas no cambien.
 async function newBillingInvoicesAsLegacy(ownerId: string) {
@@ -7269,7 +7261,8 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
   const heroPhotoUrl = heroSettings?.hero_photo_key ? await createDownloadUrl(heroSettings.hero_photo_key) : null;
   // El portal lee la facturación nueva; no hay saldos de clases (D-14).
   const fromNew = await portalBillingFromNewSource(client.id as string, client.owner_id as string);
-  return { client: profile, travel: viajes, invoices: fromNew.invoices, billingNotice: fromNew.notice, routines: visibleRoutines, sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, weightLogs, contracts, heroPhotoUrl };
+  const bodyReports = await sharedBodyReports(client.id as string);
+  return { client: profile, travel: viajes, bodyReports, invoices: fromNew.invoices, billingNotice: fromNew.notice, routines: visibleRoutines, sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, weightLogs, contracts, heroPhotoUrl };
 });
 
 const clientWeightLogSchema = z.object({

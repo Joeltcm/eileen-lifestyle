@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v374-informes-composicion', version: 374, date: '22-12-2026', title: 'Informes de composición corporal en PDF',
+    items: [
+      { icon: '📄', title: 'Un informe por medición', text: 'En el análisis del cliente, toca «Crear informe de la última medición», escribe tus notas y guarda: el PDF queda listo para descargar o imprimir.' },
+      { icon: '📝', title: 'Tus notas', text: 'Observaciones, objetivos y fecha de la próxima evaluación salen en el informe. Las corriges en «Editar informe».' },
+      { icon: '🔗', title: 'Compartir en el portal', text: 'El cliente solo ve los informes que tú decidas compartir, y puedes dejar de compartirlos cuando quieras.' }
+    ]
+  },
+  {
     id: '2026-12-22-v373-datos-de-otros-inbody', version: 373, date: '22-12-2026', title: 'InBody de otros lugares, más completos',
     items: [
       { icon: '💪', title: 'Brazos, piernas y agua siguen a la vista', text: 'Si un cliente trajo un InBody más completo y luego se mide en tu H40, su análisis conserva esos datos con la fecha y el equipo que los midió.' },
