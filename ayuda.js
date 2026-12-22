@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v378-frecuencia-inbody', version: 378, date: '22-12-2026', title: 'Cada cuánto le toca InBody a cada cliente',
+    items: [
+      { icon: '🗓️', title: 'Frecuencia en el expediente', text: 'En Editar, elige cada cuánto se mide cada cliente. La próxima fecha se calcula desde su última medición.' },
+      { icon: '🔔', title: 'Aviso en Resumen', text: 'Una semana antes aparece en las alertas, y si se pasa la fecha te dice cuántos días lleva.' }
+    ]
+  },
+  {
     id: '2026-12-22-v377-comparacion-otro-dia', version: 377, date: '22-12-2026', title: 'Comparaciones de InBody más justas',
     items: [
       { icon: '📅', title: 'Se compara con otro día', text: 'Si mides a alguien varias veces el mismo día, los cambios se calculan contra su última medición de un día anterior.' },

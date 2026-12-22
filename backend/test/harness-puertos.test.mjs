@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { PUERTOS_PROHIBIDOS_POR_FETCH, puertoAleatorio } from './harness.mjs';
+import { PUERTOS_PROHIBIDOS_POR_FETCH, puertoAleatorio, levantar } from './harness.mjs';
 
 test('puertoAleatorio nunca devuelve un puerto prohibido, aunque el azar proponga uno', () => {
   const original = Math.random;
@@ -32,4 +32,14 @@ test('la lista corresponde al comportamiento real de fetch: 5060 se rechaza aunq
     await assert.rejects(fetch('http://127.0.0.1:5060/'), error => /bad port/i.test(error.cause?.message || error.message));
     assert.ok(PUERTOS_PROHIBIDOS_POR_FETCH.has(5060));
   } finally { servidor.closeAllConnections?.(); await new Promise(ok => servidor.close(ok)); }
+});
+
+test('HP1) si el puerto ya lo tiene otro servidor que contesta /health, no se usa ese: se prueba con otro', async () => {
+  const ajeno = http.createServer((_, respuesta) => respuesta.end('{"ok":true}'));
+  await new Promise(listo => ajeno.listen(0, '::', listo));
+  const ocupado = ajeno.address().port; let intentos = 0; let servidor;
+  try {
+    servidor = await levantar({ elegirPuerto: () => (intentos++ === 0 ? ocupado : puertoAleatorio()) });
+    assert.notEqual(servidor.base, `http://127.0.0.1:${ocupado}`); assert.ok(intentos >= 2);
+  } finally { await servidor?.parar(); ajeno.close(); }
 });

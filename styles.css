@@ -1200,6 +1200,8 @@ code{background:#f4ecf0;border-radius:6px;padding:1px 6px;font:12px 'DM Mono'}
 .cc{margin-top:20px}.cc .eyebrow{margin:0 0 3px}
 .cc-cabecera{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:12px;background:linear-gradient(135deg,#3f2f38,#7a4f64);color:#fff}
 .cc-cabecera .eyebrow{color:#efbfd0}.cc-cabecera b{display:block;font-size:15px}.cc-cabecera small{display:block;margin-top:2px;font-size:12px;color:#f1e3e9}
+.alert-boton{width:100%;border-top:0;border-right:0;border-bottom:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.cc-frecuencia{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:44px;margin-bottom:10px;padding:10px 13px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);font:inherit;text-align:left;cursor:pointer}.cc-frecuencia b,.cc-frecuencia small{display:block}.cc-frecuencia b{font-size:13px}.cc-frecuencia small{font-size:12px;color:var(--muted)}.cc-frecuencia em{flex:none;color:#8c5870;font-size:12px;font-style:normal;font-weight:600}.cc-frecuencia.vencido{border-color:#fecdd3;background:#fff1f2}.cc-frecuencia.vencido b{color:#be123c}
 .cc-score{text-align:right;flex:none}.cc-score strong{font:600 30px Fraunces,serif;line-height:1}
 .cc .cc-nota{margin:10px 0;font-size:12px;color:var(--muted)}
 .cc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}

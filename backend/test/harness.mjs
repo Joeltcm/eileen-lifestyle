@@ -69,7 +69,7 @@ export function puertoAleatorio() {
   }
 }
 
-export async function levantar() {
+export async function levantar({ elegirPuerto = puertoAleatorio } = {}) {
   const nombreBase = `eileen_test_${randomUUID().slice(0, 8)}`;
   const url = urlDeBase(nombreBase);
   await limpiarBasesHuerfanas();
@@ -106,7 +106,7 @@ export async function levantar() {
   // El puerto se elige al azar; si otro proceso (otra prueba, un servidor de demostración) ya lo ocupa, el servidor sale con EADDRINUSE y se reintenta con otro.
   let proceso; let salida = ''; let puerto; let base; let arrancado = false;
   for (let intento = 0; intento < 8 && !arrancado; intento += 1) {
-    puerto = puertoAleatorio();
+    puerto = elegirPuerto();
     salida = '';
     let salio = false;
     proceso = spawn('node', ['dist/server.js'], {
@@ -128,8 +128,8 @@ export async function levantar() {
       }
       try {
         const r = await fetch(`${base}/health`);
-        // Solo vale si el que responde es NUESTRO proceso (no otro servidor que ya tenía ese puerto).
-        if (r.ok && !salio) { arrancado = true; break; }
+        // Solo vale si NUESTRO proceso dijo que escucha: si otro ya tenía el puerto, responde él antes de que el nuestro alcance a salir con EADDRINUSE.
+        if (r.ok && !salio && salida.includes('Server listening')) { arrancado = true; break; }
       } catch { /* todavía no escucha */ }
       await new Promise(r => setTimeout(r, 200));
     }

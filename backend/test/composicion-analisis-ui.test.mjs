@@ -130,3 +130,31 @@ test('AN9) una estatura leída que no cuadra con el peso y el IMC no se muestra;
   await medir(c.id, '2026-10-01T15:00:00.000Z', { ...lectura, heightCm: 164 }, 'InBody580'); await medir(c.id, '2026-11-01T15:00:00.000Z', { ...lectura, heightCm: 154.9 }, 'InBody770'); await medir(c.id, '2026-12-01T15:00:00.000Z', lectura);
   await abrir(c.id, async p => { assert.match(p.q('.cc-cabecera').textContent, /164 cm/); assert.doesNotMatch(p.q('#composicion-corporal').textContent, /15[45](\.9)? cm/); });
 });
+
+test('AN10) la frecuencia se guarda, se conserva, se vacía y se valida', async () => {
+  const c = await crear('Con Frecuencia', { inbodyEveryWeeks: '4' }); assert.equal(c.inbody_every_weeks, 4);
+  const editar = async extra => api.patch(`/api/clients/${c.id}`, { fullName: 'Con Frecuencia', ...extra });
+  assert.equal((await editar({})).datos.inbody_every_weeks, 4); assert.equal((await editar({ inbodyEveryWeeks: 8 })).datos.inbody_every_weeks, 8);
+  for (const mala of [0, 53, 1.5, 'mes']) assert.equal((await editar({ inbodyEveryWeeks: mala })).estado, 400, String(mala));
+  assert.equal((await editar({ inbodyEveryWeeks: '' })).datos.inbody_every_weeks, null);
+});
+
+test('AN11) la próxima fecha sale en el análisis, la ficha, el informe y las alertas de clientes activos', async () => {
+  const hace = dias => new Date(Date.now() - dias * 86400000).toISOString(); const dmy = iso => iso.split('-').reverse().join('-');
+  const panama = instante => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Panama' }).format(new Date(instante));
+  const nuevo = async (nombre, semanas, dias) => { const c = await crear(nombre, { inbodyEveryWeeks: semanas }); if (dias !== null) await medir(c.id, hace(dias), H40); return c; };
+  const vencido = await nuevo('Frec Vencida', 4, 31); await nuevo('Frec Pronto', 4, 23); await nuevo('Frec Lejos', 4, 5); await nuevo('Frec Nunca', 4, null); const libre = await nuevo('Frec Libre', '', 400);
+  const pausado = await nuevo('Frec Pausada', 4, 90); assert.equal((await api.patch(`/api/clients/${pausado.id}`, { fullName: 'Frec Pausada', status: 'inactive' })).estado, 200);
+  await abrir(vencido.id, async p => {
+    const alertas = p.qa('#alerts .alert-boton').map(a => a.textContent).filter(t => /^Frec /.test(t));
+    assert.match(alertas[0], /Frec VencidaInBody: Venció hace 3 días/); assert.match(alertas[1], /Frec ProntoInBody: Próximo: \d\d-\d\d-\d{4}/); assert.match(alertas[2], /Frec NuncaPrimer InBody pendiente/); assert.equal(alertas.length, 3);
+    assert.match(p.q('#definir-frecuencia').textContent, /Venció hace 3 días.*Cada 4 semanas/); assert.ok(p.q('#definir-frecuencia').classList.contains('vencido'));
+    const esperada = panama(Date.now() - 3 * 86400000); assert.match(p.q('#definir-frecuencia').textContent, new RegExp(dmy(esperada)));
+    p.clic(await esperar(() => p.q('#crear-informe'), { mensaje: 'crear informe' })); assert.equal(p.q('#informe-form [name="nextEvaluation"]').value, esperada);
+    p.clic(p.qa('#alerts .alert-boton').find(a => /Frec Pronto/.test(a.textContent))); assert.match(p.q('#composicion-corporal').textContent, /Próximo: /);
+    p.window.eval(`bodyCompositionView(${JSON.stringify(libre.id)})`); assert.match(p.q('#definir-frecuencia').textContent, /sin definir/); p.clic(p.q('#definir-frecuencia'));
+    const select = p.q('#edit-client-form [name="inbodyEveryWeeks"]'); assert.equal(select.value, ''); select.value = '12'; p.q('#edit-client-form').requestSubmit();
+    await esperar(() => /Cada 12 semanas/.test(p.q('#definir-frecuencia')?.textContent || ''), { mensaje: 'vuelve al análisis con la frecuencia' });
+    p.window.eval('newClient()'); assert.equal(p.q('#client-form [name="inbodyEveryWeeks"]').options.length, 8);
+  });
+});
