@@ -61,7 +61,7 @@ export async function upcomingBirthdays(ownerId: string, today: string, withinDa
   const rows = await sql`
     SELECT id::text AS id, full_name, phone, birth_date::text AS birth_date
     FROM clients
-    WHERE owner_id = ${ownerId} AND status = 'active' AND service_mode <> 'demo' AND birth_date IS NOT NULL`;
+    WHERE owner_id = ${ownerId} AND status = 'active' AND service_mode = 'standard' AND birth_date IS NOT NULL`;
   const items: BirthdayItem[] = [];
   for (const row of rows) {
     const next = nextBirthday(String(row.birth_date), today);

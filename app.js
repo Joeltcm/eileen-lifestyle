@@ -1,4 +1,4 @@
-const APP_VERSION = '378';
+const APP_VERSION = '379';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -449,7 +449,7 @@ const exerciseLabel = exercise => typeof exercise === 'string' ? exercise : [exe
 const sessionFromApi = item => {
   const starts = panamaDateTimeParts(item.starts_at);
   return {
-    id: item.id, clientId: item.client_id, client: item.full_name, routineId: item.routine_id,
+    id: item.id, clientId: item.client_id, client: item.full_name, dePrueba: Boolean(item.de_prueba), routineId: item.routine_id,
     date: starts.date, time: starts.time, durationMinutes: Number(item.duration_minutes || 60),
     routine: item.routine_title || 'Evaluación / seguimiento', mode: item.mode, status: item.status,
     completionPercent: Number(item.completion_percent || 0), notes: item.notes || '',
@@ -577,7 +577,7 @@ const calendarPeriodLabel = ({ start, end }) => {
   if (start.getMonth() === last.getMonth()) return `${start.getDate()}–${last.getDate()} de ${new Intl.DateTimeFormat('es-PA', { month: 'long', year: 'numeric' }).format(last)}`;
   return `${new Intl.DateTimeFormat('es-PA', { day: 'numeric', month: 'short' }).format(start)} – ${new Intl.DateTimeFormat('es-PA', { day: 'numeric', month: 'short', year: 'numeric' }).format(last)}`;
 };
-const sessionsThisWeek = () => { const start = mondayFor(today); const end = new Date(start); end.setDate(start.getDate() + 7); return data.sessions.filter(session => { const date = new Date(`${session.date}T12:00:00`); return date >= start && date < end; }); };
+const sessionsThisWeek = () => { const start = mondayFor(today); const end = new Date(start); end.setDate(start.getDate() + 7); return data.sessions.filter(session => { const date = new Date(`${session.date}T12:00:00`); return !session.dePrueba && date >= start && date < end; }); };
 // "En pausa" es del cliente, no de la sesión. La verdad la lleva el estado del
 // cliente —lo mismo que muestra la vista de Clientes—, no la bandera por sesión
 // paused_hold, que puede no haber alcanzado a una sesión suelta. Sólo aplica a
@@ -632,14 +632,16 @@ function applyHeroPhoto(url) {
   imgs.forEach(img => { if (img) img.src = url; });
 }
 
+// El Resumen habla de personas reales: los perfiles de prueba no cuentan en ninguna cifra ni aviso.
 function renderDashboard() {
+  const reales = data.clients.filter(client => client.serviceMode !== 'test');
   loadBirthdays();
   const confirmed = monthInvoices().filter(item => item.status === 'confirmed').reduce((sum, item) => sum + item.amount, 0);
   const pending = data.invoices.filter(item => item.status === 'pending').reduce((sum, item) => sum + item.balance, 0);
   const weekSessions = sessionsThisWeek();
   const completedThisWeek = weekSessions.filter(session => session.completionPercent > 0).length;
-  document.getElementById('active-clients').textContent = data.clients.filter(client => client.status === 'Activo').length;
-  document.getElementById('client-trend').textContent = `${data.clients.length} expedientes registrados`;
+  document.getElementById('active-clients').textContent = reales.filter(client => client.status === 'Activo').length;
+  document.getElementById('client-trend').textContent = `${reales.length} expedientes registrados`;
   document.getElementById('week-sessions').textContent = `${data.compliance.activities} actividades registradas`;
   document.getElementById('week-adherence').textContent = `${data.compliance.compliancePercent}%`;
   document.getElementById('hero-adherence').textContent = data.compliance.compliancePercent;
@@ -648,7 +650,7 @@ function renderDashboard() {
   document.getElementById('month-collected').textContent = money.format(confirmed);
   document.getElementById('pending-amount').textContent = money.format(pending);
   document.getElementById('pending-count').textContent = `${data.invoices.filter(item => item.status === 'pending').length} factura pendiente`;
-  const monitored = data.clients.filter(client => client.inbody);
+  const monitored = reales.filter(client => client.inbody);
   document.getElementById('progress-list').innerHTML = monitored.length ? monitored.map(client => {
     const history = client.inbody.history;
     const previous = anteriorInbody(history) || client.inbody;
@@ -656,10 +658,10 @@ function renderDashboard() {
     const fatDelta = (client.inbody.fat - previous.fat).toFixed(1);
     return `<div class="progress-item"><span class="initials">${escapeHtml(initials(client.name))}</span><div><b>${escapeHtml(client.name)}</b><small>${escapeHtml(client.goal)} · InBody ${client.inbody.date}</small></div><span class="delta ${Number(fatDelta) > 0 ? 'warn' : ''}">Músculo ${muscleDelta > 0 ? '+' : ''}${muscleDelta} kg<br>Grasa ${fatDelta > 0 ? '+' : ''}${fatDelta} kg</span></div>`;
   }).join('') : '<p class="empty">Aún no hay evaluaciones InBody.</p>';
-  const todaySessions = data.sessions.filter(session => session.date === dateKey(today)).sort((a, b) => a.time.localeCompare(b.time));
+  const todaySessions = data.sessions.filter(session => !session.dePrueba && session.date === dateKey(today)).sort((a, b) => a.time.localeCompare(b.time));
   document.getElementById('today-sessions').innerHTML = todaySessions.length ? todaySessions.map(session => `<div class="agenda-item"><span class="agenda-time">${session.time}</span><div><b>${escapeHtml(session.client)}</b><span>${escapeHtml(session.routine)} · ${escapeHtml(session.mode.toLowerCase())}</span></div><span class="session-state ${estadoSesion(session)}">${sessionStateLabel(session)}</span></div>`).join('') : '<p class="empty">No hay sesiones para hoy.</p>';
-  const clientesActivos = new Set(data.clients.filter(client => client.statusRaw === 'active').map(client => client.id));
-  const alertasInbody = avisosInbody(data.clients.filter(client => clientesActivos.has(client.id)));
+  const clientesActivos = new Set(reales.filter(client => client.statusRaw === 'active').map(client => client.id));
+  const alertasInbody = avisosInbody(reales.filter(client => clientesActivos.has(client.id)));
   const cobrosPendientes = data.invoices.filter(item => item.status === 'pending' && item.source !== 'zoho_invoice' && clientesActivos.has(item.clientId)).length;
   const contratosPendientes = Number(data.contractSummary?.pending || 0); const contratosVencidos = Number(data.contractSummary?.overdue || 0);
   const contratoAlerta = contratosPendientes ? `<div class="alert-item${contratosVencidos ? ' contract-overdue' : ''}"><b>${contratosPendientes} ${contratosPendientes === 1 ? 'contrato por firmar' : 'contratos por firmar'}</b><span>${contratosVencidos ? `${contratosVencidos} llevan más de 3 días · ` : ''}Revisa el expediente del cliente.</span></div>` : '';
@@ -709,6 +711,8 @@ function renderClients(filter = '') {
       : '';
     const commercial = client.serviceType === 'rutinas' && client.serviceMode !== 'demo'
       ? `<span class="commercial-label">Rutinas mensuales</span><b>${client.routinesPerMonth} rutinas al mes · ${money.format(client.plan)}</b><small>Corte día ${client.cutoffDay} · sin clases ni saldo de sesiones</small>`
+      : client.serviceMode === 'test'
+      ? '<span class="commercial-label prueba-label">PERFIL DE PRUEBA</span><b>Sin plan ni cobros</b><small>No cuenta en el Resumen ni en los reportes</small>'
       : client.serviceMode === 'demo'
       ? `<span class="commercial-label demo-label">DEMO · GRATIS</span><b>${client.demoRoutineLimit == null ? `${client.demoRoutinesUsed} rutinas usadas` : `${client.demoRoutinesUsed} de ${client.demoRoutineLimit} rutinas usadas`}</b><small>${client.demoEndsOn ? `Termina el ${fechaCorta(client.demoEndsOn)}` : 'Sin fecha de término'}</small>`
       : client.billingModel === 'package'
@@ -1280,9 +1284,9 @@ function newClient() {
   document.querySelector('#client-form [name="inbodyEveryWeeks"]').innerHTML = opcionesFrecuenciaInbody('');
   const planSelect = document.getElementById('client-plan'); availablePlans.forEach(plan => planSelect.add(new Option(`${plan.name} · ${money.format(plan.price)}${plan.billingModel === 'package' ? ` · ${plan.sessionsIncluded} sesiones` : plan.billingModel === 'single' ? ' por sesión' : '/mes'}`, plan.id)));
   document.getElementById('client-form').addEventListener('submit', async event => {
-    event.preventDefault(); const form = new FormData(event.target); const selectedPlan = data.plans.find(plan => plan.id === form.get('planId')); const isDemo = form.get('demo') === 'on';
-    if (!confirmarGuardado(`Nuevo expediente: ${form.get('name')}\n${isDemo ? `Cliente demo · termina ${form.get('demoEndsOn') || 'en 14 días'}` : `Plan ${selectedPlan?.name || 'sin plan'} · corte día ${form.get('cutoffDay')}`}`)) return;
-    const payload = { fullName: form.get('name'), goal: form.get('goal'), planId: isDemo ? undefined : form.get('planId'), cutoffDay: Number(form.get('cutoffDay')), billingModel: selectedPlan?.billingModel || 'monthly', standardPrice: selectedPlan?.price || 0, email: form.get('email'), phone: form.get('phone'), sex: form.get('sex') || undefined, heightCm: form.get('heightCm') || undefined, inbodyEveryWeeks: form.get('inbodyEveryWeeks') || undefined, birthDate: form.get('birthDate') || undefined, demo: isDemo, demoEndsOn: form.get('demoEndsOn') || undefined, demoRoutineLimit: form.get('demoRoutineLimit') || null, demoNote: form.get('demoNote') || undefined };
+    event.preventDefault(); const form = new FormData(event.target); const selectedPlan = data.plans.find(plan => plan.id === form.get('planId')); const isDemo = form.get('demo') === 'on'; const isTest = form.get('test') === 'on';
+    if (!confirmarGuardado(`Nuevo expediente: ${form.get('name')}\n${isTest ? 'Perfil de prueba · sin plan ni cobros' : isDemo ? `Cliente demo · termina ${form.get('demoEndsOn') || 'en 14 días'}` : `Plan ${selectedPlan?.name || 'sin plan'} · corte día ${form.get('cutoffDay')}`}`)) return;
+    const payload = { fullName: form.get('name'), goal: form.get('goal'), planId: isDemo || isTest ? undefined : form.get('planId'), cutoffDay: Number(form.get('cutoffDay')), billingModel: selectedPlan?.billingModel || 'monthly', standardPrice: selectedPlan?.price || 0, email: form.get('email'), phone: form.get('phone'), sex: form.get('sex') || undefined, heightCm: form.get('heightCm') || undefined, inbodyEveryWeeks: form.get('inbodyEveryWeeks') || undefined, birthDate: form.get('birthDate') || undefined, demo: isDemo, test: isTest, demoEndsOn: form.get('demoEndsOn') || undefined, demoRoutineLimit: form.get('demoRoutineLimit') || null, demoNote: form.get('demoNote') || undefined };
     const crear = confirmDuplicate => api('/api/clients', { method: 'POST', body: confirmDuplicate ? { ...payload, confirmDuplicate: true } : payload });
     try {
       event.target.classList.add('loading-state');
@@ -1299,8 +1303,10 @@ function newClient() {
   const demoToggle = document.querySelector('#client-form [name="demo"]');
   const demoFields = document.getElementById('demo-client-fields');
   const planField = document.getElementById('client-plan')?.closest('label');
-  const refreshDemoFields = () => { const active = demoToggle.checked; demoFields.hidden = !active; planField.hidden = active; document.getElementById('client-plan').required = !active; if (active && !document.querySelector('#client-form [name="demoEndsOn"]').value) document.querySelector('#client-form [name="demoEndsOn"]').value = demoDateDefault(14); };
-  demoToggle?.addEventListener('change', refreshDemoFields); refreshDemoFields();
+  const testToggle = document.querySelector('#client-form [name="test"]');
+  const refreshDemoFields = () => { const active = demoToggle.checked; const sinPlan = active || testToggle.checked; demoFields.hidden = !active; planField.hidden = sinPlan; document.getElementById('client-plan').required = !sinPlan; if (active && !document.querySelector('#client-form [name="demoEndsOn"]').value) document.querySelector('#client-form [name="demoEndsOn"]').value = demoDateDefault(14); };
+  demoToggle.addEventListener('change', () => { if (demoToggle.checked) testToggle.checked = false; refreshDemoFields(); });
+  testToggle.addEventListener('change', () => { if (testToggle.checked) demoToggle.checked = false; refreshDemoFields(); }); refreshDemoFields();
 }
 function editClient(client, alGuardar = null) {
   const box = document.createElement('div');
@@ -1319,7 +1325,7 @@ function editClient(client, alGuardar = null) {
       `${p.name} · ${money.format(p.price)}${p.billingModel === 'package' ? ` · ${p.sessionsIncluded} sesiones` : p.billingModel === 'single' ? ' por sesión' : '/mes'}${p.active ? '' : ' · inactivo'}`,
       p.id)));
   planSel.value = client.planId || '';
-  loadBillingSubscriptionsEditor(client);
+  if (client.serviceMode !== 'test') loadBillingSubscriptionsEditor(client);
   document.getElementById('add-billing-subscription').onclick = () => billingSubscriptionDialog(client);
 
   document.getElementById('borrar-expediente').onclick = async () => {
@@ -1334,9 +1340,10 @@ function editClient(client, alGuardar = null) {
     } catch (error) { toast(error.message, true); }
   };
   const pagadores = document.getElementById('client-payer');
-  data.clients.filter(item => item.id !== client.id && !item.paysForMeId)
+  data.clients.filter(item => item.id !== client.id && !item.paysForMeId && item.serviceMode !== 'test')
     .forEach(item => pagadores.add(new Option(item.name, item.id)));
   if (client.paysForMeId) pagadores.value = client.paysForMeId;
+  if (client.serviceMode === 'test') box.querySelectorAll('[name="planId"], [name="billingResponsibleClientId"], [name="paymentMode"], [name="creditSessionPrice"], .declarative-billing').forEach(campo => (campo.closest('label') || campo).remove());
   document.getElementById('edit-client-form').addEventListener('submit', async event => {
     event.preventDefault(); const values = new FormData(event.target);
     const planElegido = values.get('planId') || '';
@@ -4824,13 +4831,15 @@ function contractEditor(client, existing = null) {
 
 function clientDetail(id) {
   const client = data.clients.find(item => item.id === id);
-  const esDemo = client.serviceMode === 'demo';
+  const esDemo = client.serviceMode === 'demo'; const esPrueba = client.serviceMode === 'test';
   const pagador = client.paysForMeId ? data.clients.find(item => item.id === client.paysForMeId) : null;
   const dependientes = data.clients.filter(item => item.paysForMeId === client.id);
   const notaPago = pagador ? `<br><span class="pago-nota">Paga ${escapeHtml(pagador.name)}</span>`
     : dependientes.length ? `<br><span class="pago-nota">Paga también por ${escapeHtml(dependientes.map(d => d.name).join(', '))}</span>` : '';
   const commercialDescription = client.serviceType === 'rutinas' && !esDemo
     ? `${client.routinesPerMonth} rutinas al mes · ${money.format(client.plan)} · corte día ${client.cutoffDay}`
+    : esPrueba
+    ? 'PERFIL DE PRUEBA · sin plan ni cobros'
     : esDemo
     ? `DEMO · gratis · ${client.demoRoutinesUsed || 0}${client.demoRoutineLimit == null ? '' : ` de ${client.demoRoutineLimit}`} rutinas usadas`
     : client.billingModel === 'package'
@@ -4848,12 +4857,19 @@ function clientDetail(id) {
   if (esDemo) {
     const demoPanel = document.createElement('section');
     demoPanel.className = 'demo-client-panel';
-    demoPanel.innerHTML = `<p class="eyebrow">CLIENTE DEMO · GRATIS</p><p class="section-note">${client.demoEndsOn ? `Termina el <b>${fechaCorta(client.demoEndsOn)}</b>.` : 'Sin fecha de término.'} Enviadas: <b>${client.demoRoutinesUsed || 0}${client.demoRoutineLimit == null ? '' : ` de ${client.demoRoutineLimit}`}</b>.</p><div class="detail-actions demo-actions"><button type="button" class="secondary" data-demo-adjust="${client.id}">Acortar / alargar</button><button type="button" class="primary" data-demo-convert="${client.id}">Convertir en cliente</button></div></section>`;
+    demoPanel.innerHTML = `<p class="eyebrow">CLIENTE DEMO · GRATIS</p><p class="section-note">${client.demoEndsOn ? `Termina el <b>${fechaCorta(client.demoEndsOn)}</b>.` : 'Sin fecha de término.'} Enviadas: <b>${client.demoRoutinesUsed || 0}${client.demoRoutineLimit == null ? '' : ` de ${client.demoRoutineLimit}`}</b>.</p><div class="detail-actions demo-actions"><button type="button" class="secondary" data-demo-adjust="${client.id}">Acortar / alargar</button><button type="button" class="primary" data-demo-convert="${client.id}">Convertir en cliente</button><button type="button" class="secondary" data-demo-test="${client.id}">Pasar a perfil de prueba</button></div></section>`;
     box.querySelector('h2').after(demoPanel);
     box.querySelectorAll('#client-billing-subscriptions, #add-billing-subscription-detail, #client-attendance').forEach(node => { node.previousElementSibling?.matches('.eyebrow') && node.previousElementSibling.remove(); node.remove(); });
     box.querySelectorAll('.client-billing-summary, .client-invoice-list').forEach(node => { node.previousElementSibling?.matches('.eyebrow') && node.previousElementSibling.remove(); node.remove(); });
     box.querySelectorAll('.declarative-billing, #client-travel').forEach(node => { node.previousElementSibling?.remove(); node.remove(); });
     detailActions?.querySelectorAll('#edit-client-plan, #client-report').forEach(button => button.remove());
+  }
+  if (esPrueba) {
+    // Sin nada de dinero: el servidor tampoco lo admite para un perfil de prueba.
+    box.querySelector('#add-billing-subscription-detail').nextElementSibling.remove();
+    box.querySelectorAll('.client-billing-summary, .client-invoice-list, #client-billing-subscriptions, #client-routine-entitlements').forEach(node => { if (node.previousElementSibling?.matches('.eyebrow')) node.previousElementSibling.remove(); node.remove(); });
+    box.querySelectorAll('#add-billing-subscription-detail, #edit-client-plan').forEach(node => node.remove());
+    box.querySelector('h2').nextElementSibling.insertAdjacentHTML('beforeend', '<small class="nota-prueba">Activa su acceso y entra al portal para ver lo que ve un cliente. No cuenta en el Resumen ni en los reportes, no ocupa horarios y no te envía avisos. Al eliminarlo se borra todo, también su acceso.</small>');
   }
   const pauseButton = document.createElement('button'); pauseButton.className = 'secondary wide-button'; pauseButton.textContent = client.pauseId ? 'Reanudar cliente' : 'Pausar cliente';
   if (!esDemo) detailActions?.appendChild(pauseButton);
@@ -4869,14 +4885,15 @@ function clientDetail(id) {
   if (esDemo) {
     box.querySelector('[data-demo-adjust]').onclick = () => demoAdjustDialog(client);
     box.querySelector('[data-demo-convert]').onclick = () => demoConvert(client);
-  } else {
+    box.querySelector('[data-demo-test]').onclick = () => demoToTest(client);
+  } else if (!esPrueba) {
     const pasarDemo = document.createElement('button'); pasarDemo.type = 'button'; pasarDemo.className = 'secondary'; pasarDemo.textContent = 'Pasar a modo demo';
     detailActions?.insertBefore(pasarDemo, detailActions.querySelector('#delete-client')); pasarDemo.onclick = () => demoAdjustDialog(client, true);
   }
-  if (!esDemo) api(`/api/clients/${client.id}/billing-subscriptions`).then(payload => renderBillingSubscriptions(document.getElementById('client-billing-subscriptions'), payload, client)).catch(error => {
+  if (!esDemo && !esPrueba) api(`/api/clients/${client.id}/billing-subscriptions`).then(payload => renderBillingSubscriptions(document.getElementById('client-billing-subscriptions'), payload, client)).catch(error => {
     const target = document.getElementById('client-billing-subscriptions'); if (target) target.innerHTML = `<p class="empty">${escapeHtml(error.message)}</p>`;
   });
-  if (!esDemo) document.getElementById('add-billing-subscription-detail').onclick = () => billingSubscriptionDialog(client);
+  if (!esDemo && !esPrueba) document.getElementById('add-billing-subscription-detail').onclick = () => billingSubscriptionDialog(client);
   // Viajes: arriba del expediente, junto al resumen del cliente, para encontrarlos sin recorrer todo el modal.
   box.querySelector('h2').nextElementSibling?.insertAdjacentHTML('afterend', '<p class="eyebrow" style="margin-top:20px">VIAJES</p><div id="client-travel"><p class="empty">Cargando…</p></div>');
   if (!esDemo) viajesSection(document.getElementById('client-travel'), client);
@@ -4888,7 +4905,7 @@ function clientDetail(id) {
   }
   if (!esDemo) attendanceSection(document.getElementById('client-attendance'), client.id);
   if (client.serviceType === 'rutinas' && !esDemo) routineCycleSection(document.getElementById('client-routine-cycle'), client);
-  if (!esDemo) routineEntitlementsSection(document.getElementById('client-routine-entitlements'), client);
+  if (!esDemo && !esPrueba) routineEntitlementsSection(document.getElementById('client-routine-entitlements'), client);
   clientQuotesSection(document.getElementById('client-quotes'), client);
   routineDeliveriesSection(document.getElementById('client-routine-deliveries'), `/api/clients/${encodeURIComponent(client.id)}/routine-deliveries`);
   document.getElementById('client-new-routine')?.addEventListener('click', () => { routineEditorPreset = { clientId: client.id, volverA: client.id }; modal.close(); newRoutine(); });
@@ -4939,6 +4956,11 @@ function demoAdjustDialog(client, convertExisting = false) {
   });
 }
 
+async function demoToTest(client) {
+  if (!window.confirm(`¿Pasar a ${client.name} a perfil de prueba?\n\nConserva sus mediciones, informes, rutinas y acceso, y verá el portal completo. Úsalo solo con perfiles que no son de una persona real: no se puede convertir después en cliente.`)) return;
+  try { await api(`/api/clients/${client.id}/test`, { method: 'POST', body: {} }); await loadData(); renderAll(); clientDetail(client.id); toast('Ahora es un perfil de prueba'); }
+  catch (error) { toast(error.message, true); }
+}
 function demoConvert(client) {
   if (!window.confirm(`Convertir a ${client.name} en cliente estándar?\n\nSu historial de rutinas se conserva y no se cobrarán días anteriores. Luego podrás elegir su plan comercial.`)) return;
   void (async () => {

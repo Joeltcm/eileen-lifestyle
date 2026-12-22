@@ -391,7 +391,7 @@ async function sessionFor(ownerId: string, sessionId: string) {
   const [session] = await sql`
     SELECT s.*, c.full_name, r.title AS routine_title
     FROM sessions s JOIN clients c ON c.id = s.client_id LEFT JOIN routines r ON r.id = s.routine_id
-    WHERE s.id = ${sessionId} AND c.owner_id = ${ownerId} AND s.status <> 'cancelled'
+    WHERE s.id = ${sessionId} AND c.owner_id = ${ownerId} AND s.status <> 'cancelled' AND c.service_mode <> 'test'
   `;
   return session;
 }
@@ -487,7 +487,7 @@ export async function syncFutureSessions(ownerId: string): Promise<GoogleSyncRes
     const sessions = await sql`
       SELECT s.*, c.full_name, r.title AS routine_title
       FROM sessions s JOIN clients c ON c.id = s.client_id LEFT JOIN routines r ON r.id = s.routine_id
-      WHERE c.owner_id = ${ownerId} AND s.status <> 'cancelled' AND s.starts_at >= now() - interval '1 day'
+      WHERE c.owner_id = ${ownerId} AND s.status <> 'cancelled' AND c.service_mode <> 'test' AND s.starts_at >= now() - interval '1 day'
         AND (s.google_event_id IS NULL OR s.google_sync_error IS NOT NULL OR s.google_synced_at IS NULL
           OR s.updated_at > s.google_synced_at + interval '1 second')
       ORDER BY s.starts_at
@@ -531,7 +531,7 @@ export async function registerGoogleCalendarRoutes(app: FastifyInstance) {
         count(*) FILTER (WHERE s.google_event_id IS NULL)::integer AS pending,
         count(*) FILTER (WHERE s.google_sync_error IS NOT NULL)::integer AS failed
       FROM sessions s JOIN clients c ON c.id = s.client_id
-      WHERE c.owner_id = ${auth.sub} AND s.status <> 'cancelled' AND s.starts_at >= now() - interval '1 day'
+      WHERE c.owner_id = ${auth.sub} AND s.status <> 'cancelled' AND c.service_mode <> 'test' AND s.starts_at >= now() - interval '1 day'
     `;
     return {
       configured: configured(), connected: Boolean(connection),

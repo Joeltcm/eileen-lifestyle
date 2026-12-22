@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v379-perfil-de-prueba', version: 379, date: '22-12-2026', title: 'Perfil de prueba',
+    items: [
+      { icon: '🧪', title: 'Prueba el portal completo', text: 'Al agregar un cliente, marca «Perfil de prueba»: tiene clases, rutinas, InBody e informes como cualquier cliente, sin plan ni cobros.' },
+      { icon: '📊', title: 'No toca tus números', text: 'No cuenta en el Resumen ni en los reportes, no ocupa horarios de tus clientes y al eliminarlo se borra todo.' }
+    ]
+  },
+  {
     id: '2026-12-22-v378-frecuencia-inbody', version: 378, date: '22-12-2026', title: 'Cada cuánto le toca InBody a cada cliente',
     items: [
       { icon: '🗓️', title: 'Frecuencia en el expediente', text: 'En Editar, elige cada cuánto se mide cada cliente. La próxima fecha se calcula desde su última medición.' },
@@ -795,6 +802,7 @@ const helpTopics = [
         ['Bono (rutinas sueltas)', 'Una venta de 1 o varias rutinas con una ventana de fechas.'],
         ['Cláusula', 'Un aviso o condición que puedes poner en una cotización.'],
         ['Cliente demo', 'Alguien que prueba el servicio con rutinas gratis, sin clases ni cobros.'],
+        ['Perfil de prueba', 'Un expediente que no es de una persona real: sirve para ver el portal completo sin afectar cobros, cifras ni horarios.'],
         ['Portal', 'La parte de la app que ve cada cliente con su cuenta.'],
         ['Expediente', 'La ficha completa de un cliente.']
       ])

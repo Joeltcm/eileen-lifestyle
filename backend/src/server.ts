@@ -88,6 +88,8 @@ await registerGoogleCalendarRoutes(app);
 app.setErrorHandler((error, _request, reply) => {
   if (error instanceof ZodError) return reply.code(400).send({ error: 'Datos inválidos', details: error.issues });
   if ((error as { code?: string }).code === '23505') return reply.code(409).send({ error: 'El registro ya existe' });
+  if ((error as { code?: string }).code === 'PRU01') return reply.code(409).send({ error: (error as Error).message });
+  if ((error as { constraint_name?: string }).constraint_name === 'clients_prueba_sin_plan') return reply.code(409).send({ error: 'Un perfil de prueba no usa plan comercial.' });
   if ((error as { statusCode?: number }).statusCode) return reply.code((error as { statusCode: number }).statusCode).send({ error: (error as Error).message });
   app.log.error(error);
   return reply.code(500).send({ error: 'Error interno' });
@@ -1694,6 +1696,7 @@ const clientSchema = z.object({
   // y paga al final; se le señala el pago pendiente. Ver migración 046.
   paymentMode: z.enum(['anticipado', 'no_anticipado']).default('anticipado'),
   demo: z.boolean().default(false),
+  test: z.boolean().default(false),
   demoEndsOn: z.string().date().optional(),
   demoRoutineLimit: z.union([z.literal(''), z.null(), z.coerce.number().int().min(1).max(1000)]).optional()
     .transform(value => (value === '' || value === undefined ? null : value)),
@@ -1770,18 +1773,20 @@ app.post('/api/clients', { preHandler: requireStaff }, async (request, reply) =>
       const duplicados = await buscarClientesDuplicados(transaction, auth.sub, input.email, input.phone);
       if (duplicados.length && !input.confirmDuplicate) throw new ClientDuplicateError(duplicados);
       if (input.demo && input.planId) sessionStateConflict('Un cliente demo no usa plan comercial; define sus rutinas gratis y conviértelo cuando pase a un plan de pago.');
+      if (input.test && (input.demo || input.planId)) sessionStateConflict('Un perfil de prueba no es demo ni usa plan comercial.');
+      const sinPlan = input.demo || input.test;
       const hoy = fechaDeNegocioPanama();
       const demoEndsOn = input.demo ? (input.demoEndsOn || fechaPanamaMasDias(hoy, 14)) : null;
       if (input.demo && demoEndsOn! < hoy) sessionStateConflict('La fecha final de la demo no puede estar en el pasado.');
-      const [selectedPlan] = !input.demo && input.planId ? await transaction`SELECT * FROM service_plans WHERE id = ${input.planId} AND owner_id = ${auth.sub} AND active = true` : [];
-      if (!input.demo && input.planId && !selectedPlan) return null;
-      const billingModel = input.demo ? 'single' : (selectedPlan?.billing_model || input.billingModel);
-      const standardPrice = input.demo ? 0 : (selectedPlan ? Number(selectedPlan.price) : input.standardPrice);
+      const [selectedPlan] = !sinPlan && input.planId ? await transaction`SELECT * FROM service_plans WHERE id = ${input.planId} AND owner_id = ${auth.sub} AND active = true` : [];
+      if (!sinPlan && input.planId && !selectedPlan) return null;
+      const billingModel = sinPlan ? 'single' : (selectedPlan?.billing_model || input.billingModel);
+      const standardPrice = sinPlan ? 0 : (selectedPlan ? Number(selectedPlan.price) : input.standardPrice);
       const [client] = await transaction`
     INSERT INTO clients (owner_id, full_name, email, phone, goal, notes, id_document, birth_date, sex, height_cm, inbody_every_weeks, emergency_contact_name, emergency_contact_phone, address, billing_model, standard_price, plan_id, billing_cutoff_day, payment_mode,
           credit_session_price, service_mode, demo_started_on, demo_ends_on, demo_routine_limit, demo_note)
         VALUES (${auth.sub}, ${input.fullName}, ${normalizarCorreo(input.email)}, ${input.phone || null}, ${input.goal || null}, ${input.notes || null}, ${input.idDocument || null}, ${input.birthDate || null}::date, ${input.sex || null}, ${input.heightCm || null}, ${input.inbodyEveryWeeks || null}, ${input.emergencyContactName || null}, ${input.emergencyContactPhone || null}, ${input.address || null}, ${billingModel}, ${standardPrice}, ${selectedPlan?.id || null}, ${input.cutoffDay}, ${input.paymentMode},
-          ${input.creditSessionPrice ?? (input.paymentMode === 'no_anticipado' ? 25 : null)}, ${input.demo ? 'demo' : 'standard'}, ${input.demo ? hoy : null}::date, ${demoEndsOn}::date, ${input.demo ? input.demoRoutineLimit : null}, ${input.demo ? input.demoNote || null : null}) RETURNING *
+          ${input.creditSessionPrice ?? (input.paymentMode === 'no_anticipado' ? 25 : null)}, ${input.demo ? 'demo' : input.test ? 'test' : 'standard'}, ${input.demo ? hoy : null}::date, ${demoEndsOn}::date, ${input.demo ? input.demoRoutineLimit : null}, ${input.demo ? input.demoNote || null : null}) RETURNING *
       `;
       if (input.demo) {
         await registrarCambioModalidad(transaction, { clientId: client.id, ownerId: auth.sub, fromMode: 'standard', toMode: 'demo', userId: auth.sub, note: `${input.demoNote || 'Alta de cliente demo'}${input.confirmDuplicate ? ' · duplicado confirmado por Eileen' : ''}` });
@@ -2018,6 +2023,30 @@ app.post('/api/clients/:id/demo/convert', { preHandler: requireStaff }, async (r
     if (client.service_mode !== 'demo') sessionStateConflict('El cliente ya está en modalidad estándar.');
     const [updated] = await transaction`UPDATE clients SET service_mode = 'standard', demo_converted_at = now(), updated_at = now() WHERE id = ${clientId} RETURNING *`;
     await registrarCambioModalidad(transaction, { clientId, ownerId: auth.sub, fromMode: 'demo', toMode: 'standard', userId: auth.sub, note: 'Demo convertida en cliente; la facturación empieza desde esta conversión' });
+    return updated;
+  });
+  if (!result) return reply.code(404).send({ error: 'Cliente no encontrado' });
+  return result;
+});
+
+// De demo a perfil de prueba: conserva mediciones, rutinas y acceso al portal. Solo desde demo, que ya nace sin plan ni cobros.
+app.post('/api/clients/:id/test', { preHandler: requireStaff }, async (request, reply) => {
+  const auth = request.user as AuthUser;
+  const clientId = z.string().uuid().parse((request.params as { id: string }).id);
+  const result = await sql.begin(async transaction => {
+    const [client] = await transaction`SELECT * FROM clients WHERE id = ${clientId} AND owner_id = ${auth.sub} FOR UPDATE`;
+    if (!client) return null;
+    if (client.service_mode !== 'demo') sessionStateConflict('Solo un cliente demo se puede pasar a perfil de prueba.');
+    const [conCobros] = await transaction`
+      SELECT 1 FROM billing_invoices WHERE payer_client_id = ${clientId}
+      UNION ALL SELECT 1 FROM billing_invoice_lines WHERE beneficiary_client_id = ${clientId}
+      UNION ALL SELECT 1 FROM billing_payments WHERE payer_client_id = ${clientId}
+      UNION ALL SELECT 1 FROM billing_subscriptions WHERE payer_client_id = ${clientId} OR beneficiary_client_id = ${clientId} LIMIT 1`;
+    if (conCobros) sessionStateConflict('Este cliente tiene historial de facturación: es una persona real, no un perfil de prueba.');
+    const [updated] = await transaction`
+      UPDATE clients SET service_mode = 'test', plan_id = NULL, billing_model = 'single', standard_price = 0, demo_ends_on = NULL, demo_routine_limit = NULL, updated_at = now()
+      WHERE id = ${clientId} RETURNING *`;
+    await registrarCambioModalidad(transaction, { clientId, ownerId: auth.sub, fromMode: 'demo', toMode: 'test', userId: auth.sub, note: 'Pasado a perfil de prueba' });
     return updated;
   });
   if (!result) return reply.code(404).send({ error: 'Cliente no encontrado' });
@@ -2403,7 +2432,7 @@ app.post('/api/clients/:id/contracts', { preHandler: requireStaff }, async (requ
     const status = input.send ? 'enviado' : 'borrador';
     const owner = await currentOwnerSignature(transaction, auth.sub);
     const [contract] = await transaction`INSERT INTO client_contracts (owner_id, client_id, template_key, template_version, status, values, body_text, sent_at, created_by, owner_signature_key, is_test)
-      VALUES (${auth.sub}, ${clientId}, ${material.key}, ${material.version}, ${status}, ${transaction.json(material.values)}, ${material.bodyText}, ${input.send ? transaction`now()` : null}, ${auth.sub}, ${owner.key}, ${Boolean(input.isTest)}) RETURNING *`;
+      VALUES (${auth.sub}, ${clientId}, ${material.key}, ${material.version}, ${status}, ${transaction.json(material.values)}, ${material.bodyText}, ${input.send ? transaction`now()` : null}, ${auth.sub}, ${owner.key}, ${Boolean(input.isTest) || material.row.service_mode === 'test'}) RETURNING *`;
     const pdf = await contractPdfWithSignatures({ title: 'Contrato de servicios', subtitle: material.row.full_name + ' · ' + status, body: material.bodyText,
       values: material.values, ownerSignatureKey: owner.key });
     const document = await guardarPdfContrato(transaction, contract.id, auth.sub, clientId, pdf);
@@ -2576,7 +2605,8 @@ async function signContractRecord(transaction: any, contract: Record<string, any
     client_signature_strokes_key = ${strokesKey}, signature_method = ${method}, signed_in_person_by = ${staffUserId}
     WHERE id = ${contract.id} RETURNING *`;
   const noticeBody = method === 'presencial' ? 'El contrato se firmó presencialmente en el dispositivo de Eileen.' : 'El cliente firmó su contrato desde el portal.';
-  await transaction`INSERT INTO contract_notifications (owner_id, client_id, contract_id, title, body)
+  const [dePrueba] = await transaction`SELECT 1 FROM clients WHERE id = ${contract.client_id} AND service_mode = 'test'`;
+  if (!dePrueba) await transaction`INSERT INTO contract_notifications (owner_id, client_id, contract_id, title, body)
     VALUES (${contract.owner_id}, ${contract.client_id}, ${contract.id}, ${'Contrato firmado · ' + contract.values.CLIENT_NAME}, ${noticeBody})
     ON CONFLICT (contract_id) DO NOTHING`;
   return { signed, noticeBody };
@@ -2597,7 +2627,7 @@ app.post('/api/contracts/:id/sign', { preHandler: requireAuth }, async (request,
   });
   if (!result) return reply.code(409).send({ error: 'Este contrato ya no está pendiente de firma' });
   if ('error' in result) return reply.code(result.code || 400).send({ error: result.error });
-  await sendPushToUser(result.signed.owner_id, { title: 'Contrato firmado · ' + result.signed.values.CLIENT_NAME,
+  if (!(await esPerfilDePrueba(result.signed.client_id))) await sendPushToUser(result.signed.owner_id, { title: 'Contrato firmado · ' + result.signed.values.CLIENT_NAME,
     body: result.noticeBody, url: new URL('/#clients', config.APP_URL).toString() }).catch(error => app.log.warn({ err: error }, 'Push de contrato firmado'));
   return contractResponse(result.signed);
 });
@@ -2785,7 +2815,7 @@ app.delete('/api/clients/:id', { preHandler: requireStaff }, async (request, rep
     // Mismo bloqueo que al firmar: comprobar y borrar no puede cruzarse con
     // una firma y eliminar en R2 el PDF que acaba de quedar como evidencia.
     await lockBillingClient(transaction, id);
-    const [client] = await transaction`SELECT id, full_name FROM clients WHERE id = ${id} AND owner_id = ${auth.sub} FOR UPDATE`;
+    const [client] = await transaction`SELECT id, full_name, service_mode, portal_user_id FROM clients WHERE id = ${id} AND owner_id = ${auth.sub} FOR UPDATE`;
     if (!client) return reply.code(404).send({ error: 'Cliente no encontrado' });
     const [signed] = await transaction`SELECT id FROM client_contracts WHERE client_id = ${id} AND signed_at IS NOT NULL AND NOT is_test LIMIT 1`;
     const testKeys = await transaction`SELECT client_signature_key AS a, client_signature_strokes_key AS b FROM client_contracts WHERE client_id = ${id} AND is_test`;
@@ -2793,6 +2823,8 @@ app.delete('/api/clients/:id', { preHandler: requireStaff }, async (request, rep
     const documents = await transaction`SELECT object_key FROM documents WHERE client_id = ${id}`;
     if (storageReady) for (const document of documents) await deleteObject(document.object_key);
     await transaction`DELETE FROM clients WHERE id = ${id}`;
+    // De un perfil de prueba no queda nada: tampoco su acceso, para poder repetir con el mismo correo.
+    if (client.service_mode === 'test' && client.portal_user_id) await transaction`DELETE FROM users WHERE id = ${client.portal_user_id} AND role = 'client'`;
     for (const row of testKeys) { await quitarObjetoContrato(row.a as string | null); await quitarObjetoContrato(row.b as string | null); }
     return { deleted: true, client };
   });
@@ -4579,7 +4611,7 @@ async function clienteAgendable(clientId: string, ownerId: string) {
 const sessionSchema = z.object({ clientId: z.string().uuid(), routineId: z.string().uuid().optional(), startsAt: z.string().datetime(), durationMinutes: z.coerce.number().int().positive().default(60), mode: z.string().default('Presencial'), notes: z.string().optional(), completionPercent: z.coerce.number().int().min(0).max(100).optional() });
 app.get('/api/sessions', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
-  return sql`SELECT s.*, c.full_name, r.title AS routine_title,
+  return sql`SELECT s.*, c.full_name, (c.service_mode = 'test') AS de_prueba, r.title AS routine_title,
     sro.status AS routine_offer_status, sro.duration_seconds AS routine_offer_duration_seconds,
     (sro.status = 'offered' AND (s.starts_at AT TIME ZONE 'America/Panama')::date < (now() AT TIME ZONE 'America/Panama')::date) AS routine_offer_expired,
     sro.origin AS routine_offer_origin
@@ -4666,7 +4698,7 @@ app.get('/api/availability', { preHandler: requireStaff }, async request => {
       -- hora de ancho y casi no ofrecía huecos.
       COALESCE(max(((s.starts_at + make_interval(mins => s.duration_minutes)) AT TIME ZONE 'America/Panama')::time), '20:00'::time) AS cierra
     FROM sessions s JOIN clients c ON c.id = s.client_id
-    WHERE c.owner_id = ${auth.sub} AND s.status <> 'cancelled'
+    WHERE c.owner_id = ${auth.sub} AND s.status <> 'cancelled' AND c.service_mode <> 'test'
       AND NOT EXISTS (SELECT 1 FROM client_package_pauses pp WHERE pp.client_id = c.id AND pp.status = 'active')
       AND s.starts_at >= now() - interval '60 days'
   `;
@@ -4677,7 +4709,7 @@ app.get('/api/availability', { preHandler: requireStaff }, async request => {
       (s.starts_at AT TIME ZONE 'America/Panama')::time AS empieza,
       s.duration_minutes, c.full_name
     FROM sessions s JOIN clients c ON c.id = s.client_id
-    WHERE c.owner_id = ${auth.sub} AND s.status <> 'cancelled'
+    WHERE c.owner_id = ${auth.sub} AND s.status <> 'cancelled' AND c.service_mode <> 'test'
       AND NOT EXISTS (SELECT 1 FROM client_package_pauses pp WHERE pp.client_id = c.id AND pp.status = 'active')
       AND (s.starts_at AT TIME ZONE 'America/Panama')::date BETWEEN ${query.from}::date AND ${query.to}::date
     ORDER BY s.starts_at
@@ -5536,7 +5568,7 @@ app.get('/api/trainings/daily', { preHandler: requireStaff }, async request => {
       ORDER BY quick_logged DESC, starts_at LIMIT 1
     ) s ON true
     LEFT JOIN routines r ON r.id = s.routine_id
-    WHERE c.owner_id = ${auth.sub} AND c.status = 'active' AND c.service_mode <> 'demo'
+    WHERE c.owner_id = ${auth.sub} AND c.status = 'active' AND c.service_mode = 'standard'
     ORDER BY c.full_name
   `;
 });
@@ -5558,7 +5590,7 @@ app.post('/api/trainings/daily', { preHandler: requireStaff }, async (request, r
   const startsAt = `${input.date}T12:00:00-05:00`;
 
   const result = await sql.begin(async transaction => {
-    const owned = await transaction`SELECT id FROM clients WHERE owner_id = ${auth.sub} AND service_mode <> 'demo' AND id = ANY(${input.clientIds}::uuid[])`;
+    const owned = await transaction`SELECT id FROM clients WHERE owner_id = ${auth.sub} AND service_mode = 'standard' AND id = ANY(${input.clientIds}::uuid[])`;
     const ownedIds = owned.map(row => row.id as string);
 
     // Se crean las que faltan. Si ese día ya hay una sesión agendada de verdad
@@ -6049,7 +6081,7 @@ app.get('/api/compliance/by-month', { preHandler: requireStaff }, async request 
       count(*) FILTER (WHERE s.status = 'completed')::int AS completadas,
       COALESCE(round(avg(${complianceCompletionExpression()})), 0)::int AS percent
     FROM sessions s JOIN clients c ON c.id = s.client_id
-    WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'demo'
+    WHERE c.owner_id = ${auth.sub} AND c.service_mode = 'standard'
       AND s.starts_at >= ${from}::date AND s.starts_at < (${to}::date + interval '1 day')
       AND ${complianceSessionCondition()}
     GROUP BY 1, 2
@@ -6141,7 +6173,7 @@ app.get('/api/attendance/monthly', { preHandler: requireStaff }, async (request,
               AND (s.starts_at AT TIME ZONE 'America/Panama')::date <= ${toInclusive}::date`
           : sql`s.starts_at >= ${from}::date AT TIME ZONE 'America/Panama'
               AND s.starts_at < ${to}::date AT TIME ZONE 'America/Panama'`}
-      WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'demo'
+      WHERE c.owner_id = ${auth.sub} AND (c.service_mode = 'standard' OR (c.service_mode = 'test' AND c.id = ${cutoffCycle?.clientId ?? null}::uuid))
         AND (${cutoffCycle?.clientId ?? null}::uuid IS NULL OR c.id = ${cutoffCycle?.clientId ?? null}::uuid)
     ), rollup AS (
       SELECT client_id,
@@ -6173,7 +6205,7 @@ app.get('/api/attendance/monthly', { preHandler: requireStaff }, async (request,
       COALESCE(r.medibles, 0)::int AS medibles,
       COALESCE(r.puntos_cumplimiento, 0)::int AS puntos_cumplimiento
     FROM clients c LEFT JOIN rollup r ON r.client_id = c.id
-    WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'demo'
+    WHERE c.owner_id = ${auth.sub} AND (c.service_mode = 'standard' OR (c.service_mode = 'test' AND c.id = ${cutoffCycle?.clientId ?? null}::uuid))
       AND (${cutoffCycle?.clientId ?? null}::uuid IS NULL OR c.id = ${cutoffCycle?.clientId ?? null}::uuid)
     ORDER BY c.full_name
   `;
@@ -6372,7 +6404,7 @@ async function complianceRows(ownerId: string, period: z.infer<typeof reportPeri
     FROM sessions s
     JOIN clients c ON c.id = s.client_id
     LEFT JOIN routines r ON r.id = s.routine_id
-    WHERE c.owner_id = ${ownerId} AND c.service_mode <> 'demo'
+    WHERE c.owner_id = ${ownerId} AND (c.service_mode = 'standard' OR (c.service_mode = 'test' AND c.id = ${clientId || null}::uuid))
       AND s.starts_at >= ${start}
       AND (${clientId || null}::uuid IS NULL OR c.id = ${clientId || null})
       AND ${complianceSessionCondition()}
@@ -6502,7 +6534,7 @@ app.get('/api/compliance/report', { preHandler: requireStaff }, async (request, 
   }
   const clientes = ids.length
     ? await sql`SELECT id, full_name, billing_cutoff_day, inicio_ciclo(billing_cutoff_day)::text AS ciclo_inicio FROM clients WHERE owner_id = ${auth.sub} AND service_mode <> 'demo' AND id = ANY(${ids}) ORDER BY full_name`
-    : await sql`SELECT id, full_name, billing_cutoff_day, inicio_ciclo(billing_cutoff_day)::text AS ciclo_inicio FROM clients WHERE owner_id = ${auth.sub} AND status = 'active' AND service_mode <> 'demo' ORDER BY full_name`;
+    : await sql`SELECT id, full_name, billing_cutoff_day, inicio_ciclo(billing_cutoff_day)::text AS ciclo_inicio FROM clients WHERE owner_id = ${auth.sub} AND status = 'active' AND service_mode = 'standard' ORDER BY full_name`;
   if (!clientes.length) return reply.code(404).send({ error: 'No hay clientes para el informe' });
   const ventana = new Map<string, { start: string; end: string }>();
   for (const c of clientes) {
@@ -6634,7 +6666,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
   }
   const sessions = await sql`
     SELECT s.starts_at, c.full_name FROM sessions s JOIN clients c ON c.id = s.client_id
-    WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'demo' AND s.status = 'scheduled' AND NOT COALESCE(s.paused_hold, false) AND s.starts_at BETWEEN now() AND now() + ${`${sessionHours} hours`}::interval ORDER BY s.starts_at
+    WHERE c.owner_id = ${auth.sub} AND c.service_mode = 'standard' AND s.status = 'scheduled' AND NOT COALESCE(s.paused_hold, false) AND s.starts_at BETWEEN now() AND now() + ${`${sessionHours} hours`}::interval ORDER BY s.starts_at
   `;
   const invoices = await openNewInvoiceNotices(auth.sub, paymentDays);
   // Clases cuya hora ya pasó y siguen sin resolverse. Una sesión que se quedó
@@ -6647,7 +6679,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
   const pendientes = await sql`
     SELECT s.id, s.starts_at, s.duration_minutes, c.full_name
     FROM sessions s JOIN clients c ON c.id = s.client_id
-    WHERE c.owner_id = ${auth.sub} AND s.status = 'scheduled'
+    WHERE c.owner_id = ${auth.sub} AND s.status = 'scheduled' AND c.service_mode <> 'test'
       -- Una sesión con el paquete en pausa está congelada: no se dio ni se
       -- perdió, así que no hay nada que marcar y no debe pedir confirmación.
       -- Se excluye tanto la marcada (paused_hold) como cualquiera de un cliente
@@ -6661,7 +6693,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
   const viajesSinRutina = await sql`
     SELECT t.id, t.client_id, t.starts_on::text AS starts_on, t.ends_on::text AS ends_on, c.full_name
     FROM client_travel t JOIN clients c ON c.id = t.client_id
-    WHERE c.owner_id = ${auth.sub} AND c.status = 'active' AND c.service_mode <> 'demo'
+    WHERE c.owner_id = ${auth.sub} AND c.status = 'active' AND c.service_mode = 'standard'
       AND t.starts_on <= (now() AT TIME ZONE 'America/Panama')::date + 1
       AND COALESCE(t.ends_on, DATE '9999-12-31') >= (now() AT TIME ZONE 'America/Panama')::date
       AND NOT EXISTS (SELECT 1 FROM routine_share_links l WHERE l.client_id = t.client_id AND l.revoked_at IS NULL AND l.expires_at > now())
@@ -6670,7 +6702,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
   const rutinasCumplidas = await sql`
     SELECT rc.id, rc.routine_id, rc.client_id, rc.completed_on, rc.completion_percent, rc.duration_seconds, rc.updated_at, c.full_name, r.title
     FROM routine_completions rc JOIN clients c ON c.id = rc.client_id JOIN routines r ON r.id = rc.routine_id
-    WHERE c.owner_id = ${auth.sub} AND rc.completion_percent > 0 AND (rc.marked_by_user_id = c.portal_user_id OR rc.via_link)
+    WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'test' AND rc.completion_percent > 0 AND (rc.marked_by_user_id = c.portal_user_id OR rc.via_link)
       AND NOT EXISTS (
         SELECT 1 FROM routine_activity_notifications ran
         WHERE ran.owner_id = ${auth.sub} AND ran.routine_id = rc.routine_id AND ran.client_id = rc.client_id
@@ -6850,7 +6882,7 @@ async function dispatchReminders() {
         OR (u.role IN ('admin', 'trainer', 'superadmin') AND c.owner_id = u.id)
       JOIN sessions s ON s.client_id = c.id
       WHERE np.browser_enabled = true AND s.status = 'scheduled' AND NOT COALESCE(s.paused_hold, false)
-        AND c.service_mode <> 'demo'
+        AND (c.service_mode = 'standard' OR (c.service_mode = 'test' AND u.role = 'client'))
         AND s.starts_at BETWEEN now() AND now() + make_interval(hours => np.session_reminder_hours)
         AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id AND ps.active = true)
         AND NOT EXISTS (
@@ -6882,7 +6914,7 @@ async function dispatchReminders() {
       JOIN users u ON u.id = c.owner_id AND u.active = true AND u.role IN ('admin', 'trainer', 'superadmin')
       JOIN notification_preferences np ON np.user_id = u.id
       WHERE pp.status = 'active' AND pp.ends_on = ((now() AT TIME ZONE 'America/Panama')::date + 2)
-        AND c.service_mode <> 'demo'
+        AND c.service_mode = 'standard'
         AND np.browser_enabled = true
         AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id AND ps.active = true)
         AND NOT EXISTS (
@@ -6903,7 +6935,7 @@ async function dispatchReminders() {
     JOIN clients c ON c.owner_id = u.id
     JOIN sessions s ON s.client_id = c.id
     WHERE np.browser_enabled = true AND s.status = 'scheduled'
-      AND c.service_mode <> 'demo'
+      AND c.service_mode = 'standard'
       AND s.starts_at + make_interval(mins => s.duration_minutes) <= now()
       AND s.starts_at >= now() - interval '7 days'
       AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id AND ps.active = true)
@@ -7156,7 +7188,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
       WHERE c.id = ${client.id} AND s.starts_at >= now() - interval '1 year'
         AND ${complianceSessionCondition()}
       ORDER BY s.starts_at`,
-    sql`SELECT s.id, s.starts_at, s.duration_minutes, (s.client_id = ${client.id}) AS is_mine FROM sessions s JOIN clients c ON c.id = s.client_id WHERE c.owner_id = ${client.owner_id} AND s.status <> 'cancelled' AND s.starts_at BETWEEN now() - interval '60 days' AND now() + interval '90 days' ORDER BY s.starts_at`,
+    sql`SELECT s.id, s.starts_at, s.duration_minutes, (s.client_id = ${client.id}) AS is_mine FROM sessions s JOIN clients c ON c.id = s.client_id WHERE c.owner_id = ${client.owner_id} AND (c.service_mode <> 'test' OR c.id = ${client.id}) AND s.status <> 'cancelled' AND s.starts_at BETWEEN now() - interval '60 days' AND now() + interval '90 days' ORDER BY s.starts_at`,
     sql`SELECT tested_at, device_model, values FROM inbody_assessments WHERE client_id = ${client.id} AND extraction_status = 'ready' AND deleted_at IS NULL ORDER BY tested_at`,
     sql`SELECT routine_id, completed_on, run_number, completed_at, completion_percent, duration_seconds FROM routine_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number`,
     sql`SELECT routine_id, completed_on, run_number, exercise_index, completed FROM routine_exercise_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number, exercise_index`,
@@ -7298,7 +7330,7 @@ app.post('/api/portal/weight-logs', { preHandler: requireAuth }, async (request,
     VALUES (${client.id}, ${weightKg.toFixed(3)}, ${input.weight.toFixed(3)}, ${input.unit}, ${input.measuredAt ? new Date(input.measuredAt) : new Date()}, ${input.note || null})
     RETURNING id, weight_kg, weight_value, unit, measured_at, note
   `;
-  await sendPushToUser(client.owner_id, {
+  if (client.service_mode !== 'test') await sendPushToUser(client.owner_id, {
     title: 'Nuevo registro de peso',
     body: `${client.full_name} registró ${Number(input.weight).toFixed(1)} ${input.unit === 'lb' ? 'lb' : 'kg'}.`,
     url: new URL('/#clients', config.APP_URL).toString()
@@ -7434,7 +7466,7 @@ app.get('/api/routine-runs', { preHandler: requireStaff }, async request => {
       COALESCE(NULLIF(rc.elapsed_seconds, 0), rc.duration_seconds, 0) AS seconds
     FROM routine_completions rc
     JOIN clients c ON c.id = rc.client_id JOIN routines r ON r.id = rc.routine_id
-    WHERE c.owner_id = ${auth.sub} AND rc.completion_percent > 0
+    WHERE c.owner_id = ${auth.sub} AND c.service_mode <> 'test' AND rc.completion_percent > 0
       AND rc.completed_on >= ${from}::date AND rc.completed_on <= ${to}::date
     ORDER BY rc.completed_on, rc.completed_at NULLS LAST, c.full_name
     LIMIT 2000`;
@@ -7743,11 +7775,18 @@ const routineExerciseCompletionSchema = z.object({
 const routineActivitySchema = z.object({ routineId: z.string().uuid(), completedOn: z.string().date(), runNumber: z.coerce.number().int().min(1).max(999).optional(), kind: z.enum(['started', 'paused', 'resumed']), elapsedSeconds: z.coerce.number().int().min(0).max(86400).default(0) });
 const routineFeedbackSchema = z.object({ routineId: z.string().uuid(), completedOn: z.string().date(), runNumber: z.coerce.number().int().min(1).max(999).optional(), feeling: z.enum(['muy_dificil', 'dificil', 'bien', 'excelente']).optional(), difficulty: z.enum(['facil', 'bien', 'dificil']).optional(), feedback: z.string().trim().max(500).optional() });
 
+// Lo que hace un perfil de prueba en su portal no le avisa a la entrenadora.
+async function esPerfilDePrueba(clientId: string) {
+  const [client] = await sql`SELECT 1 FROM clients WHERE id = ${clientId} AND service_mode = 'test'`;
+  return Boolean(client);
+}
+
 async function notifyRoutineActivity(input: {
   ownerId: string; clientId: string; routineId: string; completedOn: string; kind: 'started' | 'completed' | 'feedback' | 'expired' | 'viewed'; clientName: string; routineTitle: string;
   elapsedSeconds?: number; completedCount?: number; totalExercises?: number; completionPercent?: number; feeling?: string | null; difficulty?: string | null; feedback?: string | null;
   countsAsClass?: boolean; expirationMessage?: string; demo?: boolean; runNumber?: number;
 }) {
+  if (await esPerfilDePrueba(input.clientId)) return null;
   const feelingLabels: Record<string, string> = { muy_dificil: 'Muy difícil', dificil: 'Difícil', bien: 'Bien', excelente: 'Excelente' };
   const difficultyLabels: Record<string, string> = { facil: 'Fácil', bien: 'Bien', dificil: 'Difícil' };
   const feedbackText = [input.feeling ? `Sensación: ${feelingLabels[input.feeling] || input.feeling}` : '', input.difficulty ? `Dificultad: ${difficultyLabels[input.difficulty] || input.difficulty}` : '', input.feedback ? `Comentario: ${input.feedback}` : ''].filter(Boolean).join('\n');
@@ -9102,7 +9141,7 @@ async function checkRoutinePaceAlerts() {
            rd.client_name, rd.routine_title, rd.sent_at,
            (${hoy}::date - (rd.sent_at AT TIME ZONE 'America/Panama')::date) AS dias_desde
     FROM routine_deliveries rd
-    WHERE rd.kind = 'travel_link'
+    WHERE rd.kind = 'travel_link' AND EXISTS (SELECT 1 FROM clients c WHERE c.id = rd.client_id AND c.service_mode <> 'test')
       AND (${hoy}::date - (rd.sent_at AT TIME ZONE 'America/Panama')::date) >= 3
       AND NOT EXISTS (
         SELECT 1 FROM routine_completions rc
