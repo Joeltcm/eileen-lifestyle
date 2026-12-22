@@ -99,7 +99,7 @@ test('IN6) en pantalla: crear, ver, editar conservando las notas; en un demo no 
     p.q('#informe-form [name="observations"]').value = 'Nota <b>segura</b>'; p.q('#informe-form [name="shared"]').checked = true; p.q('#informe-form').requestSubmit();
     const marco = await esperar(() => p.q('.pdf-preview iframe'), { mensaje: 'vista previa' }); const pdf = await fetch(servidor.base + new URL(marco.src).pathname); assert.equal(pdf.status, 200); assert.match(pdf.headers.get('content-type'), /pdf/);
     p.window.eval(`bodyCompositionView(${JSON.stringify(c.id)})`);
-    const editar = await esperar(() => p.q('[data-editar-informe]'), { mensaje: 'informe en la lista' }); assert.equal(p.q('#crear-informe'), null); assert.match(p.q('#cc-informes').textContent, /01-11-2026 11:20 a\. m\..*Compartido en el portal/s);
+    const editar = await esperar(() => p.q('[data-editar-informe]'), { mensaje: 'informe en la lista' }); assert.equal(p.q('#crear-informe'), null); assert.match(p.q('#cc-informes').textContent, /01-11-2026 11:20 a\. m\..*Notas compartidas en el portal/s);
     p.clic(editar); assert.equal(p.q('#informe-form [name="observations"]').value, 'Nota <b>segura</b>'); assert.equal(p.q('#informe-form [name="shared"]').checked, true); assert.ok(p.q('#eliminar-informe'));
     p.window.eval(`bodyCompositionView(${JSON.stringify(demo.id)})`); p.clic(await esperar(() => p.q('#crear-informe'), { mensaje: 'crear en demo' })); assert.equal(p.q('#informe-form [name="shared"]'), null);
     assert.equal(p.errores.length, 0, p.errores.join(' | '));
@@ -150,17 +150,21 @@ test('IN9) el cliente la cambia en su portal: valores, registros de peso y su PD
   assert.equal((await api.get('/api/clients')).datos.find(x => x.id === c.id).weight_unit, 'lb');
 });
 
-test('IN10) el portal enseña los informes compartidos arriba en Progreso y en Informes, y nunca los que no lo están', async () => {
-  const c = await crear('Portal Informes', { email: 'informes@prueba.test' }); const vieja = await medir(c.id, '2026-10-01T15:00:00.000Z', H40); const nueva = await medir(c.id, '2026-11-01T15:00:00.000Z', H40);
-  await informar(c.id, vieja.id); const suyo = await entrar(c.id, 'clave-del-portal-larga');
+test('IN10) el cliente siempre abre su PDF al día; las notas sólo si se comparten, y los informes anteriores aparte', async () => {
+  const c = await crear('Portal Informes', { email: 'informes@prueba.test' }); const suyo = await entrar(c.id, 'clave-del-portal-larga'); const ruta = '/api/portal/body-composition/pdf';
+  assert.equal((await bajar(ruta, suyo.token)).estado, 404, 'sin mediciones'); assert.equal((await bajar(ruta)).estado, 403, 'es del cliente');
+  const vieja = await medir(c.id, '2026-10-01T15:00:00.000Z', { ...H40, weightKg: 72 }); const nueva = await medir(c.id, '2026-11-01T15:00:00.000Z', { ...H40, weightKg: 70 });
+  const texto = async () => { const r = await bajar(ruta, suyo.token); assert.equal(r.estado, 200); return pdfText(r.bytes).replace(/\s/g, ''); };
+  await informar(c.id, nueva.id, { observations: 'Notaprivada' });
+  const sinNotas = await texto(); assert.ok(sinNotas.includes('70.0kg') && sinNotas.includes('-2.0kg') && sinNotas.includes('01-10-2026')); assert.doesNotMatch(sinNotas, /Notaprivada|PortalDos|PortalUno/);
+  await informar(c.id, nueva.id, { observations: 'Notacompartida', shared: true }); assert.match(await texto(), /Notacompartida/);
   const mirar = async revisar => { const q = await abrirPantalla({ baseApi: servidor.base, token: suyo.token, ancho: 375 }); try { await esperar(() => q.q('#portal-informes-corporales'), { mensaje: 'tarjeta de informes' }); await revisar(q); assert.equal(q.errores.length, 0, q.errores.join(' | ')); } finally { await q.cerrar(); } };
-  await mirar(q => { assert.equal(q.q('[data-portal-informe]'), null); assert.match(q.q('#portal-informes-corporales').textContent, /Todavía no hay informes compartidos/); });
-  await informar(c.id, vieja.id, { shared: true }); await informar(c.id, nueva.id, { shared: true });
+  const anteriores = q => [...q.q('#portal-reports-list').querySelectorAll('[data-portal-informe]')].map(boton => boton.textContent.replace(/\s/g, ' '));
   await mirar(async q => {
-    const textos = caja => [...q.q(caja).querySelectorAll('[data-portal-informe]')].map(boton => boton.textContent);
-    assert.deepEqual(textos('#portal-inbody'), ['Ver informe del 01-11-2026'], 'en Progreso, sólo el más reciente'); assert.deepEqual(textos('#portal-reports-list'), ['Ver informe del 01-11-2026', 'Ver informe del 01-10-2026']);
-    for (const caja of ['#portal-inbody', '#portal-reports-list']) { q.clic(q.q(`${caja} [data-portal-informe]`)); await esperar(() => /Composición corporal/.test(q.q('#modal-content')?.textContent || q.q('dialog[open]')?.textContent || ''), { mensaje: `PDF desde ${caja}` }); }
+    assert.deepEqual(anteriores(q), [], 'el de la última medición ya es «Ver PDF»');
+    for (const caja of ['#portal-inbody', '#portal-reports-list']) { q.clic(q.q(`${caja} [data-portal-pdf]`)); await esperar(() => q.q('.pdf-preview a[download="composicion-corporal-01-11-2026.pdf"]'), { mensaje: `PDF con descarga desde ${caja}` }); q.q('.pdf-preview').remove(); }
   });
-  const otra = await medir(c.id, '2026-11-01T18:30:00.000Z', H40); await informar(c.id, otra.id, { shared: true });
-  await mirar(q => { const textos = [...q.q('#portal-reports-list').querySelectorAll('[data-portal-informe]')].map(boton => boton.textContent.replace(/\s/g, ' ')); assert.match(textos[0], /01-11-2026 1:30/); assert.match(textos[1], /01-11-2026 10:00/); assert.equal(textos[2], 'Ver informe del 01-10-2026'); });
+  await informar(c.id, vieja.id, { shared: true }); await mirar(q => assert.deepEqual(anteriores(q), ['Informe del 01-10-2026']));
+  const otra = await medir(c.id, '2026-10-01T18:30:00.000Z', H40); await informar(c.id, otra.id, { shared: true });
+  await mirar(q => { const [a, b] = anteriores(q); assert.match(a, /01-10-2026 1:30/); assert.match(b, /01-10-2026 10:00/); });
 });

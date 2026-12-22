@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v383-pdf-siempre-en-el-portal', version: 383, date: '22-12-2026', title: 'El cliente siempre tiene su PDF',
+    items: [
+      { icon: '📄', title: '«Ver PDF» en su portal', text: 'Todo cliente con InBody abre y descarga la evolución de sus mediciones cuando quiera, desde «Progreso» o «Informes». Ya no hace falta compartirlo.' },
+      { icon: '📝', title: 'Tus notas siguen siendo tuyas', text: 'Observaciones, objetivos y próxima evaluación solo salen en su PDF si marcas «Compartir en el portal del cliente».' }
+    ]
+  },
+  {
     id: '2026-12-22-v382-avisos-leidos', version: 382, date: '22-12-2026', title: 'La campanita se vacía al revisarla',
     items: [
       { icon: '🔔', title: 'Avisos vistos', text: 'Al abrir la campanita, los avisos de rutinas y contratos dejan de contar. Los repasas durante 7 días en «Ya vistos». Lo que pide algo, como marcar una clase, sigue hasta que lo resuelvas.' },
@@ -746,7 +753,7 @@ const helpTopics = [
         ['Mis rutinas', 'Las rutinas vigentes con cronómetro; si tiene plan de rutinas, su ciclo; y sus rutinas sueltas.'],
         ['Mi agenda', 'Sus clases y los horarios libres para pedir cambios.'],
         ['Facturación', 'Lo que ha pagado y lo pendiente.'],
-        ['Mis informes', 'Descargas de asistencia, peso, estado de cuenta e informe de rutinas.']
+        ['Mis informes', 'Descargas de asistencia, peso, composición corporal, estado de cuenta e informe de rutinas.']
       ]),
       helpP('Si no quieres que cree cuenta, puedes enviarle una **rutina por enlace**: se abre sin iniciar sesión.'),
       helpTip('Si el cliente dice que no ve su rutina, revisa si ya venció, si todavía no empieza (“Disponible desde”) o si su ciclo ya cerró. Hay más en «Cuando algo no sale».'),

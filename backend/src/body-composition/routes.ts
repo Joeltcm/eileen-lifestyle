@@ -3,7 +3,7 @@
 // requireStaff y filtrado por dueño; lo del portal, por la cuenta del cliente.
 import type { FastifyInstance, FastifyReply, preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
-import type { TransactionSql } from 'postgres';
+import type { JSONValue, Sql, TransactionSql } from 'postgres';
 import { sql } from '../db.js';
 import { sendPdf } from '../pdf-response.js';
 import { fechaDmy } from '../panama-date.js';
@@ -53,6 +53,18 @@ export const sharedBodyReports = (clientId: string) => sql`
   SELECT r.id, a.tested_at FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id
   WHERE r.client_id = ${clientId} AND r.shared_at IS NOT NULL AND a.deleted_at IS NULL ORDER BY a.tested_at DESC`;
 
+// Lo que dibuja el informe: la persona y sus mediciones, hasta la indicada o todas.
+async function snapshotOf(db: Sql | TransactionSql, client: Record<string, any>, until: Date | null): Promise<ReportSnapshot> {
+  const readings = await db`
+    SELECT tested_at, device_model, values FROM inbody_assessments
+    WHERE client_id = ${client.id} AND deleted_at IS NULL AND extraction_status = 'ready' AND (${until}::timestamptz IS NULL OR tested_at <= ${until}) ORDER BY tested_at`;
+  return {
+    client: client.full_name, trainer: client.trainer, sex: client.sex, heightCm: client.height_cm, birthDate: client.birth_date,
+    readings: readings.map(row => ({ testedAt: (row.tested_at as Date).toISOString(), device: row.device_model || '', values: row.values }))
+  };
+}
+const personColumns = sql`c.id, c.full_name, c.sex, c.height_cm::float AS height_cm, c.birth_date::text AS birth_date, u.full_name AS trainer`;
+
 async function sendReport(reply: FastifyReply, row: Record<string, any> | undefined) {
   if (!row) return reply.code(404).send({ error: 'Informe no encontrado' });
   const snapshot = row.snapshot as ReportSnapshot;
@@ -93,23 +105,14 @@ export async function registerBodyCompositionRoutes(app: FastifyInstance, requir
     const input = reportBody.parse(request.body);
     const saved = await sql.begin(async transaction => {
       const [client] = await transaction`
-        SELECT c.full_name, c.sex, c.height_cm::float AS height_cm, c.birth_date::text AS birth_date, u.full_name AS trainer
-        FROM clients c JOIN users u ON u.id = c.owner_id WHERE c.id = ${clientId} AND c.owner_id = ${auth.sub} FOR UPDATE OF c`;
+        SELECT ${personColumns} FROM clients c JOIN users u ON u.id = c.owner_id WHERE c.id = ${clientId} AND c.owner_id = ${auth.sub} FOR UPDATE OF c`;
       if (!client) return null;
-      const readings = await transaction`
-        SELECT a.tested_at, a.device_model, a.values FROM inbody_assessments a
-        JOIN inbody_assessments current ON current.id = ${input.assessmentId} AND current.client_id = a.client_id
-          AND current.deleted_at IS NULL AND current.extraction_status = 'ready'
-        WHERE a.client_id = ${clientId} AND a.deleted_at IS NULL AND a.extraction_status = 'ready' AND a.tested_at <= current.tested_at
-        ORDER BY a.tested_at`;
-      if (!readings.length) return null;
-      const snapshot = {
-        client: client.full_name, trainer: client.trainer, sex: client.sex, heightCm: client.height_cm, birthDate: client.birth_date,
-        readings: readings.map(row => ({ testedAt: (row.tested_at as Date).toISOString(), device: row.device_model || '', values: row.values }))
-      };
+      const [current] = await transaction`SELECT tested_at FROM inbody_assessments WHERE id = ${input.assessmentId} AND client_id = ${clientId} AND deleted_at IS NULL AND extraction_status = 'ready'`;
+      if (!current) return null;
+      const snapshot = await snapshotOf(transaction, client, current.tested_at);
       const [report] = await transaction`
         INSERT INTO body_measurement_reports (client_id, assessment_id, snapshot, observations, goals, next_evaluation, shared_at, created_by)
-        VALUES (${clientId}, ${input.assessmentId}, ${transaction.json(snapshot)}, ${input.observations}, ${input.goals}, ${input.nextEvaluation}, ${input.shared ? transaction`now()` : null}, ${auth.sub})
+        VALUES (${clientId}, ${input.assessmentId}, ${transaction.json(snapshot as unknown as JSONValue)}, ${input.observations}, ${input.goals}, ${input.nextEvaluation}, ${input.shared ? transaction`now()` : null}, ${auth.sub})
         ON CONFLICT (assessment_id) DO UPDATE SET snapshot = EXCLUDED.snapshot, observations = EXCLUDED.observations, goals = EXCLUDED.goals,
           next_evaluation = EXCLUDED.next_evaluation, updated_at = now(),
           shared_at = CASE WHEN EXCLUDED.shared_at IS NULL THEN NULL ELSE COALESCE(body_measurement_reports.shared_at, EXCLUDED.shared_at) END
@@ -136,6 +139,20 @@ export async function registerBodyCompositionRoutes(app: FastifyInstance, requir
       SELECT ${reportColumns}, r.snapshot, c.weight_unit FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id JOIN clients c ON c.id = r.client_id
       WHERE r.id = ${id} AND c.owner_id = ${auth.sub} AND a.deleted_at IS NULL`;
     return sendReport(reply, row);
+  });
+
+  // Su evolución al día, sin esperar a que se comparta nada: son los mismos datos
+  // que ya ve en pantalla. Las notas sólo salen si el informe de esa medición se compartió.
+  app.get('/api/portal/body-composition/pdf', { preHandler: requireAuth }, async (request, reply) => {
+    const auth = request.user as AuthUser;
+    if (auth.role !== 'client') return reply.code(403).send({ error: 'Acceso exclusivo para clientes' });
+    const [client] = await sql`SELECT ${personColumns}, c.weight_unit FROM clients c JOIN users u ON u.id = c.owner_id WHERE c.portal_user_id = ${auth.sub} AND c.service_mode <> 'demo'`;
+    const snapshot = client && await snapshotOf(sql, client, null); const latest = snapshot?.readings.at(-1);
+    if (!latest) return sendReport(reply, undefined);
+    const [notes] = await sql`
+      SELECT r.observations, r.goals, r.next_evaluation::text AS next_evaluation FROM body_measurement_reports r JOIN inbody_assessments a ON a.id = r.assessment_id
+      WHERE r.client_id = ${client.id} AND a.tested_at = ${latest.testedAt} AND a.deleted_at IS NULL AND r.shared_at IS NOT NULL`;
+    return sendReport(reply, { observations: '', goals: '', next_evaluation: null, ...notes, snapshot, updated_at: new Date(), weight_unit: client.weight_unit, tested_at: new Date(latest.testedAt) });
   });
 
   app.get('/api/portal/body-composition/reports/:id/pdf', { preHandler: requireAuth }, async (request, reply) => {
