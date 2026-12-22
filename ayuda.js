@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v377-comparacion-otro-dia', version: 377, date: '22-12-2026', title: 'Comparaciones de InBody más justas',
+    items: [
+      { icon: '📅', title: 'Se compara con otro día', text: 'Si mides a alguien varias veces el mismo día, los cambios se calculan contra su última medición de un día anterior.' },
+      { icon: '📏', title: 'Aviso si la estatura no cuadra', text: 'Al leer un reporte con IA, te avisa si la estatura no corresponde al peso y al IMC. Una estatura que no cuadra ya no sale en el análisis.' }
+    ]
+  },
+  {
     id: '2026-12-22-v376-csv-en-espanol', version: 376, date: '22-12-2026', title: 'El CSV de InBody también en español',
     items: [
       { icon: '📥', title: 'Importa desde la app en español', text: 'Al importar el CSV de tu InBody H40, da igual si la app de InBody está en español o en inglés.' }

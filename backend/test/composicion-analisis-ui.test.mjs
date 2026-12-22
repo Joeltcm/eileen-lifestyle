@@ -111,3 +111,22 @@ test('AN7) el portal muestra el mismo panel, sin acciones de Eileen y sin pedir 
   await api.patch(`/api/clients/${c.id}`, { fullName: 'Con Portal', sex: 'female', birthDate: '1990-05-01', heightCm: 165 });
   await abrirPortal(async (p, panel) => { assert.match(panel.querySelector('.cc-cabecera').textContent, /Mujer · 36 años · 165 cm/); assert.equal(panel.querySelector('[data-rango="percentBodyFat"] .cc-estado').textContent, 'En rango'); });
 });
+
+test('AN8) varias mediciones del mismo día se comparan contra otro día; la tabla dice la hora', async () => {
+  const c = await crear('Misma Noche', { sex: 'female' });
+  await medir(c.id, '2026-11-01T15:00:00.000Z', { ...H40, weightKg: 75, skeletalMuscleMassKg: 27 });
+  await medir(c.id, '2026-12-22T00:29:52.000Z', { ...H40, weightKg: 71 }); await medir(c.id, '2026-12-22T01:04:00.000Z', { ...H40, weightKg: 72 });
+  await abrir(c.id, async p => {
+    const texto = p.q('#composicion-corporal').textContent; assert.match(texto, /Cambios contra la medición del 01-11-2026/); assert.match(p.q('.cc-grid').textContent, /▼ -3\.0 kg/);
+    assert.deepEqual(p.qa('.cc-tabla tbody th').map(th => th.textContent), ['01-11-2026', '21-12-20267:29 p. m.', '21-12-20268:04 p. m.']);
+    assert.match(p.q('#progress-list').textContent, /Músculo \+1\.9 kg/);
+  });
+  const d = await crear('Un Solo Dia'); await medir(d.id, '2026-12-22T00:29:52.000Z', { ...H40, weightKg: 71 }); await medir(d.id, '2026-12-22T01:04:00.000Z', { ...H40, weightKg: 72 });
+  await abrir(d.id, async p => { assert.match(p.q('.cc-nota').textContent, /del mismo día/); assert.equal(p.q('.cc-cambio'), null); assert.equal(p.q('.cc-tendencia'), null); assert.equal(p.qa('.cc-tabla tbody tr').length, 2); });
+});
+
+test('AN9) una estatura leída que no cuadra con el peso y el IMC no se muestra; la que cuadra, sí', async () => {
+  const c = await crear('Estatura Dudosa'); const lectura = { ...H40, weightKg: 73.7, bmi: 27.4 };
+  await medir(c.id, '2026-10-01T15:00:00.000Z', { ...lectura, heightCm: 164 }, 'InBody580'); await medir(c.id, '2026-11-01T15:00:00.000Z', { ...lectura, heightCm: 154.9 }, 'InBody770'); await medir(c.id, '2026-12-01T15:00:00.000Z', lectura);
+  await abrir(c.id, async p => { assert.match(p.q('.cc-cabecera').textContent, /164 cm/); assert.doesNotMatch(p.q('#composicion-corporal').textContent, /15[45](\.9)? cm/); });
+});

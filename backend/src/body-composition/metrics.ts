@@ -24,6 +24,13 @@ export const direction: Record<string, number> = { skeletalMuscleMassKg: 1, soft
 export const has = (values: Values, key: string) => values[key] !== null && values[key] !== undefined && values[key] !== '' && Number.isFinite(Number(values[key]));
 export const show = (values: Values, key: string) => (has(values, key) ? `${Number(values[key]).toFixed(metrics[key][2])}${metrics[key][1]}` : '-');
 
+// El peso y el IMC dicen con qué estatura midió la balanza; si la leída del
+// reporte difiere más de 1 cm (suele pasar con pies y pulgadas), se devuelve esa.
+export function doubtfulHeight(values: Values): number | null {
+  if (!['heightCm', 'weightKg', 'bmi'].every(key => has(values, key))) return null;
+  const implied = Math.sqrt(Number(values.weightKg) / Number(values.bmi)) * 100;
+  return Math.abs(implied - Number(values.heightCm)) > 1 ? implied : null;
+}
 export type Tone = 'good' | 'warn' | 'bad' | 'neutral' | null;
 export type Zone = [number, boolean, Tone, string];
 export type Scale = { desde: number; hasta: number; zonas: Zone[]; referencia: string };

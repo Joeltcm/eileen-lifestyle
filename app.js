@@ -1,4 +1,4 @@
-const APP_VERSION = '376';
+const APP_VERSION = '377';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -651,7 +651,7 @@ function renderDashboard() {
   const monitored = data.clients.filter(client => client.inbody);
   document.getElementById('progress-list').innerHTML = monitored.length ? monitored.map(client => {
     const history = client.inbody.history;
-    const previous = history.length > 1 ? history[history.length - 2] : history[0];
+    const previous = anteriorInbody(history) || client.inbody;
     const muscleDelta = (client.inbody.smm - previous.smm).toFixed(1);
     const fatDelta = (client.inbody.fat - previous.fat).toFixed(1);
     return `<div class="progress-item"><span class="initials">${escapeHtml(initials(client.name))}</span><div><b>${escapeHtml(client.name)}</b><small>${escapeHtml(client.goal)} · InBody ${client.inbody.date}</small></div><span class="delta ${Number(fatDelta) > 0 ? 'warn' : ''}">Músculo ${muscleDelta > 0 ? '+' : ''}${muscleDelta} kg<br>Grasa ${fatDelta > 0 ? '+' : ''}${fatDelta} kg</span></div>`;
@@ -3760,7 +3760,7 @@ function evolucionInbody(client, history) {
   if (history.length < 2) return '';
   const serie = key => history.filter(reading => tieneMedida(reading.values, key)); const texto = (key, valor) => textoMedida({ [key]: valor }, key);
   const tendencia = ['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat', 'bodyFatMassKg', 'inBodyScore', 'visceralFatLevel'].map(key => {
-    const lecturas = serie(key); if (lecturas.length < 2) return '';
+    const lecturas = serie(key); if (!lecturas.length || lecturas[0].date === lecturas.at(-1).date) return '';
     const [primera, ultima] = [lecturas[0], lecturas.at(-1)]; const cambio = cambioInbody(key, ultima.values, primera.values);
     const puntos = lecturas.map(reading => ({ t: new Date(reading.testedAt).getTime(), v: Number(reading.values[key]) })); const valores = puntos.map(p => p.v); const [min, max] = [Math.min(...valores), Math.max(...valores)];
     const xy = puntos.map(p => [6 + (p.t - puntos[0].t) / ((puntos.at(-1).t - puntos[0].t) || 1) * 148, max === min ? 20 : 34 - (p.v - min) / (max - min) * 28]);
@@ -3775,13 +3775,21 @@ function evolucionInbody(client, history) {
   const equipos = [...new Set(history.map(reading => nombreEquipo(reading.device)))];
   return `${tendencia ? `<h3 class="cc-titulo">Tendencia desde el ${history[0].date} (${plural(history.length, 'medición', 'mediciones')})</h3>${equipos.length > 1 ? `<p class="cc-nota">Medido con equipos distintos (${equipos.join(', ')}): una parte del cambio puede deberse al equipo.</p>` : ''}<div class="cc-grid cc-tres">${tendencia}</div>` : ''}
     ${rangos ? `<h3 class="cc-titulo">Rango histórico</h3><p class="cc-nota">Del valor más bajo al más alto; la marca es el actual.</p><div class="cc-historico">${rangos}</div>` : ''}
-    <h3 class="cc-titulo">Evolución completa</h3><div class="cc-tabla" tabindex="0"><table><thead><tr><th>Fecha</th>${columnas.map(([, titulo]) => `<th>${titulo}</th>`).join('')}</tr></thead><tbody>${history.map(reading => `<tr><th>${reading.date}</th>${columnas.map(([key]) => celda(key, reading)).join('')}</tr>`).join('')}</tbody></table></div>`;
+    <h3 class="cc-titulo">Evolución completa</h3><div class="cc-tabla" tabindex="0"><table><thead><tr><th>Fecha</th>${columnas.map(([, titulo]) => `<th>${titulo}</th>`).join('')}</tr></thead><tbody>${history.map(reading => `<tr><th>${reading.date}${history.filter(otra => otra.date === reading.date).length > 1 ? `<small>${fechaMedicion(reading.testedAt).slice(11)}</small>` : ''}</th>${columnas.map(([key]) => celda(key, reading)).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
-const historialInbody = lista => lista.map(item => ({ id: item.id, documentId: item.document_id || null, date: fechaHoraPanama(item.tested_at, false), testedAt: item.tested_at, source: item.source, device: item.device_model || '', smm: Number(item.values?.skeletalMuscleMassKg), fat: Number(item.values?.bodyFatMassKg), values: item.values || {} }));
+// Se compara contra otro día: dos mediciones seguidas sólo muestran la variación de la balanza.
+const anteriorInbody = history => history.findLast(reading => reading.date !== history.at(-1).date);
+// El peso y el IMC dicen con qué estatura midió la balanza. Si la leída del reporte
+// no cuadra (suele pasar con pies y pulgadas), no se muestra.
+function sinEstaturaDudosa(values) {
+  if (!['heightCm', 'weightKg', 'bmi'].every(key => tieneMedida(values, key)) || Math.abs(Math.sqrt(values.weightKg / values.bmi) * 100 - values.heightCm) <= 1) return values;
+  const { heightCm, ...resto } = values; return resto;
+}
+const historialInbody = lista => lista.map(item => ({ id: item.id, documentId: item.document_id || null, date: fechaHoraPanama(item.tested_at, false), testedAt: item.tested_at, source: item.source, device: item.device_model || '', smm: Number(item.values?.skeletalMuscleMassKg), fat: Number(item.values?.bodyFatMassKg), values: sinEstaturaDudosa(item.values || {}) }));
 
 // El mismo panel para Eileen y para el portal del cliente.
 function panelInbody(client, history, portal = false) {
-  const actual = history.at(-1); const anterior = history.at(-2); const { values } = actual; const { sex } = client; const edad = edadEnFecha(client.birthDate, actual.date);
+  const actual = history.at(-1); const anterior = anteriorInbody(history); const { values } = actual; const { sex } = client; const edad = edadEnFecha(client.birthDate, actual.date);
   // La del expediente; si falta, la última que haya leído un InBody.
   const estatura = client.heightCm || history.findLast(reading => tieneMedida(reading.values, 'heightCm'))?.values.heightCm;
   const persona = [sexoLabels[sex], edad === null ? '' : plural(edad, 'año', 'años'), estatura ? `${Number(estatura)} cm` : ''].filter(Boolean).join(' · ');
@@ -3791,7 +3799,7 @@ function panelInbody(client, history, portal = false) {
     .map(key => `<article class="cc-dato"><span>${inbodyMetricas[key][0].replace('Equilibrio s', 'S').replace('Equilibrio i', 'I')}</span><strong class="cc-texto">${textoEquilibrio(values[key])}</strong></article>`).join('')
     + (tieneMedida(values, 'legMuscleLevel') ? `<article class="cc-dato"><span>Músculo de piernas</span><strong class="cc-texto">Nivel ${Number(values.legMuscleLevel)}</strong></article>` : '');
   return `<header class="cc-cabecera"><div><p class="eyebrow">ÚLTIMA MEDICIÓN</p><b>${fechaMedicion(actual.testedAt)}</b><small>${[nombreEquipo(actual.device), persona].filter(Boolean).join(' · ')}</small></div>${tieneMedida(values, 'inBodyScore') ? `<div class="cc-score"><strong>${textoMedida(values, 'inBodyScore')}</strong><small>InBody Score</small></div>` : ''}</header>
-    <p class="cc-nota">${anterior ? `Cambios contra la medición del ${anterior.date}${anterior.device !== actual.device ? ` (${nombreEquipo(anterior.device)})` : ''}. Verde, mejora; rojo, retrocede.` : 'Medición inicial: los cambios y la evolución aparecen con la segunda.'}</p>
+    <p class="cc-nota">${anterior ? `Cambios contra la medición del ${anterior.date}${anterior.device !== actual.device ? ` (${nombreEquipo(anterior.device)})` : ''}. Verde, mejora; rojo, retrocede.` : history.length > 1 ? 'Todas las mediciones son del mismo día: los cambios aparecen con la de otro día.' : 'Medición inicial: los cambios y la evolución aparecen con la segunda.'}</p>
     <h3 class="cc-titulo">Composición corporal</h3><div class="cc-grid cc-tres">${inbodyPrincipales.map(key => tarjetaInbody(key, values, anterior?.values)).join('')}</div>
     ${indicadores ? `<h3 class="cc-titulo">Indicadores</h3><div class="cc-indicadores">${indicadores}</div>${faltaSexo ? '<button type="button" class="secondary wide-button" id="completar-sexo">Agregar el sexo al expediente</button>' : ''}` : ''}
     ${equilibrio ? `<h3 class="cc-titulo">Equilibrio y piernas</h3><div class="cc-grid">${equilibrio}</div>` : ''}
@@ -5012,7 +5020,7 @@ async function inbodyTrash(client) {
   }
 }
 
-const inbodyReviewFields = [
+const inbodyReviewFields = [['heightCm', 'Estatura', 'cm'], 
   ['weightKg', 'Peso', 'kg'], ['skeletalMuscleMassKg', 'Músculo', 'kg'], ['bodyFatMassKg', 'Masa grasa', 'kg'],
   ['percentBodyFat', 'Grasa', '%'], ['bmi', 'IMC', ''], ['visceralFatAreaCm2', 'Área grasa visceral', 'cm²'], ['visceralFatLevel', 'Nivel grasa visceral', 'nivel'],
   ['totalBodyWaterL', 'Agua corporal total', 'L'], ['softLeanMassKg', 'Masa magra suave', 'kg'], ['fatFreeMassKg', 'Masa libre de grasa', 'kg'],

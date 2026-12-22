@@ -106,3 +106,12 @@ test('IN6) en pantalla: crear, ver, editar conservando las notas; en un demo no 
   } finally { await p.cerrar(); }
   assert.equal((await api.get(`/api/clients/${c.id}/body-composition/reports`)).datos.reports[0].assessment_id, m.id);
 });
+
+test('IN7) el PDF compara contra otro día y descarta la estatura que no cuadra; la revisión avisa', async () => {
+  const c = await crear('Pdf Mismo Dia', { sex: 'female' }); const lectura = { ...H40, weightKg: 73.7, bmi: 27.4 };
+  await medir(c.id, '2026-11-01T15:00:00.000Z', { ...lectura, heightCm: 154.9 }, 'InBody770'); await medir(c.id, '2026-12-22T00:29:00.000Z', { ...lectura, weightKg: 71 }); const ultima = await medir(c.id, '2026-12-22T01:04:00.000Z', { ...lectura, weightKg: 72 });
+  const texto = pdfText((await bajar(deInforme((await informar(c.id, ultima.id)).datos.id))).bytes).replace(/\s/g, '');
+  assert.ok(texto.includes('medicióndel01-11-2026')); assert.ok(texto.includes('-1.7kg')); assert.doesNotMatch(texto, /154\.9|155cm|NaN/);
+  const { validateInBodyValues } = await import('../dist/inbody-analysis.js');
+  assert.match(validateInBodyValues({ ...lectura, heightCm: 154.9 }).join(), /154\.9 cm\) no cuadra.*unos 164 cm/); assert.match(validateInBodyValues({ ...lectura, heightCm: 162.6 }).join(), /no cuadra/); assert.doesNotMatch(validateInBodyValues({ ...lectura, heightCm: 164 }).join(), /cuadra/);
+});

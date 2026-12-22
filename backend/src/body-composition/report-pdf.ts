@@ -3,7 +3,7 @@
 import { brandHeader, colors, ensureSpace, pdfBuffer } from '../billing-reports.js';
 import { fechaDmy } from '../panama-date.js';
 import { withoutTime } from './ai-readings.js';
-import { changeOf, classify, extraKeys, has, metrics, rangeKeys, segments, show, type Sex, type Tone, type Values } from './metrics.js';
+import { changeOf, classify, doubtfulHeight, extraKeys, has, metrics, rangeKeys, segments, show, type Sex, type Tone, type Values } from './metrics.js';
 
 export type ReportReading = { testedAt: string; device: string; values: Values };
 export type ReportSnapshot = { client: string; trainer: string; sex: Sex; heightCm: number | null; birthDate: string | null; readings: ReportReading[] };
@@ -173,13 +173,15 @@ function historyTable(document: PDFKit.PDFDocument, readings: ReportReading[], s
 }
 
 export function bodyCompositionPdf(snapshot: ReportSnapshot, notes: ReportNotes, issuedAt: Date) {
-  const { readings, sex } = snapshot; const current = readings[readings.length - 1]; const { values } = current; const age = ageOn(snapshot.birthDate, current.testedAt);
+  const { sex } = snapshot; const readings = snapshot.readings.map(reading => (doubtfulHeight(reading.values) ? { ...reading, values: { ...reading.values, heightCm: null } } : reading)); const current = readings[readings.length - 1]; const { values } = current; const age = ageOn(snapshot.birthDate, current.testedAt);
   // La del expediente; si falta, la última que haya leído un InBody.
   const height = snapshot.heightCm ?? readings.slice().reverse().find(reading => has(reading.values, 'heightCm'))?.values.heightCm;
+  // Se compara contra otro día: dos mediciones seguidas sólo muestran la variación de la balanza.
+  const dayOf = (reading: ReportReading) => fechaDmy(new Date(reading.testedAt)); const before = readings.slice().reverse().find(reading => dayOf(reading) !== dayOf(current));
   return pdfBuffer(document => {
     brandHeader(document, TITLE, `Medición del ${when(current.testedAt)} · ${device(current.device)}`);
     const person = [sex ? (sex === 'female' ? 'Mujer' : 'Hombre') : '', age === null ? '' : `${age} ${age === 1 ? 'año' : 'años'}`, height ? `${Number(height)} cm` : ''].filter(Boolean).join(' · ');
-    const top = document.y; const previous = readings[readings.length - 2]?.values; const reader = { sex, age };
+    const top = document.y; const previous = before?.values; const reader = { sex, age };
     document.roundedRect(LEFT, top, WIDTH, 48, 8).fill(document.linearGradient(LEFT, top, LEFT + WIDTH, top + 48).stop(0, '#3f2f38').stop(1, '#7a4f64'));
     document.font('Helvetica-Bold').fontSize(13).fillColor('#ffffff').text(printable(snapshot.client), LEFT + 14, top + 11, { width: 380, height: 16, ellipsis: true });
     document.font('Helvetica').fontSize(8.5).fillColor('#f1e3e9').text([person, `Entrenadora: ${printable(snapshot.trainer)}`].filter(Boolean).join(' · '), LEFT + 14, top + 29, { width: 380, height: 11, ellipsis: true });
@@ -189,7 +191,7 @@ export function bodyCompositionPdf(snapshot: ReportSnapshot, notes: ReportNotes,
     }
     document.y = top + 52;
     const main = ['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat', 'bodyFatMassKg', 'softLeanMassKg', 'basalMetabolicRateKcal'].filter(key => has(values, key));
-    heading(document, 'Composición corporal', 50, previous ? `Cambios contra la medición del ${fechaDmy(new Date(readings[readings.length - 2].testedAt))}. Verde, mejora; rojo, retrocede.` : 'Medición inicial: la evolución aparece a partir de la segunda.');
+    heading(document, 'Composición corporal', 50, before ? `Cambios contra la medición del ${dayOf(before)}. Verde, mejora; rojo, retrocede.` : readings.length > 1 ? 'Todas las mediciones son del mismo día: los cambios aparecen con la de otro día.' : 'Medición inicial: la evolución aparece a partir de la segunda.');
     cards(document, main, 3, 42, (key, x, y, width) => valueCard(document, key, values, previous, x, y, width));
 
     const ranged = rangeKeys.filter(key => has(values, key));
@@ -199,7 +201,7 @@ export function bodyCompositionPdf(snapshot: ReportSnapshot, notes: ReportNotes,
     if (balance.length) { heading(document, 'Equilibrio y piernas', 16); document.font('Helvetica').fontSize(9).fillColor(colors.ink).text(balance.join('   ·   '), LEFT, document.y, { width: WIDTH }); document.y += 2; }
 
     if (readings.length > 1) {
-      const drawn = ['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat', 'bodyFatMassKg', 'visceralFatLevel', 'inBodyScore'].filter(key => readings.filter(reading => has(reading.values, key)).length > 1);
+      const drawn = ['weightKg', 'skeletalMuscleMassKg', 'percentBodyFat', 'bodyFatMassKg', 'visceralFatLevel', 'inBodyScore'].filter(key => { const known = readings.filter(reading => has(reading.values, key)); return known.length > 0 && dayOf(known[0]) !== dayOf(known[known.length - 1]); });
       const devices = [...new Set(readings.map(reading => device(reading.device)))];
       if (drawn.length) { heading(document, `Tendencia desde el ${fechaDmy(new Date(readings[0].testedAt))}`, Math.ceil(drawn.length / 3) * 66 - GAP, `${readings.length} mediciones`); cards(document, drawn, 3, 58, (key, x, y, width) => trendCard(document, key, readings, x, y, width)); }
       heading(document, 'Evolución completa', 13 + Math.min(readings.length, 6) * 17); historyTable(document, readings, sex, iso => ageOn(snapshot.birthDate, iso));

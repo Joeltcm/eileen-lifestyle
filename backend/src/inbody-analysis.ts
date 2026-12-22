@@ -1,3 +1,4 @@
+import { doubtfulHeight } from './body-composition/metrics.js';
 import { z } from 'zod';
 import sharp from 'sharp';
 import { config } from './config.js';
@@ -57,10 +58,8 @@ export function validateInBodyValues(values: InBodyValues, requireCore = true) {
     const calculated = values.bodyFatMassKg / values.weightKg * 100;
     if (Math.abs(calculated - values.percentBodyFat) > 1.5) warnings.push('El porcentaje de grasa no coincide con peso y masa grasa');
   }
-  if (values.weightKg && values.heightCm && values.bmi) {
-    const calculated = values.weightKg / ((values.heightCm / 100) ** 2);
-    if (Math.abs(calculated - values.bmi) > 1) warnings.push('El IMC no coincide con la estatura y el peso');
-  }
+  const implied = doubtfulHeight(values);
+  if (implied) warnings.push(`La estatura leída (${values.heightCm} cm) no cuadra con el peso y el IMC, que corresponden a unos ${implied.toFixed(0)} cm`);
   return warnings;
 }
 
@@ -92,6 +91,7 @@ General rules:
 - Dates are printed as DD.MM.YY or DD.MM.YYYY. Return testedAt as YYYY-MM-DDTHH:mm with the exact time printed next to the date, without converting it and without any time zone. If no time is printed, return only YYYY-MM-DD.
 - Omit any metric that is not clearly visible. Never infer or guess a number.
 - Use decimal points and preserve negative signs.
+- heightCm: if the height is printed in feet and inches, convert it as (feet * 12 + inches) * 2.54, keeping the decimals of the inches (5ft. 04.6in. is 164.1).
 - confidence is an object of 0-to-1 scores by metric; use an empty object when uncertain.
 - Distinguish visceralFatAreaCm2 (Visceral Fat Area/VFA in cm², often a decimal such as 93.8) from visceralFatLevel (Visceral Fat Level, typically an integer 1-30). Never put an area value in the level field.
 - For segmental lean analysis, use the matching segment LeanKg plus PercentIdeal and PercentCurrent when both bars are visible. For segmental fat use FatKg and FatPercent. For segmental ECW use the ratio fields.
