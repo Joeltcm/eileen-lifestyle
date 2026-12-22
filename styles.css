@@ -859,6 +859,7 @@ body .portal-period-nav button{white-space:nowrap;padding-left:4px;padding-right
 .routine-timer-button.en-marcha{background:linear-gradient(135deg,#d7625f,#b13d45);color:#fff;border-color:#b13d45}
 .portal-routines-done-card{background:linear-gradient(135deg,#f1f8f3,#e4f1e8);border-color:#b5d6c1}
 .session-routine-offer{color:#7a4560;font-weight:700}.session-routine-done{color:#2f7a52;font-weight:700}
+.notification-item.leido{opacity:.62}.notification-vistos{margin:10px 0 0;color:var(--muted);font-size:12px;font-weight:600}
 .notification-item.routine{border-left-color:#5fae84;background:#eef7f1}
 @media(max-width:600px){.routine-timer{flex-wrap:wrap}.routine-timer-button{flex:1 1 100%}.routine-timer-display{font-size:40px;flex:1 1 100%;text-align:center}}
 /* En Rutinas el botón flotante de peso tapaba el de guardar. */

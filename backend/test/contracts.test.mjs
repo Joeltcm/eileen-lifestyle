@@ -236,7 +236,7 @@ test('otro dueño no ve, genera, envía ni descarga contratos; resumen solo de l
   for (const path of ['/api/clients/' + s.client.id + '/contracts', '/api/contracts/' + c.id + '/download', '/api/contracts/' + c.id + '/pdf']) assert.equal((await other.get(path)).estado, 404);
   assert.equal((await other.post('/api/clients/' + s.client.id + '/contracts', { send: true })).estado, 404);
   assert.equal((await other.post('/api/contracts/' + c.id + '/send', {})).estado, 404);
-  assert.deepEqual((await other.get('/api/contracts/pending-summary')).datos, { pending: 0, overdue: 0 });
+  assert.deepEqual((await other.get('/api/contracts/pending-summary')).datos, { pending: 0, overdue: 0, contracts: [] });
   await db`UPDATE client_contracts SET sent_at = now() - interval '4 days' WHERE id = ${c.id}`;
   const summary = (await api.get('/api/contracts/pending-summary')).datos;
   assert.ok(summary.pending > 0 && summary.overdue > 0);

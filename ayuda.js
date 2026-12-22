@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v382-avisos-leidos', version: 382, date: '22-12-2026', title: 'La campanita se vacía al revisarla',
+    items: [
+      { icon: '🔔', title: 'Avisos vistos', text: 'Al abrir la campanita, los avisos de rutinas y contratos dejan de contar. Los repasas durante 7 días en «Ya vistos». Lo que pide algo, como marcar una clase, sigue hasta que lo resuelvas.' },
+      { icon: '📝', title: 'Contratos por firmar, con nombre', text: 'El Resumen dice de quién es cada contrato y cuándo se envió. Tócalo y se abre su expediente.' }
+    ]
+  },
+  {
     id: '2026-12-22-v381-informes-en-el-portal', version: 381, date: '22-12-2026', title: 'El informe InBody, fácil de encontrar',
     items: [
       { icon: '📄', title: 'A la vista en el portal', text: 'El cliente abre su informe de composición corporal desde «Progreso», junto a sus valores, y desde «Informes», donde están todos.' },
@@ -772,7 +779,7 @@ const helpTopics = [
       helpTip('Para que te avisemos del cumpleaños de un cliente, guarda su **fecha de nacimiento** en su expediente (la que ya pides para el contrato). Verás los próximos 30 días en la tarjeta «Próximos cumpleaños» del Resumen.'),
       helpFaq([
         { q: 'No me llegan las notificaciones.', a: 'Revisa que estén activadas en ese aparato, que hayas dado el permiso al navegador y que, en iPhone, la app esté instalada en la pantalla de inicio. Usa «Enviar notificación de prueba»; si no llega, desactiva y vuelve a activar.' },
-        { q: '¿Por qué la campanita muestra avisos que ya atendí?', a: 'Algunos son informativos y se quitan solos: por ejemplo, el de cotización vista desaparece a las 48 horas, y el de rutinas por enviar cuando ya las envías.' }
+        { q: '¿Por qué la campanita muestra avisos que ya atendí?', a: 'Los de rutinas y contratos dejan de contar en cuanto abres la campanita, y siguen 7 días en «Ya vistos» por si quieres repasarlos. Los que piden algo (marcar una clase, cobrar un pago) se quedan hasta que lo resuelvas. Otros se quitan solos: el de cotización vista desaparece a las 48 horas, y el de rutinas por enviar cuando ya las envías.' }
       ])
     ]
   },

@@ -2535,10 +2535,11 @@ app.post('/api/contracts/:id/send', { preHandler: requireStaff }, async (request
 });
 app.get('/api/contracts/pending-summary', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
-  const [summary] = await sql`SELECT count(*) FILTER (WHERE status = 'enviado')::int AS pending,
-    count(*) FILTER (WHERE status = 'enviado' AND sent_at < now() - interval '3 days')::int AS overdue
-    FROM client_contracts WHERE owner_id = ${auth.sub}`;
-  return { pending: Number(summary?.pending || 0), overdue: Number(summary?.overdue || 0) };
+  const contracts = await sql`
+    SELECT cc.client_id, c.full_name, COALESCE(cc.sent_at, cc.created_at) AS sent_at, COALESCE(cc.sent_at, cc.created_at) < now() - interval '3 days' AS overdue
+    FROM client_contracts cc JOIN clients c ON c.id = cc.client_id
+    WHERE cc.owner_id = ${auth.sub} AND cc.status = 'enviado' AND c.service_mode = 'standard' ORDER BY sent_at`;
+  return { pending: contracts.length, overdue: contracts.filter(item => item.overdue).length, contracts };
 });
 async function contratoVisible(auth: AuthUser, id: string) {
   const [contract] = auth.role === 'client'
@@ -6648,6 +6649,8 @@ async function openNewInvoiceNotices(ownerId: string, paymentDays: number, clien
 
 app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply) => {
   const auth = request.user as AuthUser;
+  // Sólo la campanita abierta pide también lo ya visto; el contador cuenta lo nuevo.
+  const withRead = (request.query as { conLeidos?: string }).conLeidos === '1';
   // La expiración se resuelve antes de leer la campanita para que el aviso no
   // dependa de que haya corrido el intervalo de mantenimiento justo antes.
   if (auth.role !== 'client') await darPorPerdidasClasesConRutinaVencida(auth.sub);
@@ -6711,10 +6714,10 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
       AND rc.updated_at >= now() - interval '24 hours'
     ORDER BY rc.updated_at DESC LIMIT 20`;
   const routineActivityRows = await sql`
-    SELECT id, title, body, created_at
+    SELECT id, title, body, created_at, read_at IS NOT NULL AS read
     FROM routine_activity_notifications
-    WHERE owner_id = ${auth.sub} AND read_at IS NULL
-    ORDER BY created_at DESC
+    WHERE owner_id = ${auth.sub} AND (read_at IS NULL OR (${withRead} AND read_at > now() - interval '7 days'))
+    ORDER BY read_at IS NOT NULL, created_at DESC
     LIMIT 50`;
   const rutinasPorEnviar = await routineCyclePrep(fechaDeNegocioPanama(), auth.sub);
   // Cotizaciones enviadas que el cliente abrió en las últimas 48 horas: Eileen sabe que ya la vieron.
@@ -6726,9 +6729,9 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
   // Cumpleaños de hoy, mañana y pasado mañana (el aviso dura hasta el día del cumpleaños).
   const cumpleanos = await upcomingBirthdays(auth.sub, fechaDeNegocioPanama(), BIRTHDAY_NOTICE_DAYS);
   const contractNotificationRows = await sql`
-    SELECT id, title, body, created_at FROM contract_notifications
-    WHERE owner_id = ${auth.sub} AND read_at IS NULL
-    ORDER BY created_at DESC LIMIT 50`;
+    SELECT id, title, body, created_at, read_at IS NOT NULL AS read FROM contract_notifications
+    WHERE owner_id = ${auth.sub} AND (read_at IS NULL OR (${withRead} AND read_at > now() - interval '7 days'))
+    ORDER BY read_at IS NOT NULL, created_at DESC LIMIT 50`;
   return [
     ...cumpleanos.map(birthday => ({
       type: 'birthday', clientId: birthday.clientId, name: birthday.name, phone: birthday.phone, daysUntil: birthday.daysUntil, ...birthdayPayload(birthday), scheduledFor: birthday.date
@@ -6754,8 +6757,8 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
       body: `«${item.title}»${duracionTexto(item.duration_seconds === null ? null : Number(item.duration_seconds))} · ${item.completion_percent}%`,
       scheduledFor: item.updated_at
     })),
-    ...routineActivityRows.map(item => ({ notificationId: item.id, type: 'routine', title: item.title, body: item.body, scheduledFor: item.created_at })),
-    ...contractNotificationRows.map(item => ({ notificationId: item.id, type: 'contract', title: item.title, body: item.body, scheduledFor: item.created_at })),
+    ...routineActivityRows.map(item => ({ notificationId: item.id, read: item.read, type: 'routine', title: item.title, body: item.body, scheduledFor: item.created_at })),
+    ...contractNotificationRows.map(item => ({ notificationId: item.id, read: item.read, type: 'contract', title: item.title, body: item.body, scheduledFor: item.created_at })),
     ...pendientes.map(session => ({
       type: 'pending', sessionId: session.id,
       title: `Falta marcar: ${session.full_name}`,
@@ -6772,13 +6775,14 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
   ];
 });
 
-app.post('/api/notifications/:id/read', { preHandler: requireStaff }, async (request, reply) => {
+// Los avisos informativos (rutinas y contratos) quedan leídos al verlos en la
+// campanita. Los que piden una acción no pasan por aquí: se quitan al resolverla.
+app.post('/api/notifications/read', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
-  const id = z.string().uuid().parse((request.params as { id: string }).id);
-  const [routineNotification] = await sql`UPDATE routine_activity_notifications SET read_at = now() WHERE id = ${id} AND owner_id = ${auth.sub} RETURNING id`;
-  const [contractNotification] = routineNotification ? [null] : await sql`UPDATE contract_notifications SET read_at = now() WHERE id = ${id} AND owner_id = ${auth.sub} RETURNING id`;
-  if (!routineNotification && !contractNotification) return reply.code(404).send({ error: 'Notificación no encontrada' });
-  return { read: true };
+  const { ids } = z.object({ ids: z.array(z.string().uuid()).min(1).max(200) }).parse(request.body);
+  const routines = await sql`UPDATE routine_activity_notifications SET read_at = now() WHERE id = ANY(${ids}::uuid[]) AND owner_id = ${auth.sub} AND read_at IS NULL RETURNING id`;
+  const contracts = await sql`UPDATE contract_notifications SET read_at = now() WHERE id = ANY(${ids}::uuid[]) AND owner_id = ${auth.sub} AND read_at IS NULL RETURNING id`;
+  return { read: routines.length + contracts.length };
 });
 
 type ReminderCandidate = {
