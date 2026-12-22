@@ -92,9 +92,10 @@ export function planCsvImport(csvText: string, existing: ExistingMeasurement[], 
       items.push({ ...datos, estado: 'nueva', motivo: null });
       return;
     }
+    const repetida = aceptadasEnArchivo.has(instante);
     const difiere = diferencias(lectura.values, previa);
-    if (difiere.length === 0) { items.push({ ...datos, estado: 'duplicada', motivo: 'Ya está en el expediente con los mismos valores' }); return; }
-    items.push({ ...datos, estado: 'conflicto', diferencias: difiere, motivo: 'Ya hay una medición en esa fecha con valores distintos; no se sobrescribe' });
+    if (difiere.length === 0) { items.push({ ...datos, estado: 'duplicada', motivo: repetida ? 'Repetida en el archivo: se guarda una sola vez' : 'Ya está en el expediente con los mismos valores' }); return; }
+    items.push({ ...datos, estado: 'conflicto', diferencias: difiere, motivo: repetida ? 'El archivo trae otra medición con la misma fecha y valores distintos; se toma la primera' : 'Ya hay una medición en esa fecha con valores distintos; no se sobrescribe' });
   });
 
   const contar = (estado: EstadoFila) => items.filter(item => item.estado === estado).length;

@@ -158,3 +158,27 @@ describe('planificador: comparación con lo que ya está guardado', () => {
     assert.deepEqual(plan.items.map(item => item.testedAt.slice(0, 10)), ['2026-03-01', '2026-02-01']);
   });
 });
+
+describe('app de InBody en español', () => {
+  const ES = 'fecha,Dispositivo de medición,Peso(kg),Masa muscular(kg),Massa magra(kg),Grasa Corporal(kg),IMC(kg/m²),Percentaje de grasa corporal(%),Tasa metabólica basal(kcal),Puntuación InBody,Relación cintura-cadera,Nivel de Grasa Visceral(Level),Superior-Inferior,Parte superior,Parte inferior,Nivel muscular de la pierna(Level)';
+  const archivo = (cabecera, ...filas) => `\uFEFF${cabecera}\n${filas.join('\n')}\n`;
+
+  test('lee exactamente lo mismo que el archivo en inglés, y reconoce como duplicada la que ya entró en inglés', () => {
+    const ingles = planCsvImport(ejemplo, [], ahora).items[0]; const plan = planCsvImport(archivo(ES, FILA), [], ahora);
+    assert.equal(plan.ok, true, plan.error); assert.equal(plan.deviceModel, 'H40'); assert.deepEqual(plan.items[0], ingles); assert.equal(Object.keys(plan.items[0].values).length, 14);
+    assert.equal(planCsvImport(archivo(ES, FILA), [{ testedAt: ingles.testedAt, values: ingles.values }], ahora).items[0].estado, 'duplicada');
+  });
+
+  test('admite los nombres bien escritos y no confunde unidades', () => {
+    const corregido = ES.replace('Massa', 'Masa').replace('Percentaje', 'Porcentaje').replace('medición', 'medicion');
+    assert.equal(Object.keys(planCsvImport(archivo(corregido, FILA), [], ahora).items[0].values).length, 14);
+    assert.match(planCsvImport(archivo(ES.replace('Peso(kg)', 'Peso(lb)'), FILA), [], ahora).error, /Faltan columnas.*Peso\(kg\)/);
+  });
+
+  test('una fila repetida en el archivo se guarda una vez y lo dice; con otros valores es conflicto', () => {
+    const plan = planCsvImport(archivo(ES, FILA, FILA, FILA.replace('70.4', '71.4')), [], ahora);
+    assert.deepEqual(plan.items.map(item => item.estado), ['nueva', 'duplicada', 'conflicto']);
+    assert.match(plan.items[1].motivo, /Repetida en el archivo/); assert.match(plan.items[2].motivo, /El archivo trae otra/);
+    assert.match(planCsvImport(archivo(ES, FILA.replace('28.9', 'x')), [], ahora).items[0].motivo, /Masa muscular\(kg\)/);
+  });
+});
