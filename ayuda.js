@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v372-analisis-corporal', version: 372, date: '22-12-2026', title: 'Análisis de composición corporal',
+    items: [
+      { icon: '📊', title: 'Todo el análisis en una pantalla', text: 'En Clientes, toca el peso, músculo y grasa de una tarjeta para ver su análisis: valores, rangos, equilibrio, evolución e historial. Al guardar un CSV se abre solo.' },
+      { icon: '👤', title: 'Sexo en el expediente', text: 'Regístralo en Editar. Con ese dato, la grasa corporal y la cintura-cadera se comparan con el rango de hombre o de mujer.' },
+      { icon: '📅', title: 'Fechas corregidas', text: 'Las mediciones hechas de noche aparecían con la fecha del día siguiente. Ahora salen con la fecha de Panamá.' }
+    ]
+  },
+  {
     id: '2026-12-22-v371-composicion-corporal', version: 371, date: '22-12-2026', title: 'Composición corporal: importa el CSV del InBody H40',
     items: [
       { icon: '📈', title: 'Importa el CSV de tu InBody H40', text: 'Desde el expediente de cada cliente, sube el archivo de la app de InBody y revisa cada medición antes de guardarla. Lo que ya está guardado no se cambia.' },

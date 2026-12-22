@@ -49,8 +49,8 @@ test('CSV1) importar desde el expediente a 375 px: revisar, ver los estados, gua
     assert.equal(guardada.source, 'csv');
     assert.equal(guardada.values.weightKg, 70.4);
 
-    // Al guardar, la aplicación vuelve a la lista: se reabre el expediente para la segunda vez.
-    p.clic(await esperar(() => p.q(`[data-client="${clientId}"]`), { mensaje: 'tarjeta del cliente' }));
+    // Al guardar se abre solo el análisis, con la medición nueva.
+    await esperar(() => /70\.4 kg/.test(p.q('#composicion-corporal')?.textContent || ''), { mensaje: 'análisis abierto tras guardar' });
     // Segunda vez con el mismo archivo: nada nuevo que guardar.
     p.clic(await esperar(() => p.q('#open-csv-import'), { mensaje: 'volver a importar' }));
     elegirArchivo(p, await esperar(() => p.q('#csv-file'), { mensaje: 'selector otra vez' }), CSV);

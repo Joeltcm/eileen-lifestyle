@@ -1670,7 +1670,7 @@ app.delete('/api/plans/:id', { preHandler: requireStaff }, async (request, reply
 
 const clientSchema = z.object({
   fullName: z.string().min(2), email: z.string().email().optional().or(z.literal('')), phone: z.string().optional(),
-  goal: z.string().optional(), notes: z.string().optional(), idDocument: z.string().trim().max(120).optional(), birthDate: z.string().date().or(z.literal('')).optional(),
+  goal: z.string().optional(), notes: z.string().optional(), idDocument: z.string().trim().max(120).optional(), birthDate: z.string().date().or(z.literal('')).optional(), sex: z.enum(['female', 'male']).or(z.literal('')).optional(),
   emergencyContactName: z.string().trim().max(120).optional(), emergencyContactPhone: z.string().trim().max(40).optional(), address: z.string().trim().max(240).optional(),
   billingModel: z.enum(['monthly', 'package', 'single']).default('monthly'),
   standardPrice: z.coerce.number().min(0).default(0),
@@ -1700,7 +1700,7 @@ const clientSchema = z.object({
 });
 const clientEditSchema = clientSchema.pick({
   fullName: true, email: true, phone: true, goal: true, notes: true,
-  idDocument: true, birthDate: true, emergencyContactName: true, emergencyContactPhone: true, address: true,
+  idDocument: true, birthDate: true, sex: true, emergencyContactName: true, emergencyContactPhone: true, address: true,
   monthlySessionTarget: true, creditSessionPrice: true,
   billingResponsibleClientId: true, status: true, cutoffDay: true, paymentMode: true
 }).extend({
@@ -1776,9 +1776,9 @@ app.post('/api/clients', { preHandler: requireStaff }, async (request, reply) =>
       const billingModel = input.demo ? 'single' : (selectedPlan?.billing_model || input.billingModel);
       const standardPrice = input.demo ? 0 : (selectedPlan ? Number(selectedPlan.price) : input.standardPrice);
       const [client] = await transaction`
-    INSERT INTO clients (owner_id, full_name, email, phone, goal, notes, id_document, birth_date, emergency_contact_name, emergency_contact_phone, address, billing_model, standard_price, plan_id, billing_cutoff_day, payment_mode,
+    INSERT INTO clients (owner_id, full_name, email, phone, goal, notes, id_document, birth_date, sex, emergency_contact_name, emergency_contact_phone, address, billing_model, standard_price, plan_id, billing_cutoff_day, payment_mode,
           credit_session_price, service_mode, demo_started_on, demo_ends_on, demo_routine_limit, demo_note)
-        VALUES (${auth.sub}, ${input.fullName}, ${normalizarCorreo(input.email)}, ${input.phone || null}, ${input.goal || null}, ${input.notes || null}, ${input.idDocument || null}, ${input.birthDate || null}::date, ${input.emergencyContactName || null}, ${input.emergencyContactPhone || null}, ${input.address || null}, ${billingModel}, ${standardPrice}, ${selectedPlan?.id || null}, ${input.cutoffDay}, ${input.paymentMode},
+        VALUES (${auth.sub}, ${input.fullName}, ${normalizarCorreo(input.email)}, ${input.phone || null}, ${input.goal || null}, ${input.notes || null}, ${input.idDocument || null}, ${input.birthDate || null}::date, ${input.sex || null}, ${input.emergencyContactName || null}, ${input.emergencyContactPhone || null}, ${input.address || null}, ${billingModel}, ${standardPrice}, ${selectedPlan?.id || null}, ${input.cutoffDay}, ${input.paymentMode},
           ${input.creditSessionPrice ?? (input.paymentMode === 'no_anticipado' ? 25 : null)}, ${input.demo ? 'demo' : 'standard'}, ${input.demo ? hoy : null}::date, ${demoEndsOn}::date, ${input.demo ? input.demoRoutineLimit : null}, ${input.demo ? input.demoNote || null : null}) RETURNING *
       `;
       if (input.demo) {
@@ -2700,6 +2700,7 @@ app.patch('/api/clients/:id', { preHandler: requireStaff }, async (request, repl
     const [client] = await transaction`UPDATE clients SET full_name = ${input.fullName}, email = ${input.email || null}, phone = ${input.phone || null}, goal = ${input.goal || null}, notes = ${input.notes || null},
       id_document = CASE WHEN ${input.idDocument !== undefined} THEN ${input.idDocument || null} ELSE id_document END,
       birth_date = CASE WHEN ${input.birthDate !== undefined} THEN ${input.birthDate || null}::date ELSE birth_date END,
+      sex = CASE WHEN ${input.sex !== undefined} THEN ${input.sex || null} ELSE sex END,
       emergency_contact_name = CASE WHEN ${input.emergencyContactName !== undefined} THEN ${input.emergencyContactName || null} ELSE emergency_contact_name END,
       emergency_contact_phone = CASE WHEN ${input.emergencyContactPhone !== undefined} THEN ${input.emergencyContactPhone || null} ELSE emergency_contact_phone END,
       address = CASE WHEN ${input.address !== undefined} THEN ${input.address || null} ELSE address END,
@@ -8516,10 +8517,10 @@ app.get('/api/clients/:clientId/progress-photos', { preHandler: requireStaff }, 
            d.id AS document_id, d.original_name, d.content_type, d.upload_status, d.object_key,
            (
              SELECT json_build_object('id', a.id, 'testedAt', a.tested_at, 'values', a.values,
-                                      'daysApart', abs(a.tested_at::date - p.taken_on))
+                                      'daysApart', abs((a.tested_at AT TIME ZONE 'America/Panama')::date - p.taken_on))
              FROM inbody_assessments a
              WHERE a.client_id = p.client_id AND a.extraction_status <> 'failed' AND a.deleted_at IS NULL
-             ORDER BY abs(a.tested_at::date - p.taken_on)
+             ORDER BY abs((a.tested_at AT TIME ZONE 'America/Panama')::date - p.taken_on)
              LIMIT 1
            ) AS nearest_inbody
     FROM progress_photos p JOIN documents d ON d.id = p.document_id

@@ -1,0 +1,81 @@
+// Composición corporal, Fase 2, en la aplicación real a 375 px: el sexo sale del
+// expediente, rangos, fecha de Panamá, evolución y secciones según el equipo.
+// Todas las mediciones son inventadas.
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { CREDENCIALES, SETUP_TOKEN, cliente, levantar } from './harness.mjs';
+import { abrirPantalla, esperar } from './ui-harness.mjs';
+
+let servidor; let api; let token;
+before(async () => {
+  servidor = await levantar(); api = cliente(servidor.base);
+  await api.post('/api/auth/setup', CREDENCIALES, { 'x-setup-token': SETUP_TOKEN });
+  token = (await api.post('/api/auth/login', { email: CREDENCIALES.email, password: CREDENCIALES.password })).datos.token;
+  api.usarToken(token);
+}, { timeout: 120_000 });
+after(async () => { await servidor?.parar(); });
+
+const H40 = { weightKg: 70.4, skeletalMuscleMassKg: 28.9, softLeanMassKg: 48.7, bodyFatMassKg: 17.1, bmi: 24.3, percentBodyFat: 24.3, basalMetabolicRateKcal: 1480, inBodyScore: 70, waistHipRatio: 0.88, visceralFatLevel: 5, upperLowerBalanceCode: 0, upperBalanceCode: 0, lowerBalanceCode: 2, legMuscleLevel: 6 };
+const crear = async (fullName, extra = {}) => { const r = await api.post('/api/clients', { fullName, cutoffDay: 15, ...extra }); assert.equal(r.estado, 201, JSON.stringify(r.datos)); return r.datos; };
+const medir = async (clientId, testedAt, values, deviceModel = 'H40') => { const r = await api.post('/api/inbody', { clientId, testedAt, deviceModel, values, confidence: {}, extractionStatus: 'ready' }); assert.ok(r.estado < 300, JSON.stringify(r.datos)); };
+const abrir = async (id, fn) => {
+  const p = await abrirPantalla({ baseApi: servidor.base, token, hash: '#clients', ancho: 375 });
+  try {
+    p.clic(await esperar(() => p.q(`[data-composicion="${id}"]`), { mensaje: 'acceso al análisis en la tarjeta' }));
+    await esperar(() => p.q('#composicion-corporal'), { mensaje: 'análisis abierto' });
+    await fn(p);
+    assert.equal(p.errores.length, 0, p.errores.join(' | '));
+  } finally { await p.cerrar(); }
+};
+const estado = (p, key) => p.q(`[data-rango="${key}"] .cc-estado`)?.textContent;
+
+test('AN1) el sexo se guarda, se conserva al editar otro campo, se puede vaciar y rechaza valores ajenos', async () => {
+  const c = await crear('Sexo Guardado', { sex: 'female' }); assert.equal(c.sex, 'female');
+  assert.equal((await api.patch(`/api/clients/${c.id}`, { fullName: 'Sexo Guardado Dos' })).datos.sex, 'female');
+  assert.equal((await api.patch(`/api/clients/${c.id}`, { fullName: 'Sexo Guardado Dos', sex: '' })).datos.sex, null);
+  assert.ok((await api.patch(`/api/clients/${c.id}`, { fullName: 'Sexo Guardado Dos', sex: 'otro' })).estado >= 400);
+});
+
+test('AN2) sin sexo no clasifica; al registrarlo en el expediente vuelve al análisis ya clasificado', async () => {
+  const c = await crear('Sin Sexo'); await medir(c.id, '2026-12-22T00:59:39.000Z', H40);
+  await abrir(c.id, async p => {
+    const texto = p.q('#composicion-corporal').textContent;
+    assert.match(texto, /21-12-2026/, 'fecha de Panamá, no la de UTC'); assert.doesNotMatch(texto, /22-12-2026|2026-12-2/);
+    assert.match(texto, /Medición inicial/); assert.match(texto, /Código 2/); assert.match(texto, /Equilibrado/);
+    assert.doesNotMatch(texto, /Agua corporal|Por segmento|Evolución desde/, 'nada que el H40 no mida');
+    assert.equal(estado(p, 'bmi'), 'En rango'); assert.equal(estado(p, 'visceralFatLevel'), 'En rango');
+    assert.equal(estado(p, 'percentBodyFat'), 'Falta el sexo'); assert.equal(estado(p, 'waistHipRatio'), 'Falta el sexo');
+    p.clic(p.q('#completar-sexo'));
+    const select = await esperar(() => p.q('#edit-client-form [name="sex"]'), { mensaje: 'campo sexo' });
+    select.value = 'female'; p.q('#edit-client-form').requestSubmit();
+    await esperar(() => estado(p, 'percentBodyFat') === 'En rango', { mensaje: 'análisis con rango de mujer' });
+    assert.equal(estado(p, 'waistHipRatio'), 'Sobre el rango'); assert.equal(p.q('#completar-sexo'), null);
+  });
+});
+
+test('AN3) el mismo valor se lee distinto en hombre; un menor de edad no se clasifica', async () => {
+  const h = await crear('Hombre Adulto', { sex: 'male', birthDate: '1990-01-01' }); await medir(h.id, '2026-11-01T17:00:00.000Z', H40);
+  await abrir(h.id, async p => { assert.equal(estado(p, 'percentBodyFat'), 'Sobre el rango'); assert.equal(estado(p, 'waistHipRatio'), 'En rango'); assert.match(p.q('.cc-cabecera').textContent, /Hombre · 36 años/); });
+  const m = await crear('Menor De Edad', { birthDate: '2012-01-01' }); await medir(m.id, '2026-11-01T17:00:00.000Z', H40);
+  await abrir(m.id, async p => { assert.match(estado(p, 'bmi'), /menor de edad/); assert.match(estado(p, 'percentBodyFat'), /menor de edad/); assert.equal(p.q('.cc-barra'), null); assert.equal(p.q('#completar-sexo'), null); });
+});
+
+test('AN4) límites: IMC 25 y visceral 10 ya están sobre el rango; % de grasa 28 en mujer sigue en rango', async () => {
+  const c = await crear('En El Limite', { sex: 'female' }); await medir(c.id, '2026-11-01T17:00:00.000Z', { ...H40, bmi: 25, visceralFatLevel: 10, percentBodyFat: 28 });
+  await abrir(c.id, async p => { assert.equal(estado(p, 'bmi'), 'Sobre el rango'); assert.equal(estado(p, 'visceralFatLevel'), 'Sobre el rango'); assert.equal(estado(p, 'percentBodyFat'), 'En rango'); });
+});
+
+test('AN5) otro InBody muestra agua y segmentos; con varias mediciones hay cambios y evolución', async () => {
+  const c = await crear('Tres Mediciones', { sex: 'female' });
+  await medir(c.id, '2026-09-01T17:00:00.000Z', { weightKg: 73, skeletalMuscleMassKg: 25, percentBodyFat: 33, bodyFatMassKg: 24 }, 'InBody770');
+  await medir(c.id, '2026-10-01T17:00:00.000Z', { weightKg: 72, skeletalMuscleMassKg: 25.5, percentBodyFat: 32, bodyFatMassKg: 23 }, 'InBody770');
+  await medir(c.id, '2026-11-01T17:00:00.000Z', { weightKg: 71, skeletalMuscleMassKg: 26, percentBodyFat: 30.5, bodyFatMassKg: 21.7, totalBodyWaterL: 34.9, ecwRatio: 0.387, trunkLeanKg: 21.5, trunkFatKg: 11, rightArmLeanKg: 2.5 }, 'InBody770');
+  await abrir(c.id, async p => {
+    const texto = p.q('#composicion-corporal').textContent;
+    assert.match(texto, /InBody 770/); assert.match(texto, /34\.9 L/); assert.match(texto, /0\.387/); assert.match(texto, /Tronco/); assert.doesNotMatch(texto, /Pierna derecha|Equilibrio y piernas|NaN|undefined/);
+    assert.match(p.q('.cc-grid').textContent, /▼ 1\.0 kg/); assert.match(p.q('.cc-grid').textContent, /▼ 1\.5 pp/);
+    assert.match(texto, /Evolución desde el 01-09-2026/); assert.match(p.q('.cc-lineas').textContent, /▼ 2\.0 kg/); assert.match(p.q('.cc-lineas').textContent, /▼ 2\.5 pp/);
+    assert.equal(p.qa('.cc-historial li').length, 3);
+    p.clic(p.q('#ver-expediente')); await esperar(() => p.q('#client-documents'), { mensaje: 'expediente completo' }); assert.equal(p.qa('#composicion-corporal').length, 1);
+  });
+});
