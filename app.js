@@ -1,4 +1,4 @@
-const APP_VERSION = '385';
+const APP_VERSION = '386';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -494,7 +494,7 @@ async function loadData() {
     const latest = history.at(-1);
     const inbodyReviews = clientAssessments.filter(item => item.extraction_status === 'review');
     const serviceMode = client.service_mode || 'standard';
-    return { id: client.id, name: client.full_name, cicloClases: client.ciclo_clases || null, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', sex: client.sex || '', heightCm: client.height_cm == null ? '' : Number(client.height_cm), inbodyEveryWeeks: client.inbody_every_weeks || '', weightUnit: client.weight_unit || 'kg', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
+    return { id: client.id, name: client.full_name, cicloClases: client.ciclo_clases || null, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', sex: client.sex || '', heightCm: client.height_cm == null ? '' : Number(client.height_cm), inbodyEveryWeeks: client.inbody_every_weeks || '', weightUnit: client.weight_unit || 'kg', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, reserva: client.schedule_reservation || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
   });
   data.invoices = invoices.map(item => ({ id: item.id, clientId: item.client_id, client: item.full_name, billedForSpecified: Boolean(item.auto_generated && item.billed_for_client_id != null), billedForClientId: item.billed_for_client_id || item.client_id, billedFor: item.billed_for_name || item.full_name, packageId: item.package_id || null, coverageApplied: Number(item.coverage_applied || 0), lineItems: Array.isArray(item.line_items) ? item.line_items : [], concept: item.concept, amount: Number(item.amount), paidAmount: Number(item.paid_amount || 0), balance: Number(item.balance_amount ?? (item.source_system ? item.balance : item.status === 'pending' ? item.amount : 0)), due: dateOnly(item.due_on), issued: dateOnly(item.issued_on || item.due_on), billingPeriod: item.billing_period ? dateOnly(item.billing_period) : dateOnly(item.due_on), paidOn: item.confirmed_at ? String(item.confirmed_at).slice(0, 10) : '', method: item.payment_method || 'pending', reference: item.payment_reference, status: item.status, source: item.source_system || 'eileen', invoiceNumber: item.invoice_number || '', externalStatus: item.external_status || '', autoGenerated: item.auto_generated || false, creditInvoice: Boolean(item.credit_invoice), coverageStart: item.coverage_start ? dateOnly(item.coverage_start) : '' }));
   data.sessions = sessions.map(sessionFromApi);
@@ -587,7 +587,8 @@ const sesionEnPausa = session => session.status === 'scheduled'
 // Cliente de viaje (J-107): el viaje no pausa el plan; sus clases de esos días salen en azul con ✈ y piden la rutina confirmada ese día.
 const viajeDelCliente = (clientId, fecha) => (data.travel || []).find(item => item.client_id === clientId && item.starts_on <= fecha && (!item.ends_on || item.ends_on >= fecha));
 const sesionDeViaje = session => session.status === 'scheduled' && !sesionEnPausa(session) && Boolean(viajeDelCliente(session.clientId, session.date));
-const sessionStateLabel = session => sesionEnPausa(session) ? 'Reservado (En Pausa)' : sesionDeViaje(session) ? '✈ De viaje' : session.status === 'cancelled' && session.cancelledTravelId ? '✈ Cancelada (viaje)' : session.status === 'completed' ? 'Realizada' : session.status === 'no_show' ? 'No asistió' : session.status === 'cancelled' ? 'Cancelada' : 'Programada';
+const reservaDelCliente = clientId => (data.clients || []).find(client => client.id === clientId)?.reserva || null;
+const sessionStateLabel = session => sesionEnPausa(session) ? (reservaDelCliente(session.clientId) ? 'Horario reservado' : 'Reservado (En Pausa)') : sesionDeViaje(session) ? '✈ De viaje' : session.status === 'cancelled' && session.cancelledTravelId ? '✈ Cancelada (viaje)' : session.status === 'completed' ? 'Realizada' : session.status === 'no_show' ? 'No asistió' : session.status === 'cancelled' ? 'Cancelada' : 'Programada';
 // La clase visual: una sesión congelada por pausa manda sobre su status, para
 // que no tome prestado el verde de "programada" en el calendario.
 const estadoSesion = session => sesionEnPausa(session) ? 'pausa' : sesionDeViaje(session) ? 'viaje' : session.status;
@@ -722,7 +723,7 @@ function renderClients(filter = '') {
       : client.billingModel === 'single'
       ? `<span class="commercial-label single-label">Sesión suelta</span><b>${escapeHtml(client.planName || 'Sesiones individuales')} · ${money.format(client.plan)}</b><small>Por sesión, sin corte mensual</small>`
       : `<span class="commercial-label">Mensualidad</span><b>${escapeHtml(client.planName || 'Mensualidad')} · ${money.format(client.plan)}</b><small>${client.catalogPlan != null && Math.abs(client.plan - client.catalogPlan) > 0.009 ? `Precio propio · catálogo ${money.format(client.catalogPlan)} · ` : ''}${client.cicloClases ? `${textoClasesDelCiclo(client.cicloClases)} · ` : ''}Corte día ${client.cutoffDay}</small>`;
-    return `<article class="client-card"><header><span class="initials">${escapeHtml(initials(client.name))}</span><div><h3>${escapeHtml(client.name)}</h3><small>${escapeHtml(client.goal)}</small></div><span class="status estado-${client.statusRaw}">${client.status}</span></header><p>${client.inbody ? `Último InBody: ${client.inbody.date}${client.inbodyEveryWeeks ? ` · ${proximoInbody(client).texto}` : ''}` : 'Aún no se ha cargado un InBody.'}${client.portalActive ? ' · Portal activo' : ''}</p>${etiquetaViaje(client.id)}<div class="commercial-summary">${commercial}</div>${alertaCredito}${client.serviceMode !== 'demo' ? movimientosDelCiclo(client) : ''}${client.inbody ? `<button type="button" class="mini-data mini-data-boton" data-composicion="${client.id}" aria-label="Ver composición corporal de ${escapeHtml(client.name)}"><span><b>${conUnidad(client.weightUnit, () => textoMedida(client.inbody.values, 'weightKg'))}</b><span>Peso</span></span><span><b>${conUnidad(client.weightUnit, () => textoMedida(client.inbody.values, 'skeletalMuscleMassKg'))}</b><span>Músculo</span></span><span><b>${textoMedida(client.inbody.values, 'percentBodyFat')}</b><span>Grasa</span></span><em>Ver análisis ›</em></button>` : '<div class="mini-data"><div><b>—</b><span>Evaluación pendiente</span></div></div>'}<div class="client-actions"><button class="secondary" data-client="${client.id}">Ver expediente</button><button class="secondary" data-edit-client="${client.id}">Editar</button><button class="secondary" data-inbody="${client.id}">+ InBody</button></div></article>`;
+    return `<article class="client-card"><header><span class="initials">${escapeHtml(initials(client.name))}</span><div><h3>${escapeHtml(client.name)}</h3><small>${escapeHtml(client.goal)}</small></div><span class="status estado-${client.statusRaw}">${client.status}</span></header><p>${client.inbody ? `Último InBody: ${client.inbody.date}${client.inbodyEveryWeeks ? ` · ${proximoInbody(client).texto}` : ''}` : 'Aún no se ha cargado un InBody.'}${client.portalActive ? ' · Portal activo' : ''}</p>${etiquetaViaje(client.id)}${etiquetaReserva(client)}<div class="commercial-summary">${commercial}</div>${alertaCredito}${client.serviceMode !== 'demo' ? movimientosDelCiclo(client) : ''}${client.inbody ? `<button type="button" class="mini-data mini-data-boton" data-composicion="${client.id}" aria-label="Ver composición corporal de ${escapeHtml(client.name)}"><span><b>${conUnidad(client.weightUnit, () => textoMedida(client.inbody.values, 'weightKg'))}</b><span>Peso</span></span><span><b>${conUnidad(client.weightUnit, () => textoMedida(client.inbody.values, 'skeletalMuscleMassKg'))}</b><span>Músculo</span></span><span><b>${textoMedida(client.inbody.values, 'percentBodyFat')}</b><span>Grasa</span></span><em>Ver análisis ›</em></button>` : '<div class="mini-data"><div><b>—</b><span>Evaluación pendiente</span></div></div>'}<div class="client-actions"><button class="secondary" data-client="${client.id}">Ver expediente</button><button class="secondary" data-edit-client="${client.id}">Editar</button><button class="secondary" data-inbody="${client.id}">+ InBody</button></div></article>`;
   };
 
   const grupos = ESTADOS_CLIENTE
@@ -913,9 +914,10 @@ function renderCalendar() {
     .sort((a, b) => a.time.localeCompare(b.time));
   const titulo = new Intl.DateTimeFormat('es-PA', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${diaElegido}T12:00:00`));
   document.getElementById('session-control-title').textContent = capitalized(titulo);
-  const sinMarcar = delDia.filter(session => session.status === 'scheduled').length;
+  const enPausa = delDia.filter(sesionEnPausa).length;
+  const sinMarcar = delDia.filter(session => session.status === 'scheduled').length - enPausa;
   document.getElementById('session-control-copy').textContent = delDia.length
-    ? `${delDia.length} ${delDia.length === 1 ? 'clase' : 'clases'}${sinMarcar ? ` · ${sinMarcar} sin marcar` : ' · todas marcadas'}`
+    ? `${delDia.length} ${delDia.length === 1 ? 'clase' : 'clases'}${sinMarcar ? ` · ${sinMarcar} sin marcar` : enPausa ? '' : ' · todas marcadas'}${enPausa ? ` · ${enPausa} en pausa o reservada${enPausa === 1 ? '' : 's'}` : ''}`
     : 'Sin clases este día';
 
   const tira = document.getElementById('session-day-picker');
@@ -4539,9 +4541,72 @@ function reanudarPausaDialog(client, pauseId) {
     catch (error) { toast(error.message, true); button.disabled = false; }
   });
 }
+// Dos formas de ausentarse: la pausa no cobra y suelta el horario; la reserva cobra un porcentaje y lo guarda.
+const etiquetaReserva = client => client.reserva ? `<p class="viaje-etiqueta">🔒 Horario reservado al ${client.reserva.percent} % · ${fechaCorta(client.reserva.startsOn)} → ${fechaCorta(client.reserva.endsOn)}${client.reserva.releasedOn ? ` · vuelve el ${fechaCorta(client.reserva.releasedOn)}` : ''}</p>` : '';
+function pausaOReservaDialog(client) {
+  if (client.serviceMode !== 'standard' || client.statusRaw !== 'active') { pausePackageDialog(client); return; }
+  const box = document.createElement('div');
+  box.innerHTML = `<p class="eyebrow">AUSENCIA</p><h2>${escapeHtml(client.name)}</h2>
+    <button type="button" class="primary wide-button" id="elegir-reserva">Reservar su horario (50 %)</button><p class="section-note">Paga la mitad de lo suyo en los ciclos que elijas y su horario queda guardado.</p>
+    <button type="button" class="secondary wide-button" id="elegir-pausa">Pausar sin cobro</button><p class="section-note">No se le factura mientras dure la pausa y su horario queda libre para otras personas.</p>`;
+  openModal(box, true);
+  box.querySelector('#elegir-reserva').onclick = () => reservarHorarioDialog(client);
+  box.querySelector('#elegir-pausa').onclick = () => pausePackageDialog(client);
+}
+async function reservarHorarioDialog(client) {
+  let opciones;
+  try { opciones = await api(`/api/clients/${client.id}/schedule-reservation`); } catch (error) { toast(error.message, true); return; }
+  const { cycles, maxStartOptions, maxCycles } = opciones;
+  const box = document.createElement('div');
+  if (!cycles.length) {
+    box.innerHTML = `<p class="eyebrow">RESERVA DE HORARIO</p><h2>${escapeHtml(client.name)}</h2><p class="form-summary">No tiene próximas facturas de mensualidad o paquete, así que no hay de qué calcular la reserva. Revisa su plan de facturación. A crédito solo se cobran las clases que toma.</p>`;
+    openModal(box, true); return;
+  }
+  box.innerHTML = `<form id="reserva-form"><p class="eyebrow">RESERVA DE HORARIO</p><h2>${escapeHtml(client.name)}</h2>
+    <label>Desde el corte del<select name="startsOn">${cycles.slice(0, maxStartOptions).map(cycle => `<option value="${cycle.cycleStart}">${fechaCorta(cycle.cycleStart)}</option>`).join('')}</select><small>Lo que ya está facturado no cambia: la reserva empieza en un corte.</small></label>
+    <label>Cuántos ciclos<select name="cycles">${Array.from({ length: maxCycles }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('')}</select></label>
+    <label>Paga (%)<input name="percent" type="number" min="1" max="100" step="1" value="50" required /></label>
+    <label>Motivo <span style="color:#8c6f7d">(opcional)</span><input name="reason" maxlength="300" placeholder="Ej. viaje" /></label>
+    <div class="form-summary" id="reserva-resumen"></div>
+    <a class="secondary wide-button reserva-whatsapp" id="reserva-whatsapp" target="_blank" rel="noopener" hidden>Proponérselo por WhatsApp</a>
+    <button class="primary wide-button">Reservar horario</button></form>`;
+  openModal(box, true);
+  const form = box.querySelector('form'); const enlace = box.querySelector('#reserva-whatsapp'); const boton = form.querySelector('button');
+  const pintar = () => {
+    const desde = cycles.findIndex(cycle => cycle.cycleStart === form.elements.startsOn.value);
+    [...form.elements.cycles.options].forEach(option => { option.disabled = desde + Number(option.value) > cycles.length; });
+    if (form.elements.cycles.selectedOptions[0].disabled) form.elements.cycles.value = '1';
+    const elegidos = cycles.slice(desde, desde + Number(form.elements.cycles.value)); const porcentaje = Number(form.elements.percent.value) || 0;
+    const parte = monto => money.format(Math.round(monto * porcentaje) / 100); const hasta = fechaCorta(elegidos.at(-1).cycleEnd);
+    box.querySelector('#reserva-resumen').innerHTML = `${elegidos.map(cycle => `<b>${fechaCorta(cycle.cycleStart)} → ${fechaCorta(cycle.cycleEnd)}:</b> ${parte(cycle.amount)} en vez de ${money.format(cycle.amount)}`).join('<br>')}<br><small>Sale en la factura de ${escapeHtml(elegidos[0].payerName)}. Después del ${hasta} vuelve a su precio normal. Si regresa antes, cada clase que tome cobra solo lo que falta de su precio, en la factura siguiente.</small>`;
+    const telefono = quotePhoneDigits(client.phone); enlace.hidden = !telefono;
+    if (telefono) enlace.href = `https://wa.me/${telefono}?text=${encodeURIComponent(`Hola, ${client.name.trim().split(/\s+/)[0]}. Mientras estés fuera puedo guardarte tu horario. Del ${fechaCorta(elegidos[0].cycleStart)} al ${hasta} pagarías el ${porcentaje} % de lo tuyo: ${elegidos.map(cycle => parte(cycle.amount)).join(' + ')}. Si vuelves antes, las clases que tomes se suman en la siguiente factura, solo por lo que falta de su precio. ¿Te lo reservo?`)}`;
+  };
+  form.addEventListener('input', pintar); pintar();
+  form.addEventListener('submit', async event => {
+    event.preventDefault(); boton.disabled = true;
+    try {
+      await api(`/api/clients/${client.id}/schedule-reservation`, { method: 'POST', body: { startsOn: form.elements.startsOn.value, cycles: Number(form.elements.cycles.value), percent: Number(form.elements.percent.value), reason: form.elements.reason.value || undefined } });
+      modal.close(); await loadData(); renderAll(); toast('Horario reservado'); clientDetail(client.id);
+    } catch (error) { toast(error.message, true); boton.disabled = false; }
+  });
+}
+function terminarReservaDialog(client) {
+  const { id, startsOn, endsOn, percent, releasedOn } = client.reserva; const hoy = dateKey(new Date());
+  const box = document.createElement('div');
+  box.innerHTML = `<form id="terminar-reserva-form"><p class="eyebrow">RESERVA DE HORARIO</p><h2>${escapeHtml(client.name)}</h2><p class="form-summary">Reservado al ${percent} % del ${fechaCorta(startsOn)} al ${fechaCorta(endsOn)}. Si vuelve cuando termina, no tienes que hacer nada.</p>
+    <label>Vuelve el<input name="returnsOn" type="date" max="${endsOn}" value="${releasedOn || (hoy > endsOn ? endsOn : hoy)}" required /><small>Desde ese día sus clases vuelven a la normalidad. Si es antes de que empiece un ciclo reservado que aún no se factura, ese ciclo se cobra completo.</small></label>
+    <p class="section-note">Las clases que tome en un ciclo ya reservado se cobran en la siguiente factura, solo por el ${100 - percent} % que falta.</p><button class="primary wide-button">Guardar regreso</button></form>`;
+  openModal(box, true);
+  box.querySelector('form').addEventListener('submit', async event => {
+    event.preventDefault(); const form = event.currentTarget; const button = form.querySelector('button'); button.disabled = true;
+    try { const result = await api(`/api/schedule-reservations/${id}/release`, { method: 'POST', body: { returnsOn: form.elements.returnsOn.value } }); modal.close(); await loadData(); renderAll(); toast(result.cancelled ? 'Reserva quitada: vuelve a su precio normal' : 'Regreso guardado'); clientDetail(client.id); }
+    catch (error) { toast(error.message, true); button.disabled = false; }
+  });
+}
 function pausePackageDialog(client) {
   const box = document.createElement('div');
-  box.innerHTML = `<form id="pause-package-form"><p class="eyebrow">PAUSA</p><h2>Pausar cliente</h2><p class="form-summary">${escapeHtml(client.name)} · Sus clases agendadas quedan en pausa. ${TEXTO_CLASES_FUERA_DE_CICLO}</p><label>Fecha inicial<input name="startsOn" type="date" value="${dateKey(new Date())}" required /><small>No puede ser una fecha futura.</small></label><label>Fecha prevista de fin <span style="color:#8c6f7d">(opcional)</span><input name="endsOn" type="date" /><small>Recibirás un recordatorio dos días antes. Déjala vacía para una pausa indefinida.</small></label><label>Justificación<textarea name="reason" rows="3" maxlength="300" placeholder="Ej. viaje, lesión o acuerdo con la entrenadora"></textarea></label><button class="primary wide-button">Confirmar pausa</button></form>`;
+  box.innerHTML = `<form id="pause-package-form"><p class="eyebrow">PAUSA</p><h2>Pausar cliente</h2><p class="form-summary">${escapeHtml(client.name)} · Sus clases agendadas quedan en pausa y su horario, libre. ${TEXTO_CLASES_FUERA_DE_CICLO}</p><label>Fecha inicial<input name="startsOn" type="date" value="${dateKey(new Date())}" required /><small>No puede ser una fecha futura.</small></label><label>Fecha prevista de fin <span style="color:#8c6f7d">(opcional)</span><input name="endsOn" type="date" /><small>Recibirás un recordatorio dos días antes. Déjala vacía para una pausa indefinida.</small></label><label>Justificación<textarea name="reason" rows="3" maxlength="300" placeholder="Ej. viaje, lesión o acuerdo con la entrenadora"></textarea></label><button class="primary wide-button">Confirmar pausa</button></form>`;
   openModal(box, true);
   box.querySelector('form').addEventListener('submit', async event => {
     event.preventDefault(); const form = event.currentTarget; const button = form.querySelector('button'); button.disabled = true;
@@ -4896,9 +4961,9 @@ function clientDetail(id) {
     box.querySelectorAll('#add-billing-subscription-detail, #edit-client-plan').forEach(node => node.remove());
     box.querySelector('h2').nextElementSibling.insertAdjacentHTML('beforeend', '<small class="nota-prueba">Activa su acceso y entra al portal para ver lo que ve un cliente. No cuenta en el Resumen ni en los reportes, no ocupa horarios y no te envía avisos. Al eliminarlo se borra todo, también su acceso.</small>');
   }
-  const pauseButton = document.createElement('button'); pauseButton.className = 'secondary wide-button'; pauseButton.textContent = client.pauseId ? 'Reanudar cliente' : 'Pausar cliente';
+  const pauseButton = document.createElement('button'); pauseButton.className = 'secondary wide-button'; pauseButton.textContent = client.pauseId ? 'Reanudar cliente' : client.reserva ? 'Horario reservado · volvió antes' : 'Pausar o reservar horario';
   if (!esDemo) detailActions?.appendChild(pauseButton);
-  pauseButton.onclick = () => (client.pauseId ? reanudarPausaDialog(client, client.pauseId) : pausePackageDialog(client));
+  pauseButton.onclick = () => (client.pauseId ? reanudarPausaDialog(client, client.pauseId) : client.reserva ? terminarReservaDialog(client) : pausaOReservaDialog(client));
   const action = id => box.querySelector(`#${id}`);
   wireBodyComposition(box, client);
   action('edit-client-contact')?.addEventListener('click', () => editClient(client));
@@ -5594,7 +5659,7 @@ async function newBillingUpcoming() {
       <p class="eyebrow">ALERTAS</p>
       ${alerts.length ? `<div class="new-billing-allocs">${alerts.map(check => `<div class="new-billing-alloc" style="grid-template-columns:1fr"><div><b>${check.status === 'warn' ? '!' : '✗'} ${escapeHtml(check.label)}</b><small>${escapeHtml(check.detail)}</small>${check.items?.length ? `<small>${check.items.slice(0, 12).map(item => escapeHtml(newCutoverItemText(item))).join('<br>')}${check.items.length > 12 ? `<br>… y ${check.items.length - 12} más` : ''}</small>` : ''}</div></div>`).join('')}</div>` : '<p class="form-summary">✓ Todo en orden: cada cliente con cobro tiene su plan, cada pagador su factura de referencia y no hay ciclos atrasados.</p>'}
       <p class="eyebrow" style="margin-top:14px">LO QUE EMITIRÁ EL GENERADOR (PRÓXIMOS ${plan.horizon} DÍAS)</p>
-      ${plan.plan.length ? `<div class="table-wrap"><table class="stack-mobile"><thead><tr><th>Emisión</th><th>Pagador</th><th>Modalidad</th><th>Ciclo</th><th>Líneas</th><th>Total</th><th>Estado</th></tr></thead><tbody>${plan.plan.map(item => `<tr><td data-label="Emisión">${item.status === 'sin_referencia' ? '—' : fechaCorta(item.kind === 'credito' ? item.cycleEnd : item.cycleStart)}</td><td data-label="Pagador">${escapeHtml(item.payerName)}</td><td data-label="Modalidad">${escapeHtml(newCutoverKinds[item.kind] || item.kind)}</td><td data-label="Ciclo">${item.status === 'sin_referencia' ? '—' : `${fechaCorta(item.cycleStart)} → ${fechaCorta(item.cycleEnd)}`}</td><td data-label="Líneas">${item.lines.map(line => `${escapeHtml(line.beneficiaryName)}: ${money.format(line.amount)}`).join('<br>') || '—'}</td><td data-label="Total">${money.format(item.total)}</td><td data-label="Estado">${escapeHtml(newCutoverPlanStatus[item.status] || item.status)}${item.reason ? `<br><small>${escapeHtml(item.reason)}</small>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No hay nada programado en este período.</p>'}
+      ${plan.plan.length ? `<div class="table-wrap"><table class="stack-mobile"><thead><tr><th>Emisión</th><th>Pagador</th><th>Modalidad</th><th>Ciclo</th><th>Líneas</th><th>Total</th><th>Estado</th></tr></thead><tbody>${plan.plan.map(item => `<tr><td data-label="Emisión">${item.status === 'sin_referencia' ? '—' : fechaCorta(item.kind === 'credito' ? item.cycleEnd : item.cycleStart)}</td><td data-label="Pagador">${escapeHtml(item.payerName)}</td><td data-label="Modalidad">${escapeHtml(newCutoverKinds[item.kind] || item.kind)}</td><td data-label="Ciclo">${item.status === 'sin_referencia' ? '—' : `${fechaCorta(item.cycleStart)} → ${fechaCorta(item.cycleEnd)}`}</td><td data-label="Líneas">${item.lines.map(line => `${escapeHtml(line.beneficiaryName)}: ${money.format(line.amount)}${line.reservationId ? `<br><small>${escapeHtml(line.description)}</small>` : ''}`).join('<br>') || '—'}</td><td data-label="Total">${money.format(item.total)}</td><td data-label="Estado">${escapeHtml(newCutoverPlanStatus[item.status] || item.status)}${item.reason ? `<br><small>${escapeHtml(item.reason)}</small>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No hay nada programado en este período.</p>'}
       <p class="section-note">El generador corre solo, cada 15 minutos, y emite las facturas <b>únicamente el mismo día del corte</b>. Si alguna no salió ese día, queda como "Omitida (se crea a mano)" y se crea en Facturas. Las a crédito (Julio) se emiten el último día del mes, <b>desde las 21:00</b>, con las clases que Eileen ya marcó en Asistencia: hay que marcar las del día antes de esa hora.</p>
       <div class="subpanel-toolbar"><button class="secondary" type="button" id="new-upcoming-run"${engine.newWrites ? '' : ' disabled'}>Generar ahora lo que toca hoy</button></div></article>`;
     const run = document.getElementById('new-upcoming-run');

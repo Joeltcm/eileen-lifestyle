@@ -28,6 +28,7 @@ import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama, fechaDmy 
 import { centavos, desdeCentavos, dinero, saldoPendiente } from './dinero.js';
 import { resolveBillingEngine } from './billing-engine.js';
 import { planBillingGeneration, runBillingGeneration } from './billing-generator.js';
+import { assertNoReservation, registerScheduleReservationRoutes } from './schedule-reservations.js';
 import { lateCreditClasses, lateCreditText } from './credit-late.js';
 import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, getBatch, listBatches, reverseBatch, type ImportManifest } from './billing-import.js';
 import { exercisesHash, sameExerciseSet, routineSummaryText, type RoutineExerciseForSummary } from './routine-utils.js';
@@ -100,6 +101,7 @@ app.setErrorHandler((error, _request, reply) => {
 await registerQuoteRoutes(app);
 await registerBirthdayRoutes(app);
 await registerBodyCompositionRoutes(app, requireStaff, requireAuth);
+await registerScheduleReservationRoutes(app, requireStaff);
 
 async function requireAuth(request: FastifyRequest) {
   await request.jwtVerify();
@@ -1791,6 +1793,8 @@ app.get('/api/clients', { preHandler: requireStaff }, async request => {
         FROM billing_invoice_lines l JOIN billing_invoices bi ON bi.id = l.invoice_id
         WHERE l.beneficiary_client_id = c.id AND bi.status IN ('pendiente', 'parcial') AND l.line_type = 'plan'
       ), 0)::numeric(12,2) AS deuda_pendiente
+      ,(SELECT json_build_object('id', r.id, 'startsOn', r.starts_on, 'endsOn', r.ends_on, 'releasedOn', r.released_on, 'percent', r.percent) FROM schedule_reservations r
+        WHERE r.client_id = c.id AND r.cancelled_at IS NULL AND r.ends_on >= (now() AT TIME ZONE 'America/Panama')::date ORDER BY r.starts_on LIMIT 1) AS schedule_reservation
       ,pp.id AS active_pause_id, pp.starts_on AS pause_started_on, pp.reason AS pause_reason
     FROM clients c LEFT JOIN service_plans p ON p.id = c.plan_id
       LEFT JOIN LATERAL (SELECT id, starts_on, reason FROM client_package_pauses
@@ -2745,6 +2749,7 @@ app.patch('/api/clients/:id', { preHandler: requireStaff }, async (request, repl
       FROM clients WHERE id = ${id} AND owner_id = ${auth.sub} FOR UPDATE
     `;
     if (!antes) return null;
+    if (input.status === 'paused' && antes.status !== 'paused') await assertNoReservation(transaction as any, id);
     if (tocaMontoMensual && antes.billing_model !== 'monthly') {
       sessionStateConflict('El monto mensual sólo aplica a clientes con mensualidad');
     }
@@ -5249,6 +5254,7 @@ app.post('/api/clients/:id/package-pause', { preHandler: requireStaff }, async (
     if (!client) return { error: 'Cliente no encontrado', code: 404 };
     const [activePause] = await transaction`SELECT id FROM client_package_pauses WHERE client_id = ${clientId} AND status = 'active' LIMIT 1`;
     if (activePause) return { error: 'El cliente ya está en pausa', code: 409 };
+    await assertNoReservation(transaction as any, clientId);
     // "Hoy" en Panamá, no en UTC. El valor por defecto salía de toISOString()
     // —hora UTC—, y de madrugada eso ya marca el día siguiente: comparado
     // contra el hoy de Panamá, la pausa "de hoy" se leía como futura y el
@@ -6733,6 +6739,8 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
       AND t.starts_on <= (now() AT TIME ZONE 'America/Panama')::date + 1
       AND COALESCE(t.ends_on, DATE '9999-12-31') >= (now() AT TIME ZONE 'America/Panama')::date
       AND NOT EXISTS (SELECT 1 FROM routine_share_links l WHERE l.client_id = t.client_id AND l.revoked_at IS NULL AND l.expires_at > now())
+      -- Con el horario reservado sus clases no se cancelan solas: no hay nada que ofrecer con prisa.
+      AND NOT en_reserva_de_horario(t.client_id, GREATEST(t.starts_on, (now() AT TIME ZONE 'America/Panama')::date))
     ORDER BY t.starts_on`;
   // Rutinas que los clientes cumplieron en las últimas 24 horas (con o sin clase de por medio).
   const rutinasCumplidas = await sql`

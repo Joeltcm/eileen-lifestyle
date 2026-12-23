@@ -15,6 +15,9 @@
 //     otro pagador (Ernesto) recibe además su propia factura.
 //   * Las líneas con la casilla "Facturación automática" desmarcada se ignoran; las de personas en pausa o
 //     inactivas tampoco se facturan.
+//   * RESERVA DE HORARIO: un ciclo reservado cobra a esa persona su porcentaje (50 %) y guarda su horario. Si vuelve antes,
+//     cada clase que tome en ese ciclo cobra SOLO LO QUE FALTA de su precio (la reserva ya pagó el resto) en la siguiente factura, sin
+//     pasar nunca de su mensualidad completa. Las que se marquen tarde pasan a la factura que sigue.
 //   * Sin retroactivos y sin duplicados: el índice único de ciclo por pagador y modalidad lo respalda.
 //
 // `planBillingGeneration` NO escribe (sirve para el modo sombra y para el reporte); `runBillingGeneration`
@@ -61,6 +64,8 @@ export type PlannedLine = {
   quantity: number; unitAmount: number; amount: number; sessionsReference: number | null;
   // 'plan' es la línea del concepto; 'sesion' las clases fuera de ciclo (reactivación prorrateada).
   lineType?: 'plan' | 'sesion';
+  // Línea de una reserva de horario: el ciclo al porcentaje ('plan') o las clases tomadas durante ella ('sesion').
+  reservationId?: string;
 };
 export type PlannedInvoice = {
   payerId: string; payerName: string; kind: Kind; cycleStart: string; cycleEnd: string; cutDay: number;
@@ -128,6 +133,22 @@ export async function pausasDe(tx: Tx, clientIds: string[]) {
 export const pausaQueCubre = (pausas: Map<string, PausaRow[]>, id: string, dia: string) =>
   (pausas.get(id) ?? []).find(pausa => pausa.starts <= dia && (!pausa.resumed || dia < pausa.resumed));
 
+// Reservas de horario de cada persona, con las clases que ya se les cobraron en facturas vigentes. `charged` crece también
+// con lo que se planea, para que dos facturas del mismo plan (familiar y propia) no cobren la misma clase.
+type Reserva = { id: string; starts: string; ends: string; cuts: string[]; percent: number; charged: number };
+async function reservasDe(tx: Tx, ownerId: string) {
+  const rows = await tx`
+    SELECT r.id::text AS id, r.client_id::text AS client_id, r.starts_on::text AS starts, r.ends_on::text AS ends, r.cuts::text[] AS cuts, r.percent::float AS percent,
+      COALESCE((SELECT sum(l.quantity) FROM billing_invoice_lines l JOIN billing_invoices i ON i.id = l.invoice_id
+        WHERE l.reservation_id = r.id AND l.line_type = 'sesion' AND i.status <> 'anulada'), 0)::int AS charged
+    FROM schedule_reservations r WHERE r.owner_id = ${ownerId} AND r.cancelled_at IS NULL ORDER BY r.starts_on`;
+  const mapa = new Map<string, Reserva[]>();
+  for (const row of rows) mapa.set(row.client_id as string, [...(mapa.get(row.client_id as string) ?? []), row as unknown as Reserva]);
+  return mapa;
+}
+// Hasta cuándo se siguen buscando clases sin cobrar de una reserva terminada: dos facturas mensuales.
+const RESERVA_LOOKBACK_DAYS = 62;
+
 // ── Plan (sin escribir) ──────────────────────────────────────────────────────
 export async function planBillingGeneration(tx: Tx, ownerId: string, today = fechaDeNegocioPanama(), horizonDays = 0, hour = horaDeNegocioPanama(), onlyKind?: Kind): Promise<PlannedInvoice[]> {
   const subscriptions = (await loadSubscriptions(tx, ownerId)).filter(subscription => !onlyKind || subscription.kind === onlyKind);
@@ -137,6 +158,7 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
     groups.set(key, [...(groups.get(key) ?? []), subscription]);
   }
   const horizon = addDays(today, horizonDays);
+  const reservas = await reservasDe(tx, ownerId);
   const planned: PlannedInvoice[] = [];
 
   for (const lines of groups.values()) {
@@ -215,7 +237,12 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
         } else {
           const base = kind === 'paquete' ? 'Paquete' : 'Mensualidad';
           const desc = line.sessionsReference ? `${base} (${line.sessionsReference} clases)` : base;
-          invoiceLines.push({ subscriptionId: line.id, beneficiaryId: line.beneficiaryId, beneficiaryName: line.beneficiaryName,
+          const reserva = (reservas.get(line.beneficiaryId) ?? []).find(item => item.starts <= cycleStart && cycleStart < item.ends);
+          if (reserva) {
+            const amount = redondearDinero(line.price * reserva.percent / 100);
+            invoiceLines.push({ subscriptionId: line.id, beneficiaryId: line.beneficiaryId, beneficiaryName: line.beneficiaryName, reservationId: reserva.id,
+              description: `Reserva de horario (${reserva.percent} %)`, quantity: 1, unitAmount: amount, amount, sessionsReference: null });
+          } else invoiceLines.push({ subscriptionId: line.id, beneficiaryId: line.beneficiaryId, beneficiaryName: line.beneficiaryName,
             description: desc, quantity: 1, unitAmount: line.price, amount: line.price, sessionsReference: line.sessionsReference });
         }
       }
@@ -242,6 +269,25 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
           const n = await billableSessions(tx, pend.line.beneficiaryId, addDays(pend.desde, -1), pend.cycleEnd);
           if (n) reason = `${reason ?? ''} Agrega a mano ${n} ${n === 1 ? 'clase' : 'clases'} fuera de ciclo de ${pend.line.beneficiaryName} (${fechaDmy(pend.desde)} → ${fechaDmy(pend.cycleEnd)}).`.trim();
         }
+      }
+      // CLASES DURANTE UNA RESERVA ya cerrada (hasta este corte): las tomadas menos las que ya se cobraron.
+      if (kind !== 'credito') for (const line of active) for (const reserva of reservas.get(line.beneficiaryId) ?? []) {
+        const hasta = reserva.ends < cycleStart ? reserva.ends : cycleStart;
+        if (hasta <= reserva.starts || daysBetween(reserva.ends, cycleStart) > RESERVA_LOOKBACK_DAYS) continue;
+        // Por ciclo, y como máximo las clases de su concepto: con la reserva suman su mensualidad completa, nunca más.
+        let tomadas = 0;
+        for (const [i, corte] of reserva.cuts.slice(1).entries()) if (corte <= hasta) tomadas += Math.min(await billableSessions(tx, line.beneficiaryId, reserva.cuts[i], corte), line.sessionsReference ?? Infinity);
+        const n = tomadas - reserva.charged;
+        if (n <= 0) continue;
+        const clases = `${n} ${n === 1 ? 'clase' : 'clases'}`;
+        if (!line.sessionsReference) { reason = `${reason ? `${reason} ` : ''}${line.beneficiaryName} tomó ${clases} durante su reserva, pero su concepto no tiene número de clases: se cobran a mano.`; continue; }
+        // Una factura omitida se crea a mano: estas clases no se agregan ahí, porque la siguiente automática las cobra.
+        if (status === 'omitida') { reason = `${reason ?? ''} No agregues ${n === 1 ? 'la' : 'las'} ${clases} que ${line.beneficiaryName} tomó durante su reserva: ${n === 1 ? 'se cobra sola' : 'se cobran solas'} en la factura siguiente.`.trim(); continue; }
+        const unitPrice = redondearDinero(line.price * (1 - reserva.percent / 100) / line.sessionsReference);
+        if (!unitPrice) continue;
+        reserva.charged += n;
+        invoiceLines.push({ subscriptionId: line.id, beneficiaryId: line.beneficiaryId, beneficiaryName: line.beneficiaryName, reservationId: reserva.id, lineType: 'sesion',
+          description: `${clases} durante la reserva de horario, ${100 - reserva.percent} % restante · ${fechaDmy(reserva.starts)} → ${fechaDmy(hasta)}`, quantity: n, unitAmount: unitPrice, amount: redondearDinero(n * unitPrice), sessionsReference: null });
       }
       const total = desdeCentavos(invoiceLines.reduce((sum, line) => sum + centavos(line.amount), 0));
       if (projection && status === 'programada' && !reason) {
@@ -283,8 +329,8 @@ export async function runBillingGeneration(ownerId: string, today = fechaDeNegoc
           RETURNING id::text AS id`;
         for (const line of item.lines) {
           await tx`
-            INSERT INTO billing_invoice_lines (invoice_id, beneficiary_client_id, line_type, description, quantity, unit_amount, amount, sessions_reference)
-            VALUES (${invoice.id}, ${line.beneficiaryId}, ${line.lineType ?? 'plan'}, ${line.description}, ${line.quantity}, ${line.unitAmount}, ${line.amount}, ${line.sessionsReference})`;
+            INSERT INTO billing_invoice_lines (invoice_id, beneficiary_client_id, line_type, description, quantity, unit_amount, amount, sessions_reference, reservation_id)
+            VALUES (${invoice.id}, ${line.beneficiaryId}, ${line.lineType ?? 'plan'}, ${line.description}, ${line.quantity}, ${line.unitAmount}, ${line.amount}, ${line.sessionsReference}, ${line.reservationId ?? null})`;
         }
         await tx`INSERT INTO billing_audit (owner_id, user_id, action, entity, entity_id, detail)
           VALUES (${ownerId}, NULL, 'GENERATE_INVOICE', 'invoice', ${invoice.id}, ${tx.json({ code: billingCode(n), kind: item.kind, cycleStart: item.cycleStart, cycleEnd: item.cycleEnd,

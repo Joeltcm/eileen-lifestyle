@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v386-reserva-de-horario', version: 386, date: '22-12-2026', title: 'Reserva de horario al 50 %',
+    items: [
+      { icon: '🔒', title: 'Guarda el horario de quien viaja', text: 'En su expediente toca «Pausar o reservar horario» y elige los ciclos. Su parte de la factura sale sola al 50 % y su horario no se le ofrece a nadie más. En una familia, lo de los demás no cambia.' },
+      { icon: '↩️', title: 'Si vuelve antes', text: 'Pon la fecha de regreso. Cada clase que tome se suma a la siguiente factura, solo por la mitad que falta, sin pasar de su mensualidad completa.' },
+      { icon: '💬', title: 'Propónselo por WhatsApp', text: 'La reserva trae un mensaje listo con las fechas y el monto.' }
+    ]
+  },
+  {
     id: '2026-12-22-v385-clases-a-credito-tarde', version: 385, date: '22-12-2026', title: 'Aviso de clases a crédito sin cobrar',
     items: [
       { icon: '🧾', title: 'Si marcas tarde una clase, te avisamos', text: 'Cuando marcas una clase a crédito y su mes ya se había facturado, la campanita te dice de quién es, cuántas faltan y cuánto suman.' },
@@ -431,7 +439,7 @@ const helpTopics = [
         { text: 'El progreso y la asistencia siguen siendo de cada uno; solo el cobro y el saldo van a nombre del pagador.' }
       ]),
       helpSteps('Cuando alguien viaja', [
-        { text: 'En su expediente registra el **viaje** con fechas. Viajar no pausa su plan ni su cobro.' },
+        { text: 'En su expediente registra el **viaje** con fechas. Viajar no pausa su plan ni su cobro. Si falta ciclos completos, usa «Pausar o reservar horario»: la **reserva** cobra el 50 % y guarda su horario; la **pausa** no cobra y lo deja libre.' },
         { text: 'Prepárale una **rutina por enlace** para que entrene donde esté. Si la confirma el día de su clase, esa clase cuenta como dada.' }
       ]),
       helpNote('Los detalles de qué pasa con las clases durante un viaje están en la guía «ⓘ Cómo funcionan las cancelaciones», dentro de «Agenda».'),
