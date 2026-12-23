@@ -28,6 +28,7 @@ import { fechaDeNegocioPanama, fechaPanamaDiasAtras, mediodiaEnPanama, fechaDmy 
 import { centavos, desdeCentavos, dinero, saldoPendiente } from './dinero.js';
 import { resolveBillingEngine } from './billing-engine.js';
 import { planBillingGeneration, runBillingGeneration } from './billing-generator.js';
+import { lateCreditClasses, lateCreditText } from './credit-late.js';
 import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, getBatch, listBatches, reverseBatch, type ImportManifest } from './billing-import.js';
 import { exercisesHash, sameExerciseSet, routineSummaryText, type RoutineExerciseForSummary } from './routine-utils.js';
 import { CANCELLATION_NOTICE_HOURS, CONTRACT_TERMINATION_NOTICE_DAYS, RESCHEDULE_CHANGE_NOTICE_HOURS, RESCHEDULE_LATEST_END, contractTimestamp, contractTemplateVersion, normalizeContractName, renderContractTemplate, type ContractTemplateKey } from './contracts.js';
@@ -969,6 +970,31 @@ app.get('/api/billing/generation/plan', { preHandler: requireStaff }, async requ
   };
 });
 
+// Da por resueltas las clases a crédito marcadas tarde de un ciclo: con la factura que las cobró, o sin cobrarlas.
+app.post('/api/billing/credit-late/resolve', { preHandler: requireStaff }, async (request, reply) => {
+  const auth = request.user as AuthUser;
+  const input = z.object({ payerClientId: z.string().uuid(), beneficiaryClientId: z.string().uuid(), cycleStart: z.string().date(),
+    classes: z.number().int().positive(), invoiceId: z.string().uuid().optional() }).parse(request.body);
+  const outcome = await sql.begin(async tx => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${`credit-late:${auth.sub}`}))`;
+    const item = (await lateCreditClasses(tx as any, auth.sub)).find(late => late.reason === 'facturado' && late.payerId === input.payerClientId
+      && late.beneficiaryId === input.beneficiaryClientId && late.cycleStart === input.cycleStart);
+    // Si se marcó otra clase entre que vio el aviso y lo resolvió, no se da por resuelta una que no vio.
+    if (!item || input.classes > item.classes || (!input.invoiceId && input.classes !== item.classes)) return null;
+    if (input.invoiceId) {
+      const [invoice] = await tx`SELECT 1 FROM billing_invoices WHERE id = ${input.invoiceId} AND owner_id = ${auth.sub} AND payer_client_id = ${input.payerClientId} AND status <> 'anulada'`;
+      if (!invoice) return null;
+    }
+    const [review] = await tx`INSERT INTO credit_late_reviews (owner_id, payer_client_id, beneficiary_client_id, cycle_start, cycle_end, classes, invoice_id, created_by)
+      VALUES (${auth.sub}, ${item.payerId}, ${item.beneficiaryId}, ${item.cycleStart}, ${item.cycleEnd}, ${input.classes}, ${input.invoiceId ?? null}, ${auth.sub}) RETURNING id`;
+    await auditBilling(tx, auth.sub, auth.sub, 'RESOLVE_LATE_CREDIT', 'credit_late_review', review.id as string,
+      { beneficiaryName: item.beneficiaryName, cycleStart: item.cycleStart, cycleEnd: item.cycleEnd, classes: input.classes, invoiceId: input.invoiceId ?? null });
+    return { pending: item.classes - input.classes };
+  });
+  if (!outcome) return reply.code(409).send({ error: 'Ese aviso cambió o ya estaba resuelto. Vuelve a abrir la campanita.' });
+  return outcome;
+});
+
 app.post('/api/billing/generation/run', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
   if (!billingEngine.newWrites) {
@@ -1088,9 +1114,15 @@ app.get('/api/billing/cutover/readiness', { preHandler: requireStaff }, async re
     : { key: 'dropped-lines', label: 'La próxima factura de cada pagador conserva todas sus líneas', status: 'ok', detail: 'Cada línea de la última factura sigue teniendo su plan vigente.' });
   const omitted = plan.filter(item => item.status === 'omitida');
   checks.push(omitted.length
-    ? { key: 'omitted', label: 'No hay ciclos atrasados sin emitir', status: 'warn', detail: 'Estos ciclos están más atrasados que el límite del generador: se crean a mano.',
+    ? { key: 'omitted', label: 'Hay ciclos atrasados sin emitir', status: 'warn', detail: 'Estos ciclos están más atrasados que el límite del generador: se crean a mano.',
         items: omitted.map(item => ({ payer: item.payerName, kind: item.kind, cycleStart: item.cycleStart, reason: item.reason })) }
     : { key: 'omitted', label: 'No hay ciclos atrasados sin emitir', status: 'ok', detail: 'Ninguno.' });
+
+  const lateCredit = (await sql.begin('isolation level repeatable read read only', tx => lateCreditClasses(tx as any, auth.sub, today))).filter(item => item.reason === 'facturado');
+  checks.push(lateCredit.length
+    ? { key: 'late-credit', label: 'Hay clases a crédito sin cobrar', status: 'warn', detail: 'Se marcaron cuando su ciclo ya estaba cerrado y el generador no vuelve atrás. Se resuelven desde la campanita.',
+        items: lateCredit.map(item => ({ beneficiary: item.beneficiaryName, cycleStart: item.cycleStart, cycleEnd: item.cycleEnd, classes: `${item.classes} ${item.classes === 1 ? 'clase' : 'clases'}`, amount: item.amount })) }
+    : { key: 'late-credit', label: 'No hay clases a crédito sin cobrar', status: 'ok', detail: 'Ninguna.' });
 
   // Facturas del sistema anterior que siguen pendientes y NO se cargaron: quedan en el archivo.
   const loaded = batch ? await sql`SELECT source_ids FROM billing_import_items WHERE batch_id = ${batch.id}` : [];
@@ -6672,6 +6704,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
     WHERE c.owner_id = ${auth.sub} AND c.service_mode = 'standard' AND s.status = 'scheduled' AND NOT COALESCE(s.paused_hold, false) AND s.starts_at BETWEEN now() AND now() + ${`${sessionHours} hours`}::interval ORDER BY s.starts_at
   `;
   const invoices = await openNewInvoiceNotices(auth.sub, paymentDays);
+  const clasesTarde = await sql.begin('isolation level repeatable read read only', tx => lateCreditClasses(tx as any, auth.sub));
   // Clases cuya hora ya pasó y siguen sin resolverse. Una sesión que se quedó
   // en 'programada' después de su hora no dice nada: ni que se dio, ni que se
   // perdió, ni que se canceló. Y el cumplimiento del cliente la cuenta como
@@ -6765,6 +6798,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
       body: `${new Date(session.starts_at).toLocaleString('es-PA', { timeZone: 'America/Panama', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })} · ya terminó y sigue sin marcar.`,
       scheduledFor: session.starts_at
     })),
+    ...clasesTarde.map(late => ({ type: 'late_credit', ...lateCreditText(late), late, scheduledFor: late.cycleEnd })),
     ...sessions.map(session => ({ type: 'session', title: `Sesión con ${session.full_name}`, body: new Date(session.starts_at).toLocaleString('es-PA', { timeZone: 'America/Panama' }), scheduledFor: session.starts_at })),
     // El pago atrasado se separa del recordatorio: es un aviso, no un bloqueo.
     // Las clases siguen —hay clientes que pagan unos días tarde por temas

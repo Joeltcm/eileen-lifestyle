@@ -1,4 +1,4 @@
-const APP_VERSION = '384';
+const APP_VERSION = '385';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -1542,7 +1542,7 @@ async function exportCompliance(period = compliancePeriod) {
 async function notificationCenter(isPortal = false) {
   const [todos, preferences] = await Promise.all([api('/api/notifications?conLeidos=1'), api('/api/notification-preferences')]);
   const notifications = [...todos.filter(item => !item.read), ...todos.filter(item => item.read)]; const primerLeido = notifications.findIndex(item => item.read);
-  const box = document.createElement('div'); box.innerHTML = `<form id="notification-form"><p class="eyebrow">RECORDATORIOS</p><h2>Notificaciones</h2><div class="notification-list">${notifications.length ? notifications.map((item, i) => `${i === primerLeido ? '<p class="notification-vistos">Ya vistos (últimos 7 días)</p>' : ''}<div class="notification-item ${item.type}${item.read ? ' leido' : ''}"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.body)}${item.notificationId ? ` · ${fechaHoraPanama(item.scheduledFor)}` : ''}</span>${item.type === 'travel' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-viaje-aviso="${item.travelId}" data-viaje-cliente="${item.clientId}">Preparar rutina de viaje</button></div>` : ''}${item.type === 'quote_viewed' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-quote-notice="${item.quoteId}">Ver cotización</button></div>` : ''}${item.type === 'birthday' && !isPortal ? birthdayActions(item) : ''}${item.type === 'routine_prep' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-prep-cliente="${item.clientId}">Abrir expediente</button></div>` : ''}${item.type === 'pending' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-marcar="completed" data-sesion="${item.sessionId}">Cumplió</button><button type="button" class="secondary outcome-btn outcome-cancel" data-marcar="cancel" data-sesion="${item.sessionId}">Cancelar clase</button></div>` : ''}</div>`).join('') : '<p class="empty">No hay recordatorios pendientes.</p>'}</div><div class="notification-settings"><label class="checkbox-line"><input name="inAppEnabled" type="checkbox" ${preferences.in_app_enabled ? 'checked' : ''} /> Mostrar dentro de la aplicación</label><label class="checkbox-line"><input name="browserEnabled" type="checkbox" ${preferences.browser_enabled ? 'checked' : ''} /> Notificaciones push en este dispositivo</label><p class="section-note">Hay que activarlas en cada teléfono o computadora por separado. En iPhone sólo funcionan con la aplicación instalada en la pantalla de inicio.</p>${preferences.browser_enabled ? '<button type="button" class="secondary wide-button" id="push-test">Enviar notificación de prueba</button>' : ''}<div class="form-row"><label>Avisar sesión con horas de anticipación<input name="sessionReminderHours" type="number" min="1" max="168" value="${preferences.session_reminder_hours}" /></label><label>Avisar pago con días de anticipación<input name="paymentReminderDays" type="number" min="0" max="30" value="${preferences.payment_reminder_days}" /></label></div></div><button class="primary wide-button">Guardar preferencias</button></form>`;
+  const box = document.createElement('div'); box.innerHTML = `<form id="notification-form"><p class="eyebrow">RECORDATORIOS</p><h2>Notificaciones</h2><div class="notification-list">${notifications.length ? notifications.map((item, i) => `${i === primerLeido ? '<p class="notification-vistos">Ya vistos (últimos 7 días)</p>' : ''}<div class="notification-item ${item.type}${item.read ? ' leido' : ''}"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.body)}${item.notificationId ? ` · ${fechaHoraPanama(item.scheduledFor)}` : ''}</span>${item.type === 'travel' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-viaje-aviso="${item.travelId}" data-viaje-cliente="${item.clientId}">Preparar rutina de viaje</button></div>` : ''}${item.type === 'quote_viewed' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-quote-notice="${item.quoteId}">Ver cotización</button></div>` : ''}${item.type === 'birthday' && !isPortal ? birthdayActions(item) : ''}${item.type === 'routine_prep' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-prep-cliente="${item.clientId}">Abrir expediente</button></div>` : ''}${item.type === 'pending' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-marcar="completed" data-sesion="${item.sessionId}">Cumplió</button><button type="button" class="secondary outcome-btn outcome-cancel" data-marcar="cancel" data-sesion="${item.sessionId}">Cancelar clase</button></div>` : ''}${item.type === 'late_credit' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-cobrar-tarde="${i}">Crear factura</button>${item.late.reason === 'facturado' ? `<button type="button" class="secondary outcome-btn" data-resolver-tarde="${i}">No cobrar</button>` : ''}</div>` : ''}</div>`).join('') : '<p class="empty">No hay recordatorios pendientes.</p>'}</div><div class="notification-settings"><label class="checkbox-line"><input name="inAppEnabled" type="checkbox" ${preferences.in_app_enabled ? 'checked' : ''} /> Mostrar dentro de la aplicación</label><label class="checkbox-line"><input name="browserEnabled" type="checkbox" ${preferences.browser_enabled ? 'checked' : ''} /> Notificaciones push en este dispositivo</label><p class="section-note">Hay que activarlas en cada teléfono o computadora por separado. En iPhone sólo funcionan con la aplicación instalada en la pantalla de inicio.</p>${preferences.browser_enabled ? '<button type="button" class="secondary wide-button" id="push-test">Enviar notificación de prueba</button>' : ''}<div class="form-row"><label>Avisar sesión con horas de anticipación<input name="sessionReminderHours" type="number" min="1" max="168" value="${preferences.session_reminder_hours}" /></label><label>Avisar pago con días de anticipación<input name="paymentReminderDays" type="number" min="0" max="30" value="${preferences.payment_reminder_days}" /></label></div></div><button class="primary wide-button">Guardar preferencias</button></form>`;
   openModal(box, true);
   // Resolver desde el propio aviso. Mandarla a buscar la sesión en la agenda
   // para marcar lo que el aviso ya le está preguntando es pedirle que haga dos
@@ -1558,6 +1558,16 @@ async function notificationCenter(isPortal = false) {
   box.querySelectorAll('[data-quote-notice]').forEach(boton => { boton.onclick = () => { modal.close(); navigate('quotes'); openQuotePreview(boton.dataset.quoteNotice); }; });
   box.querySelectorAll('[data-prep-cliente]').forEach(boton => {
     boton.onclick = () => { const cliente = data.clients.find(item => item.id === boton.dataset.prepCliente); if (!cliente) { toast('No se encontró el cliente', true); return; } modal.close(); clientDetail(cliente.id); };
+  });
+  box.querySelectorAll('[data-cobrar-tarde]').forEach(boton => { boton.onclick = () => { modal.close(); facturarClasesTarde(notifications[boton.dataset.cobrarTarde].late); }; });
+  box.querySelectorAll('[data-resolver-tarde]').forEach(boton => {
+    boton.onclick = async () => {
+      const { late } = notifications[boton.dataset.resolverTarde];
+      if (!window.confirm(`¿Quitar el aviso sin cobrar ${plural(late.classes, 'clase', 'clases')} de ${late.beneficiaryName} (${money.format(late.amount)})?`)) return;
+      boton.disabled = true;
+      try { await resolverClasesTarde(late, late.classes); boton.closest('.notification-item').remove(); toast('Aviso resuelto sin cobrar'); }
+      catch (error) { toast(error.message, true); boton.disabled = false; }
+    };
   });
   box.querySelectorAll('[data-marcar]').forEach(boton => {
     boton.onclick = async () => {
@@ -5315,7 +5325,24 @@ function newBillingVoidDialog(id, code) {
     try { await api(`/api/billing/invoices/${id}/void`, { method: 'POST', body: { reason: new FormData(event.target).get('reason') } }); modal.close(); toast(`Factura ${code} anulada`); newBillingInvoices(); } catch (error) { toast(error.message, true); }
   };
 }
-function newBillingInvoiceDialog() {
+// Clases a crédito marcadas cuando su ciclo ya había pasado: se abre la factura de siempre, ya llena, para revisarla antes de crearla.
+async function resolverClasesTarde(late, classes, invoiceId) {
+  await api('/api/billing/credit-late/resolve', { method: 'POST', body: { payerClientId: late.payerId, beneficiaryClientId: late.beneficiaryId, cycleStart: late.cycleStart, classes, invoiceId } });
+  data.notifications = await api('/api/notifications'); pintarContadorAvisos();
+}
+function facturarClasesTarde(late) {
+  const ciclo = `${fechaCorta(late.cycleStart)} → ${fechaCorta(late.cycleEnd)}`; const sinFactura = late.reason === 'sin_factura';
+  newBillingInvoiceDialog({
+    payerClientId: late.payerId, kind: sinFactura ? 'credito' : 'clase_suelta', ...(sinFactura ? { cycleStart: late.cycleStart, cycleEnd: late.cycleEnd } : {}),
+    line: { beneficiaryClientId: late.beneficiaryId, description: sinFactura ? 'Sesiones a crédito' : `Sesiones a crédito del ciclo ${ciclo}`, quantity: late.classes, unitAmount: late.unitAmount },
+    onCreated: async (result, lines) => {
+      if (sinFactura) { data.notifications = await api('/api/notifications'); pintarContadorAvisos(); return; }
+      const cobradas = Math.min(late.classes, Math.floor(lines.filter(line => line.beneficiaryClientId === late.beneficiaryId).reduce((sum, line) => sum + line.quantity, 0)));
+      if (cobradas > 0) await resolverClasesTarde(late, cobradas, result.id);
+    }
+  });
+}
+function newBillingInvoiceDialog(inicial = null) {
   const clientsSorted = data.clients.slice().sort((a, b) => a.name.localeCompare(b.name, 'es'));
   const options = (selected = '') => clientsSorted.map(client => `<option value="${client.id}"${client.id === selected ? ' selected' : ''}>${escapeHtml(client.name)}</option>`).join('');
   const today = dateKey(new Date());
@@ -5350,6 +5377,11 @@ function newBillingInvoiceDialog() {
   box.querySelector('#new-billing-add-line').onclick = addLine;
   const kind = form.elements.kind; const packageField = form.querySelector('.new-billing-package');
   kind.onchange = () => { packageField.hidden = kind.value !== 'paquete'; };
+  if (inicial) {
+    for (const campo of ['payerClientId', 'kind', 'cycleStart', 'cycleEnd']) if (inicial[campo]) form.elements[campo].value = inicial[campo];
+    for (const [campo, valor] of Object.entries(inicial.line)) linesBox.querySelector(`[name=${campo}]`).value = valor;
+    recalc();
+  }
   form.elements.payerClientId.onchange = event => { const first = linesBox.querySelector('[name=beneficiaryClientId]'); if (first && !first.value) first.value = event.target.value; };
   form.onsubmit = async event => {
     event.preventDefault();
@@ -5378,6 +5410,8 @@ function newBillingInvoiceDialog() {
         result = await crear(true);
       }
       modal.close(); toast(`Factura ${result.code} creada`); newBillingInvoices();
+      // La factura ya existe: un fallo aquí no puede dejar el formulario como si no se hubiera creado.
+      if (inicial?.onCreated) await inicial.onCreated(result, lines).catch(() => toast(`Factura ${result.code} creada, pero el aviso sigue en la campanita: no la crees otra vez.`, true));
     }
     catch (error) { toast(error.message, true); form.classList.remove('loading-state'); }
   };
@@ -5535,7 +5569,7 @@ function newBillingReasonDialog(title, action, onSubmit) {
 // de referencia, línea que se perdería de una factura, ciclo atrasado). Es la pantalla de vigilancia de todos los días; el corte y la carga inicial ya se hicieron.
 const newCutoverKinds = { monthly: 'Mensualidad', credit: 'A crédito', package: 'Paquete', mensual: 'Mensualidad', credito: 'A crédito', paquete: 'Paquete' };
 const newCutoverPlanStatus = { emitir: 'Se emite hoy', programada: 'Programada', omitida: 'Omitida (se crea a mano)', sin_cargo: 'Sin cargo', sin_referencia: 'Sin factura previa' };
-const newUpcomingAlertKeys = ['plans', 'reference', 'dropped-lines', 'omitted'];
+const newUpcomingAlertKeys = ['plans', 'reference', 'dropped-lines', 'omitted', 'late-credit'];
 function newCutoverItemText(item) {
   return Object.entries(item).map(([key, value]) => {
     if (typeof value === 'number') return /price|amount/i.test(key) ? money.format(value) : String(value);

@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v385-clases-a-credito-tarde', version: 385, date: '22-12-2026', title: 'Aviso de clases a crédito sin cobrar',
+    items: [
+      { icon: '🧾', title: 'Si marcas tarde una clase, te avisamos', text: 'Cuando marcas una clase a crédito y su mes ya se había facturado, la campanita te dice de quién es, cuántas faltan y cuánto suman.' },
+      { icon: '👆', title: 'Lo resuelves ahí mismo', text: '«Crear factura» abre la factura ya llena para que la revises. «No cobrar» quita el aviso si decides no cobrarla.' }
+    ]
+  },
+  {
     id: '2026-12-22-v384-credito-mes-sin-clases', version: 384, date: '22-12-2026', title: 'Clientes a crédito: un mes sin clases ya no frena el cobro',
     items: [
       { icon: '🧾', title: 'El mes siguiente se factura solo', text: 'Si un cliente a crédito pasa un mes sin clases, ese mes no se cobra y el siguiente sale solo el día de su corte. Antes, sus facturas dejaban de generarse.' }
@@ -781,6 +788,7 @@ const helpTopics = [
         ['📅 Se acerca una sesión', 'Con las horas de anticipación que elijas.'],
         ['💳 Hay un pago por vencer o atrasado', 'Para que no se te pase cobrar.'],
         ['✅ Falta marcar una clase', 'Cuando ya terminó y nadie dijo si se dio.'],
+        ['🧾 Una clase a crédito quedó sin cobrar', 'Cuando la marcaste después de facturar su mes. Creas la factura o eliges «No cobrar».'],
         ['⏸️ Termina una pausa', 'Dos días antes.'],
         ['🏋️ Un cliente empieza, termina o deja vencer una rutina', 'Con la rutina y el tiempo que tardó.'],
         ['🔁 Un cliente de rutinas necesita sus rutinas del ciclo nuevo', '2 días antes, 1 día antes y el día del corte.'],

@@ -97,7 +97,7 @@ async function loadSubscriptions(tx: Tx, ownerId: string): Promise<Subscription[
 
 // Clases cobrables de una persona en la ventana (inicio, fin]: impartidas, más cancelaciones del cliente que
 // Eileen marcó como cobrables (misma regla que el sistema anterior).
-async function billableSessions(tx: Tx, beneficiaryId: string, startExclusive: string, endInclusive: string) {
+export async function billableSessions(tx: Tx, beneficiaryId: string, startExclusive: string, endInclusive: string) {
   const rows = await tx`
     SELECT count(*)::int AS n FROM sessions s
     WHERE s.client_id = ${beneficiaryId}
@@ -129,8 +129,8 @@ export const pausaQueCubre = (pausas: Map<string, PausaRow[]>, id: string, dia: 
   (pausas.get(id) ?? []).find(pausa => pausa.starts <= dia && (!pausa.resumed || dia < pausa.resumed));
 
 // ── Plan (sin escribir) ──────────────────────────────────────────────────────
-export async function planBillingGeneration(tx: Tx, ownerId: string, today = fechaDeNegocioPanama(), horizonDays = 0, hour = horaDeNegocioPanama()): Promise<PlannedInvoice[]> {
-  const subscriptions = await loadSubscriptions(tx, ownerId);
+export async function planBillingGeneration(tx: Tx, ownerId: string, today = fechaDeNegocioPanama(), horizonDays = 0, hour = horaDeNegocioPanama(), onlyKind?: Kind): Promise<PlannedInvoice[]> {
+  const subscriptions = (await loadSubscriptions(tx, ownerId)).filter(subscription => !onlyKind || subscription.kind === onlyKind);
   const groups = new Map<string, Subscription[]>();
   for (const subscription of subscriptions) {
     const key = `${subscription.payerId}|${subscription.kind}`;
