@@ -248,6 +248,9 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
         const clases = invoiceLines.reduce((sum, line) => sum + line.quantity, 0);
         reason = `Proyección con lo marcado hasta hoy: ${clases} ${clases === 1 ? 'clase' : 'clases'}. El importe final se confirma el ${fechaDmy(cycleEnd)} desde las ${CREDIT_EMIT_HOUR}:00`;
       }
+      // Un ciclo a crédito ya cerrado y sin clases no deja nada por cobrar: se sigue con el siguiente. Antes quedaba omitido en $0
+      // para siempre y ningún ciclo posterior llegaba a facturarse.
+      if (kind === 'credito' && status === 'omitida' && total === 0) { refEnd = cycleEnd; continue; }
       if (kind === 'credito' && status === 'emitir' && total === 0) { status = 'sin_cargo'; reason = 'Sin clases cobrables en el ciclo: no hay nada que facturar'; }
       planned.push({ ...base, cycleStart, cycleEnd, issuedOn, dueOn: addDays(issuedOn, DUE_AFTER_DAYS), lines: invoiceLines.filter(line => kind !== 'credito' || line.quantity > 0 || status === 'programada'), total,
         status, reason, referenceInvoiceId, referenceCode });

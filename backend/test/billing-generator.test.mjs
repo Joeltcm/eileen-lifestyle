@@ -238,6 +238,25 @@ describe('crédito (Julio): postpago por clases cobrables', () => {
     assert.deepEqual([ene.status, ene.total], ['sin_cargo', 0]);
     assert.equal((await gen.runBillingGeneration(ownerId, '2026-12-31', 21)).created.filter(c => c.payerName === 'Julio').length, 0);
   });
+
+  const deJulio = async (...args) => (await plan(...args)).filter(i => i.payerId === julio).map(i => [i.status, i.cycleStart, i.cycleEnd, i.total]);
+
+  test('un ciclo cerrado sin clases no queda como omitido en $0: se ve programado el ciclo en curso', async () => {
+    assert.deepEqual(await deJulio('2027-01-05'), []);
+    assert.deepEqual(await deJulio('2027-01-05', 30), [['programada', '2026-12-31', '2027-01-31', 0]]);
+  });
+
+  test('un ciclo atrasado CON clases sigue omitido, con su importe, aunque el anterior no tuviera clases', async () => {
+    await db`INSERT INTO sessions (client_id, starts_at, status) VALUES (${julio}, '2027-01-12T10:00:00-05:00'::timestamptz, 'completed')`;
+    assert.deepEqual(await deJulio('2027-02-01', 0, 9), [['omitida', '2026-12-31', '2027-01-31', 25]]);
+  });
+
+  test('enero se factura el día del corte aunque diciembre no tuviera clases, y repetir no duplica', async () => {
+    assert.deepEqual(await deJulio('2027-01-31', 0, 21), [['emitir', '2026-12-31', '2027-01-31', 25]]);
+    const emitidas = async () => (await gen.runBillingGeneration(ownerId, '2027-01-31', 21)).created.filter(c => c.payerName === 'Julio').map(c => [c.cycleStart, c.cycleEnd, c.total]);
+    assert.deepEqual(await emitidas(), [['2026-12-31', '2027-01-31', 25]]);
+    assert.deepEqual(await emitidas(), []);
+  });
 });
 
 describe('rutas y estado operativo', () => {

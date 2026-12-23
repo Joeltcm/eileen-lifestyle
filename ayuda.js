@@ -74,6 +74,12 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v384-credito-mes-sin-clases', version: 384, date: '22-12-2026', title: 'Clientes a crédito: un mes sin clases ya no frena el cobro',
+    items: [
+      { icon: '🧾', title: 'El mes siguiente se factura solo', text: 'Si un cliente a crédito pasa un mes sin clases, ese mes no se cobra y el siguiente sale solo el día de su corte. Antes, sus facturas dejaban de generarse.' }
+    ]
+  },
+  {
     id: '2026-12-22-v383-pdf-siempre-en-el-portal', version: 383, date: '22-12-2026', title: 'El cliente siempre tiene su PDF',
     items: [
       { icon: '📄', title: '«Ver PDF» en su portal', text: 'Todo cliente con InBody abre y descarga la evolución de sus mediciones cuando quiera, desde «Progreso» o «Informes». Ya no hace falta compartirlo.' },
