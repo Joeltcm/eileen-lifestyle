@@ -9,8 +9,8 @@ Para modificar la redacción, edita el archivo .txt y aumenta el entero del arch
 La nueva redacción solo se usa en contratos nuevos o borradores que se envían:
 ningún contrato firmado se recalcula.
 
-Los días de vigencia/renovación del paquete y de aviso de baja provienen del
-backend. No agregues precios ni cantidades fijas en la plantilla. Un marcador
+Los días del paquete salen de su concepto de facturación (o de su tarifa) y los
+de aviso de baja, del backend. No agregues precios ni cantidades fijas en la plantilla. Un marcador
 desconocido impide generar el documento. Usa el endpoint de vista previa antes
 de enviar y revisa tanto PDF como texto.
 

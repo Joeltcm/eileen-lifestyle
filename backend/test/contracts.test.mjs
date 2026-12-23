@@ -57,7 +57,7 @@ test('los tres modelos precargan referencias sin acoplar el contrato al catálog
     const text = pdfText(Buffer.from(preview.pdfBase64, 'base64'));
     assert.match(text, /Entrenadora Ficticia/); assert.match(text, /PASAPORTE-FICTICIO/);
     assert.match(text, model === 'rutinas' ? /4 rutinas.*90\.00/ : model === 'paquete' ? /12 sesiones.*300\.00/ : /8 clases.*276\.00/);
-    if (model === 'paquete') { assert.match(text, /42 d[ií]as/); assert.match(text, /28 d[ií]as/); }
+    if (model === 'paquete') { assert.match(text, /dura 30 d[ií]as y se renueva autom[aá]ticamente/); assert.doesNotMatch(text, /manual;|es manual|42 d[ií]as|28 d[ií]as/); }
     else assert.match(text, new RegExp('corte.*' + Number(today().slice(-2))));
     assert.match(text, /lunes a viernes.*07:00.*17:00.*24 horas/i);
     const contract = await generate(s); assert.equal(contract.status, 'enviado'); assert.ok(contract.pdf_document_id);
@@ -182,7 +182,12 @@ test('ventana contractual se valida en servidor y el texto usa las constantes in
   assert.doesNotMatch(preview.bodyText, /feriado/i, 'Joel omitió la cláusula de feriados');
   const pack = await scenario('paquete');
   const packagePreview = ok(await api.post('/api/clients/' + pack.client.id + '/contracts/preview', { ...base, templateKey: 'paquete', rescheduleFrom: '07:00', rescheduleTo: '17:00' }), 200);
-  assert.match(packagePreview.bodyText, /vigencia del paquete de 42 días/i);
+  assert.match(packagePreview.bodyText, /dentro de los 30 días del mismo paquete/i, 'sin cobro todavía: los días de su tarifa');
+  assert.match(packagePreview.bodyText, /No se ha pactado una fecha límite.*se renueva automáticamente hasta que cualquiera de las partes avise.*5 días/);
+  // los días son los de su cobro real, no una cifra fija
+  ok(await api.post('/api/clients/' + pack.client.id + '/billing-subscriptions', { beneficiaryClientId: pack.client.id, payerClientId: pack.client.id, kind: 'package', price: 300, cycleDays: 35, sessionsReference: 12, startsOn: today() }));
+  const conCobro = ok(await api.post('/api/clients/' + pack.client.id + '/contracts/preview', { templateKey: 'paquete', commitmentMonths: 3 }), 200).bodyText;
+  assert.match(conCobro, /Cada paquete dura 35 días/); assert.match(conCobro, /compromiso acordado de 3 meses\. Al terminar ese plazo, el paquete se sigue renovando automáticamente/); assert.doesNotMatch(conCobro, /30 días/);
   const routines = await scenario('rutinas');
   const routinePreview = ok(await api.post('/api/clients/' + routines.client.id + '/contracts/preview', { ...base, templateKey: 'rutinas', quantity: 4, rescheduleFrom: '07:00', rescheduleTo: '17:00' }), 200);
   assert.doesNotMatch(routinePreview.bodyText, /cancelaciones deben|feriados nacionales|mes siguiente|vigencia del paquete/i);

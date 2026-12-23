@@ -74,6 +74,12 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v388-contrato-de-paquete', version: 388, date: '22-12-2026', title: 'Contrato de paquete corregido',
+    items: [
+      { icon: '📝', title: 'El paquete se renueva solo', text: 'El contrato de paquete decía que la renovación era manual. Ahora dice lo que ocurre: se renueva automáticamente al cumplirse los días de su plan de facturación, y las sesiones no usadas vencen ese día.' }
+    ]
+  },
+  {
     id: '2026-12-22-v387-ayuda-reserva-de-horario', version: 387, date: '22-12-2026', title: 'Pausas y reserva de horario: guía y contrato',
     items: [
       { icon: '📖', title: 'Todo explicado, con ejemplo', text: 'En Ayuda tienes el tema «Pausas y reserva de horario»: cuándo usar cada una, los pasos, qué pasa si la persona vuelve antes y cuánto se cobra.', go: { label: 'Leer la guía', help: 'ausencias' } },
@@ -465,7 +471,7 @@ const helpTopics = [
       helpP('Una **tarifa** (o plan) es una plantilla de lo que vendes. Al asignársela a un cliente, se llena su precio, su cantidad de clases o rutinas y su modalidad.'),
       helpTable(['Tipo', 'Cómo funciona', 'Ejemplo'], [
         ['🗓️ Mensualidad', 'Se renueva cada mes en el día de corte. Incluye una cantidad de clases por mes.', 'Mensualidad 8 clases · $160'],
-        ['🎟️ Paquete de sesiones', 'Un número de clases para usar dentro de un plazo. Se renueva a mano.', 'Paquete 12 clases · $300'],
+        ['🎟️ Paquete de sesiones', 'Un número de clases para usar dentro de un plazo. Se renueva solo al cumplirse sus días.', 'Paquete 12 clases · $300'],
         ['☝️ Sesiones individuales', 'Clase suelta: se cobra cada vez.', 'Clase suelta · $30'],
         ['📲 Rutinas personalizadas', 'Mensualidad de rutinas: sin clases presenciales; cuenta rutinas por ciclo.', 'Rutinas mensuales 7 · $70']
       ]),
@@ -820,6 +826,7 @@ const helpTopics = [
         { q: '¿El contrato reemplaza a la factura?', a: 'No. Es un comprobante interno de servicios. Las facturas siguen su propio camino en «Facturación».' },
         { q: '¿Qué dice de las reprogramaciones?', a: 'Que se hacen de lunes a viernes en el horario que tú definiste (con tope a las 5 p. m.) y con 24 horas de aviso para cambios de disponibilidad.' },
         { q: '¿Qué dice si el cliente viaja o se ausenta?', a: 'En mensualidad y paquete, que puede reservar su horario pagando el 50 % o pausar sin cobro y soltarlo; también qué se cobra si vuelve antes y que lo ya pagado no se devuelve. Cómo hacerlo en la app está en «Pausas y reserva de horario».' },
+        { q: '¿Qué dice de la renovación del paquete?', a: 'Que se renueva automáticamente al cumplirse sus días, los mismos de su plan de facturación, y que las sesiones no usadas vencen. Quien no quiera renovar avisa con 5 días de anticipación.' },
         { q: 'Cambió una cláusula y ya había enviado un contrato.', a: 'El contrato enviado conserva el texto que el cliente leyó. Si aún no lo firma y quieres que lleve el nuevo, edítalo y envíalo otra vez. Si ya lo firmó, genera uno nuevo.' }
       ]),
       helpGo([{ label: 'Ir a Clientes', view: 'clients' }])

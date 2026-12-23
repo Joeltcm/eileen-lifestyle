@@ -14,7 +14,7 @@ test('la plantilla de rutinas explica el ciclo, el vencimiento, las repeticiones
   assert.match(texto, /Antes de cada corte Eileen recibe un aviso/);
   assert.equal(Number((await plantilla('rutinas.version')).trim()), 7, 'cambió la redacción: sube la versión');
   // las demás plantillas no cambian
-  for (const [nombre, version] of [['credito', 5], ['mensualidad', 7], ['paquete', 7]]) assert.equal(Number((await plantilla(`${nombre}.version`)).trim()), version, nombre);
+  for (const [nombre, version] of [['credito', 5], ['mensualidad', 7], ['paquete', 8]]) assert.equal(Number((await plantilla(`${nombre}.version`)).trim()), version, nombre);
   // no se cuelan precios ni cantidades fijas (README de plantillas)
   assert.doesNotMatch(texto, /\$\s?\d|\d+\s+rutinas\b/);
 });

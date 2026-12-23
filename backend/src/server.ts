@@ -2255,7 +2255,7 @@ function contractOption(plan: Record<string, any>, cutoffDay: number): ContractO
 async function contextoContratoInformativo(db: any, ownerId: string, row: Record<string, any>) {
   const today = fechaDeNegocioPanama();
   const concepts = await db`
-    SELECT bs.kind, bs.sessions_reference, bs.price, bs.payer_client_id, payer.full_name AS payer_name
+    SELECT bs.kind, bs.cycle_days, bs.sessions_reference, bs.price, bs.payer_client_id, payer.full_name AS payer_name
     FROM billing_subscriptions bs JOIN clients payer ON payer.id = bs.payer_client_id
     WHERE bs.owner_id = ${ownerId} AND bs.beneficiary_client_id = ${row.id}
       AND bs.starts_on <= ${today}::date AND (bs.ends_on IS NULL OR bs.ends_on >= ${today}::date)
@@ -2292,6 +2292,8 @@ async function contextoContratoInformativo(db: any, ownerId: string, row: Record
       rescheduleFrom, rescheduleTo, planName: (selfConcept ? 'Concepto vigente' : row.plan_name || fallbackOption?.planName) || 'Acuerdo personalizado'
     },
     options: paymentMode === 'no_anticipado' ? [] : options,
+    // Los días con que de verdad se renueva y se factura su paquete; sin concepto todavía, los de su tarifa.
+    packageCycleDays: Number(concepts.find(concept => concept.kind === 'package')?.cycle_days || row.validity_days || 35),
     billingConcept
   };
 }
@@ -2301,7 +2303,7 @@ function explicitOrDefault<T>(value: T | null | undefined, fallback: T | null): 
 }
 
 async function materialContrato(db: any, ownerId: string, clientId: string, input: z.infer<typeof contractDraftSchema>) {
-  const [row] = await db`SELECT c.*, p.name AS plan_name, p.price AS plan_catalog_price, p.sessions_included, p.service_type, p.routines_per_month,
+  const [row] = await db`SELECT c.*, p.name AS plan_name, p.price AS plan_catalog_price, p.sessions_included, p.validity_days, p.service_type, p.routines_per_month,
       s.legal_name, s.legal_id, s.legal_address, s.contract_city
     FROM clients c LEFT JOIN service_plans p ON p.id = c.plan_id LEFT JOIN account_settings s ON s.owner_id = c.owner_id
     WHERE c.id = ${clientId} AND c.owner_id = ${ownerId}`;
@@ -2361,8 +2363,7 @@ async function materialContrato(db: any, ownerId: string, clientId: string, inpu
     TERM_TEXT: contractTermText(key, fechaDmy(startsOn), input.commitmentMonths),
     RESCHEDULE_FROM: rescheduleFrom || '[pendiente: hora inicial]', RESCHEDULE_TO: rescheduleTo || '[pendiente: hora final]',
     CANCELLATION_NOTICE_HOURS, RESCHEDULE_CHANGE_NOTICE_HOURS, RESERVATION_PERCENT,
-    PACKAGE_VALIDITY_DAYS: DIAS_USO_PAQUETE,
-    PACKAGE_RENEWAL_DAYS: DIAS_RENOVACION_PAQUETE, TERMINATION_NOTICE_DAYS: CONTRACT_TERMINATION_NOTICE_DAYS,
+    PACKAGE_CYCLE_DAYS: context.packageCycleDays, TERMINATION_NOTICE_DAYS: CONTRACT_TERMINATION_NOTICE_DAYS,
     ACCEPTANCE_BLOCK: 'La firma manuscrita digital se conserva de forma privada junto con fecha, hora, método, dirección IP, agente del dispositivo y huella SHA-256 del PDF final como evidencia de aceptación.'
   };
   const terms = { templateKey: key, quantity: quantity || null, price: price || null, paymentMode,
@@ -2375,9 +2376,7 @@ async function materialContrato(db: any, ownerId: string, clientId: string, inpu
 // Vigencia: con 0 meses NO hay fecha límite pactada (termina cuando el cliente o Eileen lo acuerden); con meses, plazo fijo y luego renovación.
 function contractTermText(key: ContractTemplateKey, start: string, months: number) {
   const notice = CONTRACT_TERMINATION_NOTICE_DAYS;
-  if (key === 'paquete') return months > 0
-    ? `El servicio comienza el ${start} con un compromiso acordado de ${months} ${months === 1 ? 'mes' : 'meses'}. Para no renovar el paquete, el cliente informa con ${notice} días de anticipación a la renovación prevista; el paquete no genera una mensualidad automática.`
-    : `El servicio comienza el ${start}. No se ha pactado una fecha límite para este contrato: termina cuando el cliente o Eileen lo acuerden. Para no renovar el paquete, el cliente informa con ${notice} días de anticipación a la renovación prevista; el paquete no genera una mensualidad automática.`;
+  if (key === 'paquete') return `El servicio comienza el ${start}${months > 0 ? ` con un compromiso acordado de ${months} ${months === 1 ? 'mes' : 'meses'}. Al terminar ese plazo, el paquete se sigue renovando automáticamente` : '. No se ha pactado una fecha límite para este contrato: el paquete se renueva automáticamente'} hasta que cualquiera de las partes avise que no desea renovarlo, con al menos ${notice} días de anticipación a la renovación.`;
   return months > 0
     ? `El servicio comienza el ${start} y se contrata por ${months} ${months === 1 ? 'mes' : 'meses'}. Al terminar ese plazo se renueva automáticamente mes a mes, salvo aviso de terminación de cualquiera de las partes con al menos ${notice} días de anticipación al día de corte.`
     : `El servicio comienza el ${start}. No se ha pactado una fecha límite para este contrato: se renueva automáticamente cada mes y termina cuando el cliente o Eileen lo acuerden, mediante aviso a la otra parte con al menos ${notice} días de anticipación al día de corte.`;
@@ -3319,10 +3318,6 @@ app.post('/api/auth/access-link/:token', async (request, reply) => {
   const jwtToken = app.jwt.sign({ sub: resultado.id, email: resultado.email, role: resultado.role }, { expiresIn: sessionLifetime });
   return { user: { id: resultado.id, email: resultado.email, fullName: resultado.full_name, role: resultado.role }, token: jwtToken };
 });
-
-// Vigencia y renovación de un paquete de clases (6 y 4 semanas): solo las cita el texto de los contratos.
-const DIAS_USO_PAQUETE = 42;
-const DIAS_RENOVACION_PAQUETE = 28;
 
 const routineExerciseSchema = z.object({
   catalogId: z.string().max(80).optional(), name: z.string().min(1).max(120), english: z.string().max(120).optional(),

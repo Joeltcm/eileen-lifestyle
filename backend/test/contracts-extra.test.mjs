@@ -95,6 +95,6 @@ test('vigencia: con 0 meses NO hay fecha límite pactada; con meses, plazo fijo;
   const con = await pedir('mensualidad', 6);
   assert.match(con, /se contrata por 6 meses/); assert.match(con, /se renueva automáticamente mes a mes/); assert.doesNotMatch(con, /No se ha pactado una fecha límite/);
   assert.match(await pedir('mensualidad', 1), /por 1 mes\./, 'singular');
-  const paquete = await pedir('paquete', 0); assert.match(paquete, /No se ha pactado una fecha límite/); assert.match(paquete, /no genera una mensualidad automática/);
+  const paquete = await pedir('paquete', 0); assert.match(paquete, /No se ha pactado una fecha límite/); assert.match(paquete, /el paquete se renueva automáticamente hasta que cualquiera de las partes avise/); assert.doesNotMatch(paquete, /manual/);
   assert.match(await pedir('rutinas', 0), /No se ha pactado una fecha límite/);
 });
