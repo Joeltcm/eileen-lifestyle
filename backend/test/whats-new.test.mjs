@@ -71,8 +71,9 @@ test('WN3) en pantalla sale UNA vez con las novedades, se marca como vista, no r
     assert.ok(texto.indexOf('Tu firma en los contratos') < texto.indexOf('Cotizaciones para tus clientes'), 'lo más nuevo primero');
     await esperar(async () => (await api.get('/api/whats-new')).datos.seen === p.evaluar('whatsNewReleases[0].id'), { mensaje: 'marcada como vista' });
     // un botón de la novedad lleva a donde dice
+    const destino = p.evaluar('whatsNewReleases.flatMap(r => r.items).find(item => item.go).go.help');
     p.clic(p.q('[data-whatsnew-go]'));
-    await esperar(() => p.evaluar("helpState.topic === 'portal'"), { mensaje: 'abre el tema de ayuda' });
+    await esperar(() => p.evaluar(`helpState.topic === '${destino}'`), { mensaje: 'abre el tema de ayuda' });
     assert.equal(p.window.document.getElementById('modal').open, false, 'el aviso se cierra al seguir un enlace');
     assert.equal(p.errores.length, 0, `sin errores de JavaScript: ${p.errores.join(' | ')}`);
   } finally { await p.cerrar(); }

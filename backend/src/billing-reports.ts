@@ -62,9 +62,13 @@ export function contractPdf(input: {
     brandHeader(document, input.title, input.subtitle);
     input.body.split('\n').forEach(line => {
       ensureSpace(document, line ? 30 : 14, 'Contrato de servicios');
-      if (/^\d+\./.test(line)) document.font('Helvetica-Bold').fontSize(10).fillColor(colors.ink);
-      else document.font('Helvetica').fontSize(9).fillColor(colors.ink);
-      document.text(line || ' ', 42, document.y, { width: document.page.width - 84, lineGap: 3 });
+      // Cláusulas e incisos: título en negrita y texto normal del mismo tamaño, para que ninguna parezca letra chica.
+      const [, heading, rest] = /^((?:\d+\.|[a-z]\)) [^.]+\.) ?(.*)$/.exec(line) || [null, '', line];
+      const options = { width: document.page.width - 84, lineGap: 3 };
+      document.fontSize(10).fillColor(colors.ink);
+      if (heading) document.font('Helvetica-Bold').text(rest ? `${heading} ` : heading, 42, document.y, { ...options, continued: Boolean(rest) });
+      if (!heading) document.font('Helvetica').text(line || ' ', 42, document.y, options);
+      else if (rest) document.font('Helvetica').text(rest, options);
       document.y += line ? 5 : 2;
     });
     if (input.signatures) {

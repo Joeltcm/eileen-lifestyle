@@ -1,4 +1,4 @@
-const APP_VERSION = '386';
+const APP_VERSION = '387';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -4544,11 +4544,13 @@ function reanudarPausaDialog(client, pauseId) {
 // Dos formas de ausentarse: la pausa no cobra y suelta el horario; la reserva cobra un porcentaje y lo guarda.
 const etiquetaReserva = client => client.reserva ? `<p class="viaje-etiqueta">🔒 Horario reservado al ${client.reserva.percent} % · ${fechaCorta(client.reserva.startsOn)} → ${fechaCorta(client.reserva.endsOn)}${client.reserva.releasedOn ? ` · vuelve el ${fechaCorta(client.reserva.releasedOn)}` : ''}</p>` : '';
 function pausaOReservaDialog(client) {
-  if (client.serviceMode !== 'standard' || client.statusRaw !== 'active') { pausePackageDialog(client); return; }
+  // Un plan de rutinas no tiene horario que guardar: solo se pausa.
+  if (client.serviceType === 'rutinas' || client.serviceMode !== 'standard' || client.statusRaw !== 'active') { pausePackageDialog(client); return; }
   const box = document.createElement('div');
   box.innerHTML = `<p class="eyebrow">AUSENCIA</p><h2>${escapeHtml(client.name)}</h2>
     <button type="button" class="primary wide-button" id="elegir-reserva">Reservar su horario (50 %)</button><p class="section-note">Paga la mitad de lo suyo en los ciclos que elijas y su horario queda guardado.</p>
-    <button type="button" class="secondary wide-button" id="elegir-pausa">Pausar sin cobro</button><p class="section-note">No se le factura mientras dure la pausa y su horario queda libre para otras personas.</p>`;
+    <button type="button" class="secondary wide-button" id="elegir-pausa">Pausar sin cobro</button><p class="section-note">No se le factura mientras dure la pausa y su horario queda libre para otras personas.</p>
+    <button type="button" class="help-chip" data-help-topic="ausencias">ⓘ ¿Cuál elijo?</button>`;
   openModal(box, true);
   box.querySelector('#elegir-reserva').onclick = () => reservarHorarioDialog(client);
   box.querySelector('#elegir-pausa').onclick = () => pausePackageDialog(client);
@@ -4961,7 +4963,7 @@ function clientDetail(id) {
     box.querySelectorAll('#add-billing-subscription-detail, #edit-client-plan').forEach(node => node.remove());
     box.querySelector('h2').nextElementSibling.insertAdjacentHTML('beforeend', '<small class="nota-prueba">Activa su acceso y entra al portal para ver lo que ve un cliente. No cuenta en el Resumen ni en los reportes, no ocupa horarios y no te envía avisos. Al eliminarlo se borra todo, también su acceso.</small>');
   }
-  const pauseButton = document.createElement('button'); pauseButton.className = 'secondary wide-button'; pauseButton.textContent = client.pauseId ? 'Reanudar cliente' : client.reserva ? 'Horario reservado · volvió antes' : 'Pausar o reservar horario';
+  const pauseButton = document.createElement('button'); pauseButton.className = 'secondary wide-button'; pauseButton.textContent = client.pauseId ? 'Reanudar cliente' : client.reserva ? 'Horario reservado · volvió antes' : client.serviceType === 'rutinas' ? 'Pausar cliente' : 'Pausar o reservar horario';
   if (!esDemo) detailActions?.appendChild(pauseButton);
   pauseButton.onclick = () => (client.pauseId ? reanudarPausaDialog(client, client.pauseId) : client.reserva ? terminarReservaDialog(client) : pausaOReservaDialog(client));
   const action = id => box.querySelector(`#${id}`);

@@ -4,6 +4,7 @@
 import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import type { TransactionSql } from 'postgres';
 import { z } from 'zod';
+import { RESERVATION_PERCENT } from './contracts.js';
 import { sql } from './db.js';
 import { centavos, desdeCentavos } from './dinero.js';
 import { addDays, planBillingGeneration } from './billing-generator.js';
@@ -64,7 +65,7 @@ export async function registerScheduleReservationRoutes(app: FastifyInstance, re
 
   app.post('/api/clients/:id/schedule-reservation', { preHandler: requireStaff }, async (request, reply) => {
     const ownerId = (request.user as { sub: string }).sub; const clientId = clientParam(request);
-    const input = z.object({ startsOn: z.string().date(), cycles: z.number().int().min(1).max(MAX_CYCLES), percent: z.number().min(1).max(100).default(50),
+    const input = z.object({ startsOn: z.string().date(), cycles: z.number().int().min(1).max(MAX_CYCLES), percent: z.number().min(1).max(100).default(RESERVATION_PERCENT),
       reason: z.string().trim().max(300).optional() }).parse(request.body);
     const created = await sql.begin(async transaction => {
       const tx = transaction as unknown as Tx;

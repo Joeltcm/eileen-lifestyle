@@ -32,7 +32,7 @@ import { assertNoReservation, registerScheduleReservationRoutes } from './schedu
 import { lateCreditClasses, lateCreditText } from './credit-late.js';
 import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, getBatch, listBatches, reverseBatch, type ImportManifest } from './billing-import.js';
 import { exercisesHash, sameExerciseSet, routineSummaryText, type RoutineExerciseForSummary } from './routine-utils.js';
-import { CANCELLATION_NOTICE_HOURS, CONTRACT_TERMINATION_NOTICE_DAYS, RESCHEDULE_CHANGE_NOTICE_HOURS, RESCHEDULE_LATEST_END, contractTimestamp, contractTemplateVersion, normalizeContractName, renderContractTemplate, type ContractTemplateKey } from './contracts.js';
+import { RESERVATION_PERCENT, CANCELLATION_NOTICE_HOURS, CONTRACT_TERMINATION_NOTICE_DAYS, RESCHEDULE_CHANGE_NOTICE_HOURS, RESCHEDULE_LATEST_END, contractTimestamp, contractTemplateVersion, normalizeContractName, renderContractTemplate, type ContractTemplateKey } from './contracts.js';
 import { validateSignaturePng, type SignatureStroke } from './contract-signatures.js';
 import { routineCutoffPeriodOffset, routineCycle, routineDefaultDueOn } from './routine-cycle.js';
 import { routineCycleReport } from './routine-cycle-report.js';
@@ -2360,7 +2360,7 @@ async function materialContrato(db: any, ownerId: string, clientId: string, inpu
     START_DATE: fechaDmy(startsOn), STARTS_ON: startsOn, COMMITMENT_MONTHS: input.commitmentMonths,
     TERM_TEXT: contractTermText(key, fechaDmy(startsOn), input.commitmentMonths),
     RESCHEDULE_FROM: rescheduleFrom || '[pendiente: hora inicial]', RESCHEDULE_TO: rescheduleTo || '[pendiente: hora final]',
-    CANCELLATION_NOTICE_HOURS, RESCHEDULE_CHANGE_NOTICE_HOURS,
+    CANCELLATION_NOTICE_HOURS, RESCHEDULE_CHANGE_NOTICE_HOURS, RESERVATION_PERCENT,
     PACKAGE_VALIDITY_DAYS: DIAS_USO_PAQUETE,
     PACKAGE_RENEWAL_DAYS: DIAS_RENOVACION_PAQUETE, TERMINATION_NOTICE_DAYS: CONTRACT_TERMINATION_NOTICE_DAYS,
     ACCEPTANCE_BLOCK: 'La firma manuscrita digital se conserva de forma privada junto con fecha, hora, método, dirección IP, agente del dispositivo y huella SHA-256 del PDF final como evidencia de aceptación.'

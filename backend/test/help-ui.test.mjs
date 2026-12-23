@@ -25,8 +25,8 @@ test('HU1) los temas están completos: ids únicos, categorías válidas, bloque
   try {
     await lista(p);
     const temas = JSON.parse(p.evaluar('JSON.stringify({ topics: helpTopics, cats: helpCategories })'));
-    assert.equal(temas.topics.length, 17);
-    assert.equal(new Set(temas.topics.map(t => t.id)).size, 17, 'ids únicos');
+    assert.equal(temas.topics.length, 18);
+    assert.equal(new Set(temas.topics.map(t => t.id)).size, 18, 'ids únicos');
     const cats = new Set(temas.cats.map(c => c.id));
     const vistas = new Set(p.qa('.nav-link[data-view]').map(a => a.dataset.view));
     const acciones = readFileSync(fileURLToPath(new URL('app.js', raiz)), 'utf8');
@@ -71,6 +71,20 @@ test('HU2) la ayuda abre desde el menú, busca sin tildes, navega entre temas y 
     p.clic(p.q('[data-help-back]'));
     await esperar(() => p.q('#help-root #help-search'), { mensaje: 'de vuelta a la portada' });
     assert.equal(p.evaluar('helpState.topic'), null);
+  } finally { await p.cerrar(); }
+});
+
+test('HU2b) al ausentar a alguien, «¿Cuál elijo?» abre la guía de pausas y reserva de horario', async () => {
+  const p = await abrirPantalla({ baseApi: servidor.base, token: tokenStaff, ancho: 375 });
+  try {
+    await lista(p);
+    p.evaluar("pausaOReservaDialog({ id: 'x', name: 'Ana Prueba', serviceMode: 'standard', statusRaw: 'active' })");
+    p.evaluar("pausaOReservaDialog({ id: 'x', name: 'Rosa Rutinas', serviceType: 'rutinas', serviceMode: 'standard', statusRaw: 'active' })");
+    assert.ok(p.q('#pause-package-form') && !p.q('#elegir-reserva'), 'un plan de rutinas no tiene horario que reservar');
+    p.evaluar("pausaOReservaDialog({ id: 'x', name: 'Ana Prueba', serviceMode: 'standard', statusRaw: 'active' })");
+    p.clic(p.q('#modal-content [data-help-topic="ausencias"]'));
+    await esperar(() => p.q('#help-root .help-article'), { mensaje: 'guía de ausencias' });
+    assert.equal(p.evaluar('helpState.topic'), 'ausencias'); assert.equal(p.evaluar('modal.open'), false);
   } finally { await p.cerrar(); }
 });
 

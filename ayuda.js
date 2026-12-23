@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v387-ayuda-reserva-de-horario', version: 387, date: '22-12-2026', title: 'Pausas y reserva de horario: guía y contrato',
+    items: [
+      { icon: '📖', title: 'Todo explicado, con ejemplo', text: 'En Ayuda tienes el tema «Pausas y reserva de horario»: cuándo usar cada una, los pasos, qué pasa si la persona vuelve antes y cuánto se cobra.', go: { label: 'Leer la guía', help: 'ausencias' } },
+      { icon: '📝', title: 'También en los contratos', text: 'Los contratos nuevos de mensualidad y paquete incluyen la reserva al 50 %, la pausa sin cobro y qué pasa si la persona regresa antes. El de crédito incluye la pausa. Los que ya enviaste no cambian: edítalos y envíalos otra vez para que lleven el texto nuevo.' }
+    ]
+  },
+  {
     id: '2026-12-22-v386-reserva-de-horario', version: 386, date: '22-12-2026', title: 'Reserva de horario al 50 %',
     items: [
       { icon: '🔒', title: 'Guarda el horario de quien viaja', text: 'En su expediente toca «Pausar o reservar horario» y elige los ciclos. Su parte de la factura sale sola al 50 % y su horario no se le ofrece a nadie más. En una familia, lo de los demás no cambia.' },
@@ -439,7 +446,7 @@ const helpTopics = [
         { text: 'El progreso y la asistencia siguen siendo de cada uno; solo el cobro y el saldo van a nombre del pagador.' }
       ]),
       helpSteps('Cuando alguien viaja', [
-        { text: 'En su expediente registra el **viaje** con fechas. Viajar no pausa su plan ni su cobro. Si falta ciclos completos, usa «Pausar o reservar horario»: la **reserva** cobra el 50 % y guarda su horario; la **pausa** no cobra y lo deja libre.' },
+        { text: 'En su expediente registra el **viaje** con fechas. Viajar no pausa su plan ni su cobro. Si va a faltar ciclos completos, mira la guía «Pausas y reserva de horario».' },
         { text: 'Prepárale una **rutina por enlace** para que entrene donde esté. Si la confirma el día de su clase, esa clase cuenta como dada.' }
       ]),
       helpNote('Los detalles de qué pasa con las clases durante un viaje están en la guía «ⓘ Cómo funcionan las cancelaciones», dentro de «Agenda».'),
@@ -514,6 +521,64 @@ const helpTopics = [
         { q: '¿Qué hago con una clase que se me olvidó marcar?', a: 'Ábrela en la agenda y márcala. Hasta que lo hagas aparece como pendiente y la campanita te lo recuerda.' }
       ]),
       helpGo([{ label: '+ Agendar sesión', action: 'new-session' }, { label: 'Ir a Agenda', view: 'calendar' }, { label: 'Guía de cancelaciones', action: 'cancel-guide' }])
+    ]
+  },
+  {
+    id: 'ausencias', category: 'dia', icon: '🔒', title: 'Pausas y reserva de horario', summary: 'Qué hacer cuando alguien se ausenta: guardarle el horario al 50 % o pausarlo sin cobro.',
+    tags: 'pausa pausar reserva reservar horario viaje vacaciones ausencia 50 mitad volvio antes regreso reactivar reanudar familia prorrateo',
+    blocks: [
+      helpP('Cuando alguien se va por un tiempo tienes dos caminos. La diferencia es sencilla: **si paga la mitad, su horario se guarda; si no paga, su horario queda libre**.'),
+      helpTable(['', '🔒 Reservar horario', '⏸️ Pausar sin cobro'], [
+        ['Qué paga', 'El 50 % de lo suyo en cada ciclo reservado.', 'Nada: los ciclos que empiezan durante la pausa no se facturan.'],
+        ['Su horario', 'Queda guardado. No sale como hora libre.', 'Queda libre para otra persona.'],
+        ['Cuándo empieza', 'En un día de corte. Puedes dejarla lista antes del viaje.', 'Hoy o una fecha pasada, nunca futura.'],
+        ['Cuándo termina', 'Sola, en el corte que elegiste.', 'Cuando tocas «Reanudar cliente».'],
+        ['Su estado', 'Sigue Activo.', 'Pasa a En pausa.']
+      ]),
+      helpSteps('Reservar el horario al 50 %', [
+        { text: 'Abre el expediente de la persona que se ausenta (en una familia, el de ella, no el de quien paga) y toca «Pausar o reservar horario».' },
+        { text: 'Elige «Reservar su horario (50 %)».' },
+        { text: 'En «Desde el corte del» elige cuándo empieza y en «Cuántos ciclos», de 1 a 3. Un ciclo va de un corte al siguiente.' },
+        { text: 'Revisa el resumen: te dice cuánto pagará en vez de cuánto, y en la factura de quién sale. Si acordaron otro porcentaje, cámbialo en «Paga (%)».' },
+        { text: 'Si aún no lo han hablado, toca «Proponérselo por WhatsApp»: abre el mensaje ya escrito con fechas y monto. Eso solo propone; todavía no reserva nada.' },
+        { text: 'Cuando acepte, toca «Reservar horario». No tienes que hacer nada más: la factura sale sola en su corte.' }
+      ]),
+      helpP('En la agenda sus clases de esas fechas dicen «Horario reservado». No tienes que marcarlas ni cancelarlas, y no bajan su cumplimiento.'),
+      helpSteps('Si vuelve antes de lo previsto', [
+        { text: 'En su expediente toca «Horario reservado · volvió antes».' },
+        { text: 'En «Vuelve el» pon el día en que regresa (puede ser una fecha que aún no llega) y toca «Guardar regreso».' },
+        { text: 'Desde ese día sus clases vuelven a la normalidad. Marca las que tome, como siempre.' },
+        { text: 'Cada clase que tome se cobra **solo por la mitad que falta**, porque la reserva ya pagó la otra mitad. Se suma sola a su siguiente factura.' }
+      ]),
+      helpP('**Ejemplo:** alguien con una mensualidad de $320 por 8 clases, que reserva un mes.'),
+      helpTable(['Concepto', 'Cuánto'], [
+        ['Factura del mes reservado', '$160 (la mitad de $320)'],
+        ['Valor normal de una clase', '$40 ($320 ÷ 8)'],
+        ['Cada clase que tome si vuelve antes', '$20 (la mitad que falta)'],
+        ['Si toma 3 clases', '$60 más en la siguiente factura, junto a su mensualidad normal de $320']
+      ]),
+      helpTip('Entre la reserva y las clases que tome nunca pagará por ese ciclo más que su mensualidad completa.'),
+      helpSteps('Pausar sin cobro', [
+        { text: 'En su expediente toca «Pausar o reservar horario» y elige «Pausar sin cobro».' },
+        { text: 'Pon la fecha inicial y, si la sabes, la fecha prevista de regreso.' },
+        { text: 'Cuando vuelva, toca «Reanudar cliente» y pon la fecha en que volvió. Su día de corte no cambia.' },
+        { text: 'Si vuelve antes de su siguiente corte, las clases que tome en esos días se cobran aparte, a su precio normal por clase, en la siguiente factura.' }
+      ]),
+      helpWarn('No pongas «En pausa» a quien pagó por reservar: la pausa suelta su horario. Si tiene una reserva, la app no te deja pausarlo hasta que la termines.'),
+      helpFaq([
+        { q: 'Es parte de una familia. ¿A todos les baja la mitad?', a: 'No. Solo baja la parte de quien se ausenta; lo de los demás sale igual, en la misma factura. Si viajan varios, haz una reserva en el expediente de cada uno.' },
+        { q: 'Ya pagó este mes y se va mañana.', a: 'Lo ya facturado no cambia. La reserva empieza en su próximo corte.' },
+        { q: '¿De qué ciclo es la clase del mismo día de corte?', a: 'Del ciclo que termina ese día. Si su corte es el 28, la clase del 28 todavía es del ciclo anterior y la reserva se nota desde el 29.' },
+        { q: 'Al final no viaja. ¿Cómo quito la reserva?', a: 'Si la reserva aún no empieza, toca «Horario reservado · volvió antes» y pon la fecha de hoy: se quita y vuelve a su precio normal.' },
+        { q: 'Reservó dos ciclos y vuelve en el primero.', a: 'Guarda la fecha de regreso. El primer ciclo se queda al 50 % y el segundo, si todavía no se ha facturado, sale a su precio completo.' },
+        { q: 'Marqué tarde una clase que tomó durante la reserva.', a: 'No se pierde: si la factura ya había salido, la clase se suma a la siguiente.' },
+        { q: '¿Puedo reservarle el horario a alguien a crédito?', a: 'No. A crédito solo se pagan las clases que se toman, así que no hay una mensualidad de la cual cobrar la mitad.' },
+        { q: '¿Y a un cliente de solo rutinas?', a: 'No tiene un horario que guardar, así que en su expediente solo aparece «Pausar cliente».' },
+        { q: '¿Esto está en el contrato?', a: 'Sí. Los contratos de mensualidad y de paquete explican la reserva al 50 %, la pausa y qué se cobra si vuelve antes. El de crédito explica la pausa.' },
+        { q: '¿Y si además registro el viaje?', a: 'Puedes hacerlo: el viaje te sirve para prepararle una rutina. No cambia lo que paga; eso lo hace la reserva.' },
+        { q: '¿Dónde veo quién tiene reserva?', a: 'En su tarjeta de «Clientes» sale una etiqueta azul con las fechas. En «Facturación» → «Próximas» ves la factura con la línea **Reserva de horario (50 %)**.' }
+      ]),
+      helpGo([{ label: 'Ir a Clientes', view: 'clients' }, { label: 'Ver cobros y facturación', topic: 'facturacion' }])
     ]
   },
   {
@@ -654,7 +719,7 @@ const helpTopics = [
       helpTable(['Tipo de factura', 'Cuándo se usa'], [
         ['Mensualidad', 'Cobro mensual anticipado: se paga al inicio del ciclo. La primera factura se crea a mano (el sistema necesita una referencia). A partir de la segunda, se emiten automáticamente el mismo día del corte configurado en el expediente y vencen al día siguiente. Si cambias el día de corte, el sistema salta al nuevo corte sin generar un ciclo intermedio de pocos días.'],
         ['A crédito', 'Cobro posterior: el cliente entrena durante el ciclo y paga al final, solo por las clases realmente impartidas (más las cancelaciones marcadas como cobrables). La factura se emite automáticamente el último día del ciclo a partir de las 21:00, cuando ya están marcadas las clases del día. La primera también se crea a mano.'],
-        ['Paquete', 'Un paquete de clases con su vigencia en días (por defecto 35 días). Es anticipado: se cobra al inicio. La primera factura se crea a mano; las siguientes se emiten automáticamente al cumplirse los días del paquete. Si hay una pausa, el ciclo se extiende por los días congelados.'],
+        ['Paquete', 'Un paquete de clases con su vigencia en días (por defecto 35 días). Es anticipado: se cobra al inicio. La primera factura se crea a mano; las siguientes se emiten automáticamente al cumplirse los días del paquete. Una pausa no mueve su corte.'],
         ['Clase suelta', 'Una clase cobrada una sola vez. Siempre se crea a mano; no genera ciclo ni se repite.'],
         ['Rutina suelta', 'Rutinas vendidas con su ventana de fechas. Se crea a mano; no genera ciclo ni se repite.'],
         ['Manual', 'Cualquier otro cobro puntual. Se crea a mano.']
@@ -753,7 +818,9 @@ const helpTopics = [
       helpNote('Tus datos legales (nombre, identificación, domicilio y firma) se escriben una vez en «Ajustes de la cuenta». El texto de las cláusulas está pendiente de revisión jurídica: es una plantilla de trabajo.'),
       helpFaq([
         { q: '¿El contrato reemplaza a la factura?', a: 'No. Es un comprobante interno de servicios. Las facturas siguen su propio camino en «Facturación».' },
-        { q: '¿Qué dice de las reprogramaciones?', a: 'Que se hacen de lunes a viernes en el horario que tú definiste (con tope a las 5 p. m.) y con 24 horas de aviso para cambios de disponibilidad.' }
+        { q: '¿Qué dice de las reprogramaciones?', a: 'Que se hacen de lunes a viernes en el horario que tú definiste (con tope a las 5 p. m.) y con 24 horas de aviso para cambios de disponibilidad.' },
+        { q: '¿Qué dice si el cliente viaja o se ausenta?', a: 'En mensualidad y paquete, que puede reservar su horario pagando el 50 % o pausar sin cobro y soltarlo; también qué se cobra si vuelve antes y que lo ya pagado no se devuelve. Cómo hacerlo en la app está en «Pausas y reserva de horario».' },
+        { q: 'Cambió una cláusula y ya había enviado un contrato.', a: 'El contrato enviado conserva el texto que el cliente leyó. Si aún no lo firma y quieres que lleve el nuevo, edítalo y envíalo otra vez. Si ya lo firmó, genera uno nuevo.' }
       ]),
       helpGo([{ label: 'Ir a Clientes', view: 'clients' }])
     ]
@@ -824,7 +891,7 @@ const helpTopics = [
         { q: 'El cliente no ve su rutina en el portal.', a: 'Las causas habituales: ya pasó su fecha límite, todavía no llega su “Disponible desde”, su ciclo ya cerró (si tiene plan de rutinas) o la rutina quedó sin asignar. Ábrela en «Rutinas» y revisa a quién y con qué fechas está asignada.' },
         { q: 'Anulé una factura y apareció otra igual.', a: 'Es lo esperado en las facturas automáticas: el sistema vuelve a emitir la del ciclo con lo vigente. Si necesitas otro importe, corrige el monto en el plan de facturación o crea una factura manual.' },
         { q: 'Quiero cobrarle distinto un mes.', a: 'Crea la factura a mano para ese ciclo, o usa «Cambiar monto» con la fecha desde la que rige el precio nuevo.' },
-        { q: 'Un cliente se pausa o se va unos meses.', a: 'Ponlo «En pausa» (o Inactivo) en «Editar contacto». Se conservan su historial y su saldo; solo dejan de generarse facturas nuevas.' },
+        { q: 'Un cliente se pausa o se va unos meses.', a: 'En su expediente toca «Pausar o reservar horario»: puedes guardarle el horario al 50 % o pausarlo sin cobro. Los pasos están en la guía «Pausas y reserva de horario». Si no sabes si volverá, ponlo Inactivo en «Editar contacto»; su historial se conserva.' },
         { q: 'El cliente olvidó su contraseña.', a: 'En su expediente usa «Enviar enlace de acceso» o «Poner contraseña a mano».' },
         { q: 'Una rutina me pidió confirmar una repetición.', a: 'Es el aviso de que se la enviaste hace menos de 30 días. Confirma si fue a propósito.' },
         { q: 'Me equivoqué al crear un cliente.', a: 'Si es un duplicado o un error, usa «Eliminar cliente» en su expediente. Si es alguien real que dejó de venir, mejor ponlo Inactivo.' }
@@ -847,6 +914,8 @@ const helpTopics = [
         ['Plan de facturación', 'Lo que se le cobra a cada persona, cuánto y desde cuándo.'],
         ['Pagador / beneficiario', 'Quien paga la factura y las personas a las que corresponde cada línea (familias).'],
         ['Anticipado / a crédito', 'Pagar al inicio del ciclo, o entrenar y pagar al final por lo dado.'],
+        ['Reserva de horario', 'Pagar un porcentaje (normalmente el 50 %) durante una ausencia para conservar el horario.'],
+        ['Pausa', 'Dejar de cobrar a alguien por un tiempo. Su horario queda libre.'],
         ['Saldo de clases', 'Las clases que le quedan a un cliente de su mensualidad o paquete.'],
         ['Factura de referencia', 'La última factura de un cliente: desde ella el sistema calcula el siguiente ciclo.'],
         ['Bono (rutinas sueltas)', 'Una venta de 1 o varias rutinas con una ventana de fechas.'],

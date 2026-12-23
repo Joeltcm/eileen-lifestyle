@@ -8,6 +8,8 @@ export type ContractTemplateKey = typeof contractTemplateKeys[number];
 export const CONTRACT_TERMINATION_NOTICE_DAYS = 5;
 export const CANCELLATION_NOTICE_HOURS = 24;
 export const RESCHEDULE_CHANGE_NOTICE_HOURS = 24;
+// Lo que paga quien reserva su horario (Joel, 22-12-2026). Es también el valor inicial de la reserva en el expediente.
+export const RESERVATION_PERCENT = 50;
 export const RESCHEDULE_LATEST_END = '17:00';
 
 const templateNames: Record<ContractTemplateKey, string> = {

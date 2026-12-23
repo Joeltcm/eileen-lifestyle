@@ -53,6 +53,21 @@ test('los contratos no llevan cláusula de feriados (Joel la omitió) ni ningún
   assert.ok(!(preview.warnings || []).some(w => /feriado/i.test(w)), 'sin avisos de feriados');
 });
 
+test('ausencias: mensualidad y paquete explican la reserva al 50 % y la pausa sin mover el corte; crédito solo la pausa; rutinas nada', async () => {
+  const s = await escenario(); const base = { quantity: 8, price: 200, rescheduleFrom: '08:00', rescheduleTo: '12:00' };
+  const mensual = ok(await api.post(`/api/clients/${s.client.id}/contracts/preview`, { ...base, templateKey: 'mensualidad' }), 200).bodyText;
+  const clausula = mensual.split(/\n(?=\d+\. )/).find(parte => parte.startsWith('6. Ausencias'));
+  assert.match(clausula, /paga el 50 % de su mensualidad/); assert.match(clausula, /se cobra por la parte de su precio que la reserva no cubrió/); assert.match(clausula, /no superará su mensualidad/);
+  assert.match(clausula, /La pausa no cambia el día de corte/); assert.match(clausula, /solo a la parte de quien se ausenta/);
+  const { readContractTemplate } = await import('../dist/contracts.js');
+  for (const key of ['mensualidad', 'paquete', 'credito', 'rutinas']) {
+    const texto = readContractTemplate(key); const numeros = [...texto.matchAll(/^(\d+)\. /gm)].map(m => Number(m[1]));
+    assert.deepEqual(numeros, numeros.map((_, i) => i + 1), `${key}: cláusulas numeradas en orden`);
+    assert.doesNotMatch(texto, /desplaza el corte| de el /, `${key}: la pausa no mueve el corte`);
+    assert.equal(/Reserva de horario\./.test(texto), ['mensualidad', 'paquete'].includes(key), key); assert.equal(/pausa/i.test(texto), key !== 'rutinas', key);
+  }
+});
+
 test('un contrato por TIPO DE CLIENTE: a crédito -> contrato de crédito; anticipado -> mensualidad anticipada; nunca mezclados', async () => {
   // Cliente a crédito.
   const cred = ok(await api.post('/api/clients', { fullName: 'Julio Credito', email: 'julio.credito@prueba.test', cutoffDay: Number(today().slice(-2)), idDocument: 'PASAPORTE-CRED', paymentMode: 'no_anticipado', creditSessionPrice: 25 }));
