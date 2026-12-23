@@ -1239,3 +1239,5 @@ code{background:#f4ecf0;border-radius:6px;padding:1px 6px;font:12px 'DM Mono'}
 #csv-result td small{display:block;margin-top:3px}
 .mini-data-boton{width:100%;border:0;border-top:1px solid var(--line);padding:11px 0 0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}.mini-data-boton>span>*{display:block}.mini-data-boton em{margin-left:auto;align-self:center;color:#8c5870;font-size:12px;font-style:normal;font-weight:600}
 .reserva-whatsapp{display:flex;align-items:center;justify-content:center;text-decoration:none;min-height:44px;margin-top:12px}.reserva-whatsapp[hidden]{display:none}
+/* Safari da a las fechas un ancho propio: sin esto se enciman cuando van dos en una fila. */
+.form-row>label{min-width:0}input[type="date"]{min-width:0;max-width:100%;-webkit-appearance:none;appearance:none}

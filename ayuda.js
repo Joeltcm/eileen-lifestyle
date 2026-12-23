@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-22-v389-rutina-sin-perdida', version: 389, date: '22-12-2026', title: 'La rutina a medias ya no se pierde',
+    items: [
+      { icon: '🛟', title: 'Se guarda un borrador sola', text: 'Mientras armas una rutina, también la que propone la IA, queda un borrador en ese teléfono o computadora por 7 días. Si la ventana se cierra o la app se recarga, vuelve a abrir la rutina y elige «Continuar».' },
+      { icon: '✋', title: 'Pregunta antes de cerrar', text: 'Si cierras el editor con cambios sin guardar, la app te pregunta si quieres «Seguir editando» o «Descartar y cerrar». Y ya no se actualiza sola mientras tienes una ventana abierta.' }
+    ]
+  },
+  {
     id: '2026-12-22-v388-contrato-de-paquete', version: 388, date: '22-12-2026', title: 'Contrato de paquete corregido',
     items: [
       { icon: '📝', title: 'El paquete se renueva solo', text: 'El contrato de paquete decía que la renovación era manual. Ahora dice lo que ocurre: se renueva automáticamente al cumplirse los días de su plan de facturación, y las sesiones no usadas vencen ese día.' }

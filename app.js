@@ -1,4 +1,4 @@
-const APP_VERSION = '388';
+const APP_VERSION = '389';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -1145,7 +1145,53 @@ async function loadAttendanceReport() {
 }
 function renderAll() { renderDashboard(); renderClients(); renderGoogleCalendar(); renderCalendar(); renderRoutines(); renderPlans(); renderAttendanceReport(); if (document.getElementById('billing')?.classList.contains('active') && document.querySelector('#billing .subtab.active')?.dataset.subtab === 'facturas-nuevo') newBillingInvoices(); }
 const modal = document.getElementById('modal');
-function openModal(content, wide = false) { modal.classList.toggle('modal-wide', wide); document.getElementById('modal-content').replaceChildren(content); if (!modal.open) modal.showModal(); }
+// Protección del trabajo a medias: una ventana puede declarar { hayCambios, guardar, descartar } y entonces la × y Escape (el gesto «atrás» en Android) preguntan antes de cerrar.
+let protegidoDelModal = null;
+function openModal(content, wide = false) { protegidoDelModal = null; modal.classList.toggle('modal-wide', wide); document.getElementById('modal-content').replaceChildren(content); if (!modal.open) modal.showModal(); }
+
+function preguntar({ etiqueta, titulo, texto, si, no }) {
+  return new Promise(resolve => {
+    const dialogo = document.createElement('dialog'); dialogo.className = 'routine-repeat-host'; let respuesta = false;
+    dialogo.innerHTML = `<div class="routine-repeat-dialog"><p class="eyebrow">${escapeHtml(etiqueta)}</p><h2>${escapeHtml(titulo)}</h2><p>${escapeHtml(texto)}</p><div class="routine-repeat-actions"><button type="button" class="secondary" data-pregunta-si>${escapeHtml(si)}</button><button type="button" class="primary" data-pregunta-no autofocus>${escapeHtml(no)}</button></div></div>`;
+    document.body.append(dialogo);
+    // Cerrarla de cualquier otra forma equivale a la opción que no borra nada.
+    dialogo.addEventListener('close', () => { dialogo.remove(); resolve(respuesta); });
+    dialogo.querySelector('[data-pregunta-no]').onclick = () => dialogo.close();
+    dialogo.querySelector('[data-pregunta-si]').onclick = () => { respuesta = true; dialogo.close(); };
+    dialogo.showModal();
+  });
+}
+let preguntandoCierre = false;
+async function cerrarModalConCuidado() {
+  const protegido = protegidoDelModal;
+  if (!protegido?.hayCambios()) { modal.close(); return; }
+  if (preguntandoCierre) return;
+  preguntandoCierre = true;
+  const descartar = await preguntar({ etiqueta: 'CAMBIOS SIN GUARDAR', titulo: '¿Cerrar sin guardar la rutina?', texto: 'Todavía no la has guardado. Si la descartas, se pierde lo que armaste.', si: 'Descartar y cerrar', no: 'Seguir editando' });
+  preguntandoCierre = false;
+  if (descartar && protegidoDelModal === protegido) { protegido.descartar(); modal.close(); }
+}
+modal.addEventListener('cancel', event => {
+  if (event.target !== modal || !event.cancelable || !protegidoDelModal?.hayCambios()) return;
+  event.preventDefault(); void cerrarModalConCuidado();
+});
+// Chrome a veces fuerza el cierre sin dejar cancelarlo (Escape o «atrás» repetidos): la ventana se reabre con su contenido y pregunta. 'close' llega tarde, cuando otra ventana puede estar ya abierta.
+modal.addEventListener('close', event => {
+  if (event.target !== modal || modal.open) return;
+  if (!protegidoDelModal?.hayCambios()) { protegidoDelModal = null; return; }
+  protegidoDelModal.guardar(); modal.showModal(); void cerrarModalConCuidado();
+});
+
+// Borradores de rutina en este dispositivo: sobreviven a que se recargue la página o a que el teléfono cierre la app. Uno por usuaria y por rutina, clase o viaje.
+const prefijoBorrador = 'eileen-borrador-rutina:';
+const borradoresDeRutina = {
+  leer(clave) {
+    try { const guardado = JSON.parse(localStorage.getItem(prefijoBorrador + clave) || 'null'); return guardado && Date.now() - guardado.guardadoEn < 7 * 86_400_000 && Array.isArray(guardado.ejercicios) ? guardado : null; } catch { return null; }
+  },
+  guardar(clave, estado) { try { localStorage.setItem(prefijoBorrador + clave, JSON.stringify({ ...estado, guardadoEn: Date.now() })); } catch { /* sin espacio: se sigue sin borrador */ } },
+  borrar(clave) { try { localStorage.removeItem(prefijoBorrador + clave); } catch { /* sin almacenamiento */ } },
+  borrarTodos() { try { Object.keys(localStorage).filter(clave => clave.startsWith(prefijoBorrador)).forEach(clave => localStorage.removeItem(clave)); } catch { /* sin almacenamiento */ } }
+};
 
 function signatureCanvasPng(canvas) {
   const source = canvas.getContext('2d'); const width = canvas.width; const height = canvas.height;
@@ -2903,18 +2949,22 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
   // Rutinas sueltas: si el cliente tiene ventas vigentes, la rutina puede asignarse "con cargo" a una de ellas y toma su ventana.
   const presetBono = routineEditorPreset; routineEditorPreset = null;
   const volverA = presetBono?.volverA || propuesta?.volverA || null;
+  let cargarBonos = null;
   if (!editing) {
     document.getElementById('routine-cycle-fields')?.insertAdjacentHTML('afterend', '<label id="routine-entitlement-wrap" hidden>Con cargo a rutinas sueltas<select name="entitlementId" id="routine-entitlement"></select><small id="routine-entitlement-help"></small></label>');
     const bonoWrap = document.getElementById('routine-entitlement-wrap'); const bonoSelect = document.getElementById('routine-entitlement'); const bonoHelp = document.getElementById('routine-entitlement-help');
-    let bonos = [];
+    let bonos = []; let turnoBonos = 0;
     const aplicarBono = () => {
       const bono = bonos.find(item => item.id === bonoSelect.value);
       bonoHelp.textContent = bono ? `Disponible del ${fechaCorta(bono.availableFrom)} al ${fechaCorta(bono.availableUntil)}. La rutina empieza cuando abre la ventana y vale hasta su último día. Quedan ${bono.remaining} de ${bono.quantity} por enviar.` : 'Sin cargo a una venta suelta: se usa la fecha que pongas arriba.';
       if (bono) { const hoyClave = dateKey(new Date()); document.getElementById('routine-starts').value = bono.availableFrom > hoyClave ? bono.availableFrom : hoyClave; document.getElementById('routine-due').value = bono.availableUntil; }
     };
-    const cargarBonos = async preseleccion => {
+    cargarBonos = async preseleccion => {
+      const turno = ++turnoBonos; let recibidos = [];
       bonos = []; bonoSelect.replaceChildren(new Option('Sin cargo a una venta suelta', ''));
-      if (clientSelect.value) { try { bonos = (await api(`/api/clients/${encodeURIComponent(clientSelect.value)}/routine-entitlements`)).filter(item => ['active', 'upcoming'].includes(item.status)); } catch { bonos = []; } }
+      if (clientSelect.value) { try { recibidos = (await api(`/api/clients/${encodeURIComponent(clientSelect.value)}/routine-entitlements`)).filter(item => ['active', 'upcoming'].includes(item.status)); } catch { recibidos = []; } }
+      if (turno !== turnoBonos) return; // se eligió otro cliente mientras respondía
+      bonos = recibidos;
       bonos.forEach(item => bonoSelect.add(new Option(`${item.quantity} suelta${item.quantity === 1 ? '' : 's'} · ${fechaCorta(item.availableFrom)} al ${fechaCorta(item.availableUntil)} · quedan ${item.remaining}`, item.id)));
       bonoWrap.hidden = !bonos.length;
       if (preseleccion && bonos.some(item => item.id === preseleccion)) { bonoSelect.value = preseleccion; aplicarBono(); }
@@ -2995,12 +3045,14 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
         forTravel: Boolean(contextoPropuesta.enlaceViajeId),
         durationMinutes: contextoPropuesta.ofertaDuracion || (contextoPropuesta.enlaceViajeId ? 40 : undefined)
       } });
-      modal.close();
+      // La propuesta reemplaza lo que había, sin cerrar la ventana: cerrarla y abrirla dejaba el foco en la ×.
+      terminarBorrador();
       // Se pasa como argumento y no por un evento en window: cada apertura
       // del formulario registraba un escucha que sólo se retiraba al
       // dispararse, así que los de las veces anteriores seguían vivos y la
       // nota de la propuesta salía repetida una vez por cada uno.
       newRoutine(null, false, { ...generada, ...contextoPropuesta, ...(volverA ? { volverA } : {}), clientId: clientSelect.value || '' });
+      modal.scrollTop = 0;
     }
   });
   let intentosModificacion = 0;
@@ -3290,6 +3342,43 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
     if (propuesta.clientId) { clientSelect.value = propuesta.clientId; void cargarPesosPrevios(); }
     if (propuesta.exercises?.length) aplicarPropuesta();
   }
+  // Borrador y aviso al cerrar. Lo que propone la IA cuenta como trabajo sin guardar desde el primer momento.
+  const claveBorrador = `${currentUser?.id || ''}:${editing ? `editar-${routine.id}` : propuesta?.ofertaSesionId ? `clase-${propuesta.ofertaSesionId}` : propuesta?.enlaceViajeId ? `viaje-${propuesta.enlaceViajeId}` : 'nueva'}`;
+  const camposBorrador = ['title', 'description', 'sessions', 'client', 'startsOn', 'dueOn', 'entitlementId'];
+  const estadoActual = () => ({ campos: Object.fromEntries(camposBorrador.filter(nombre => formularioRutina.elements[nombre]).map(nombre => [nombre, formularioRutina.elements[nombre].value])), ejercicios: selectedExercises });
+  const ejerciciosIniciales = propuesta?.exercises?.length ? '' : JSON.stringify(selectedExercises);
+  let tocada = false; let terminada = false; let ultimoGuardado = '';
+  const hayCambios = () => !terminada && (tocada || JSON.stringify(selectedExercises) !== ejerciciosIniciales);
+  const guardarBorrador = () => {
+    if (!formularioRutina.isConnected || !hayCambios()) return;
+    const estado = estadoActual(); const texto = JSON.stringify(estado);
+    if (texto !== ultimoGuardado) { ultimoGuardado = texto; borradoresDeRutina.guardar(claveBorrador, estado); }
+  };
+  const terminarBorrador = () => { terminada = true; borradoresDeRutina.borrar(claveBorrador); };
+  const marcarTocada = event => { if (camposBorrador.includes(event.target.name)) tocada = true; };
+  formularioRutina.addEventListener('input', marcarTocada); formularioRutina.addEventListener('change', marcarTocada);
+  protegidoDelModal = { hayCambios, guardar: guardarBorrador, descartar: terminarBorrador };
+  const vigilarBorrador = () => {
+    const reloj = setInterval(() => { if (!formularioRutina.isConnected || terminada) { clearInterval(reloj); document.removeEventListener('visibilitychange', guardarBorrador); return; } guardarBorrador(); }, 1000);
+    document.addEventListener('visibilitychange', guardarBorrador);
+  };
+  const recuperarBorrador = async guardado => {
+    const { campos } = guardado; tocada = true;
+    selectedExercises.splice(0, selectedExercises.length, ...guardado.ejercicios);
+    formularioRutina.querySelectorAll('.aviso-ambito').forEach(nota => nota.remove());
+    for (const [nombre, valor] of Object.entries(campos)) if (nombre !== 'entitlementId' && !(nombre === 'client' && editing) && formularioRutina.elements[nombre]) formularioRutina.elements[nombre].value = valor;
+    renderSelected();
+    await Promise.all([cargarPesosPrevios(), cargarBonos?.(campos.entitlementId)]);
+    // Elegir el cargo propone sus fechas: mandan las que tenía el borrador.
+    for (const nombre of ['startsOn', 'dueOn']) formularioRutina.elements[nombre].value = campos[nombre] || '';
+    toast('Rutina recuperada · revísala antes de guardar');
+  };
+  const borrador = borradoresDeRutina.leer(claveBorrador);
+  if (borrador) {
+    const cuando = new Date(borrador.guardadoEn);
+    preguntar({ etiqueta: 'RUTINA SIN TERMINAR', titulo: '¿Continuar donde quedaste?', texto: `Hay una rutina sin guardar${borrador.campos?.title ? ` («${borrador.campos.title}»)` : ''} del ${fechaCorta(dateKey(cuando))}, con ${borrador.ejercicios.length} ejercicio${borrador.ejercicios.length === 1 ? '' : 's'}.`, si: 'Descartarla', no: 'Continuar' })
+      .then(descartar => { if (!formularioRutina.isConnected) return; if (descartar) borradoresDeRutina.borrar(claveBorrador); else void recuperarBorrador(borrador); vigilarBorrador(); });
+  } else vigilarBorrador();
   document.getElementById('routine-form').addEventListener('submit', async event => {
     event.preventDefault(); const form = new FormData(event.target); const assigned = form.get('client');
     if (!selectedExercises.length) { toast('Agrega al menos un ejercicio a la rutina', true); return; }
@@ -3320,7 +3409,7 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
       if (!guardada) { event.target.classList.remove('loading-state'); return; }
       if (propuesta?.enlaceViajeId) {
         if (assigned !== propuesta.clientId) throw new Error('La rutina de viaje debe quedar asignada al mismo cliente.');
-        await loadData(); renderAll(); modal.close();
+        terminarBorrador(); await loadData(); renderAll(); modal.close();
         const clienteViaje = data.clients.find(item => item.id === propuesta.clientId);
         const viajeActual = (data.travel || []).find(item => item.id === propuesta.enlaceViajeId) || null;
         enviarEnlaceRutina({ id: guardada.id, title: String(form.get('title')) }, clienteViaje, viajeActual);
@@ -3330,10 +3419,10 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
         if (assigned !== propuesta.clientId) throw new Error('La rutina ofrecida debe quedar asignada al mismo cliente de la clase.');
         const oferta = await apiConAvisoDeRepetido(`/api/sessions/${propuesta.ofertaSesionId}/routine-offer`, { method: 'POST', body: { routineId: guardada.id, origin: propuesta.ofertaOrigen || 'trainer' } });
         if (!oferta) { event.target.classList.remove('loading-state'); return; }
-        await loadData(); renderAll(); modal.close(); toast(`Rutina ofrecida a ${propuesta.ofertaCliente || 'el cliente'} · la clase sigue pendiente`);
+        terminarBorrador(); await loadData(); renderAll(); modal.close(); toast(`Rutina ofrecida a ${propuesta.ofertaCliente || 'el cliente'} · la clase sigue pendiente`);
         return;
       }
-      await loadData(); renderAll(); modal.close();
+      terminarBorrador(); await loadData(); renderAll(); modal.close();
       if (volverA && data.clients.some(item => item.id === volverA)) { clientDetail(volverA); toast('Rutina guardada y enviada al expediente'); return; }
       navigate('routines'); toast('Rutina guardada');
     } catch (error) { toast(error.message, true); event.target.classList.remove('loading-state'); }
@@ -5975,7 +6064,7 @@ document.addEventListener('change', event => {
     percent.disabled = outcome.value !== 'completed';
   }
 });
-document.querySelector('.modal-close').addEventListener('click', () => modal.close());
+document.querySelector('.modal-close').addEventListener('click', () => void cerrarModalConCuidado());
 document.getElementById('client-search').addEventListener('input', event => renderClients(event.target.value));
 document.getElementById('client-status-filter').addEventListener('change', () => renderClients(document.getElementById('client-search').value));
 document.getElementById('compliance-period').addEventListener('change', async event => {
@@ -6064,9 +6153,11 @@ document.getElementById('attendance-cut-next')?.addEventListener('click', () => 
 document.getElementById('notification-button').addEventListener('click', () => notificationCenter(false));
 document.getElementById('today').textContent = new Intl.DateTimeFormat('es-PA', { weekday: 'long', day: 'numeric', month: 'long' }).format(today);
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  let refreshingApplication = false;
+  let refreshingApplication = false; let recargaPendiente = null;
   const reloadForUpdate = () => {
     if (refreshingApplication) return;
+    // Con una ventana o una cotización abierta, recargar borraría lo que se está escribiendo: la versión nueva espera a que se cierre.
+    if (document.querySelector('dialog[open]') || quotesState.editor) { clearTimeout(recargaPendiente); recargaPendiente = setTimeout(reloadForUpdate, 3000); return; }
     refreshingApplication = true;
     window.location.reload();
   };
@@ -7080,7 +7171,7 @@ document.getElementById('setup-form').addEventListener('submit', async event => 
   } catch (error) { errorBox.textContent = error.message; } finally { event.target.classList.remove('loading-state'); }
 });
 const logout = () => {
-  stopCalendarSynchronization();
+  stopCalendarSynchronization(); borradoresDeRutina.borrarTodos();
   localStorage.removeItem(authKey); localStorage.removeItem(legacyAuthKey); authToken = null; currentUser = null; portalData = null;
   data = { clients: [], invoices: [], sessions: [], routines: [], plans: [], compliance: { compliancePercent: 0, activities: 0, clients: [] }, demoSummary: null, contractSummary: { contracts: [] }, notifications: [], googleCalendar: { configured: false, connected: false, sessions: { synced: 0, pending: 0, failed: 0 } } }; showAuth(false);
 };
