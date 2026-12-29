@@ -32,6 +32,7 @@ import { centavos, desdeCentavos, dinero, saldoPendiente } from './dinero.js';
 import { resolveBillingEngine } from './billing-engine.js';
 import { planBillingGeneration, runBillingGeneration } from './billing-generator.js';
 import { assertNoReservation, registerScheduleReservationRoutes } from './schedule-reservations.js';
+import { mensajeDeRutinaInvalida } from './validation-message.js';
 import { lateCreditClasses, lateCreditText } from './credit-late.js';
 import { DEFAULT_IMPORT_MANIFEST, applyBatch, approveBatch, createPreviewBatch, getBatch, listBatches, reverseBatch, type ImportManifest } from './billing-import.js';
 import { exercisesHash, sameExerciseSet, routineSummaryText, type RoutineExerciseForSummary } from './routine-utils.js';
@@ -89,8 +90,13 @@ await app.register(helmet, {
 await app.register(jwt, { secret: config.JWT_SECRET });
 await registerGoogleCalendarRoutes(app);
 
-app.setErrorHandler((error, _request, reply) => {
-  if (error instanceof ZodError) return reply.code(400).send({ error: 'Datos inválidos', details: error.issues });
+app.setErrorHandler((error, request, reply) => {
+  if (error instanceof ZodError) {
+    // Solo el campo y el motivo, nunca lo que se escribió.
+    request.log.warn({ campos: error.issues.slice(0, 5).map(issue => `${issue.path.join('.')}: ${issue.code}`) }, 'Datos inválidos');
+    const mensaje = /^\/api\/routines(\/[0-9a-f-]{36})?$/.test(request.url.split('?')[0]) ? mensajeDeRutinaInvalida(error, request.body) : null;
+    return reply.code(400).send({ error: mensaje ?? 'Datos inválidos', details: error.issues });
+  }
   if ((error as { code?: string }).code === '23505') return reply.code(409).send({ error: 'El registro ya existe' });
   if ((error as { code?: string }).code === 'PRU01') return reply.code(409).send({ error: (error as Error).message });
   if ((error as { constraint_name?: string }).constraint_name === 'clients_prueba_sin_plan') return reply.code(409).send({ error: 'Un perfil de prueba no usa plan comercial.' });
@@ -3356,10 +3362,10 @@ app.post('/api/auth/access-link/:token', async (request, reply) => {
 const routineExerciseSchema = z.object({
   catalogId: z.string().max(80).optional(), name: z.string().min(1).max(120), english: z.string().max(120).optional(),
   category: z.string().max(80).optional(), level: z.string().max(40).optional(), machine: z.string().max(180).optional(),
-  freeWeight: z.string().max(180).optional(), sets: z.coerce.number().int().min(1).max(20).optional(), reps: z.string().max(40).optional(),
+  freeWeight: z.string().max(180).optional(), sets: z.coerce.number().int().min(1).max(20).optional(), reps: z.string().max(160).optional(),
   // Texto libre y no un número: aquí se escribe "20 lb", "12 kg" o "barra sola",
   // y forzar una unidad sería adivinar cómo trabaja cada quien.
-  weight: z.string().max(40).optional(), notes: z.string().max(300).optional(),
+  weight: z.string().max(160).optional(), notes: z.string().max(300).optional(),
   // Bloques o circuitos (J-113): el número de bloque y cuántas rondas se repite; sin ellos, el ejercicio va suelto con sus series.
   block: z.coerce.number().int().min(1).max(20).optional(), rounds: z.coerce.number().int().min(1).max(10).optional()
 });

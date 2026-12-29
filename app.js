@@ -1,4 +1,4 @@
-const APP_VERSION = '396';
+const APP_VERSION = '397';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -197,7 +197,10 @@ let calendarSyncRunning = false;
 const save = () => {};
 const toast = (message, error = false) => {
   const element = document.createElement('div'); element.className = `toast${error ? ' error' : ''}`; element.textContent = message;
-  document.body.append(element); setTimeout(() => element.remove(), 3200);
+  document.body.append(element);
+  // Encima de cualquier ventana abierta: un <dialog> modal tapa todo lo que no esté en la capa superior, sin importar el z-index.
+  if (element.showPopover) { element.popover = 'manual'; element.showPopover(); }
+  setTimeout(() => element.remove(), error ? 7000 : 3200);
 };
 // Aviso sonoro dentro de la app (J-102): un acorde corto de tres notas. Los navegadores solo dejan sonar audio después de un toque del usuario, por eso el contexto se
 // desbloquea con la primera interacción. Fuera de la app (pantalla bloqueada o app cerrada) suena el tono propio de la notificación push del teléfono.
@@ -3266,7 +3269,7 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
       copy.append(mover);
       const dose = document.createElement('div'); dose.className = 'selected-exercise-dose';
       const setsLabel = document.createElement('label'); setsLabel.className = 'selected-exercise-field'; const setsTitle = document.createElement('span'); setsTitle.textContent = 'Series'; const sets = document.createElement('input'); sets.type = 'number'; sets.min = '1'; sets.max = '20'; sets.value = exercise.sets; sets.dataset.exerciseSets = String(index); setsLabel.append(setsTitle, sets);
-      const repsLabel = document.createElement('label'); repsLabel.className = 'selected-exercise-field'; const repsTitle = document.createElement('span'); repsTitle.textContent = 'Repeticiones / tiempo'; const reps = document.createElement('input'); reps.value = exercise.reps; reps.dataset.exerciseReps = String(index); repsLabel.append(repsTitle, reps);
+      const repsLabel = document.createElement('label'); repsLabel.className = 'selected-exercise-field'; const repsTitle = document.createElement('span'); repsTitle.textContent = 'Repeticiones / tiempo'; const reps = document.createElement('input'); reps.maxLength = 160; reps.value = exercise.reps; reps.dataset.exerciseReps = String(index); repsLabel.append(repsTitle, reps);
       // Un ejercicio de bloque no lleva series propias: sus rondas son las del bloque.
       const bloqueLabel = document.createElement('label'); bloqueLabel.className = 'selected-exercise-field campo-bloque';
       const maxBloque = Math.max(0, ...selectedExercises.map(item => item.block || 0));
@@ -3283,7 +3286,7 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
         const pesoLabel = document.createElement('label'); pesoLabel.className = 'selected-exercise-field';
         const pesoTitulo = document.createElement('span'); pesoTitulo.textContent = 'Peso';
         const peso = document.createElement('input');
-        peso.value = exercise.weight || '';
+        peso.maxLength = 160; peso.value = exercise.weight || '';
         peso.dataset.exerciseWeight = String(index);
         // Nace en blanco a propósito. Lo que el cliente levantó la última vez
         // se ofrece como pista, no se rellena: el peso de hoy lo decide quien

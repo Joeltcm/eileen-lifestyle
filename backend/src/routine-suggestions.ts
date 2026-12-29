@@ -97,7 +97,7 @@ function ejerciciosDelCatalogo(cruda: Record<string, unknown>, catalogo: Catalog
     return [{
       name: encontrado.name,
       sets: Number.isFinite(series) && series >= 1 && series <= 20 ? Math.round(series) : 3,
-      reps: String(item?.reps ?? '').slice(0, 40) || '12',
+      reps: String(item?.reps ?? '').slice(0, 160) || '12',
       notes: String(item?.notes ?? '').slice(0, 300) || undefined,
       block: Number.isFinite(bloque) && bloque >= 1 && bloque <= 20 ? Math.round(bloque) : undefined,
       rounds: Number.isFinite(rondas) && rondas >= 1 && rondas <= 10 ? Math.round(rondas) : undefined

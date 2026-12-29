@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-29-v397-guardar-rutina', version: 397, date: '29-12-2026', title: 'Guardar rutinas con indicaciones largas',
+    items: [
+      { icon: '💪', title: 'Más espacio en «Repeticiones / tiempo» y «Peso»', text: 'Ahora caben 160 caracteres. Antes el máximo era 40 y la rutina no se guardaba.' },
+      { icon: '🔎', title: 'El aviso dice qué corregir', text: 'Si algo impide guardar la rutina, verás el ejercicio y el campo exactos. Los avisos ya no quedan escondidos detrás de la ventana.' }
+    ]
+  },
+  {
     id: '2026-12-29-v396-viaje-y-seguridad', version: 396, date: '29-12-2026', title: 'Rutinas de viaje desde el portal y cuenta más segura',
     items: [
       { icon: '✈️', title: 'De viaje, el portal también cuenta', text: 'Si un cliente está de viaje y termina su rutina el día de su clase, la clase queda cumplida, la haga desde su portal o por el enlace.' },
