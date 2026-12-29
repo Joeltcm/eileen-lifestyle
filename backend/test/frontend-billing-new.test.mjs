@@ -243,7 +243,7 @@ test('cancelación automática por viaje (J-108): la guía, el aviso y la agenda
 test('clientes a crédito (J-109): la rutina cumplida se cobra como clase dada y la guía y el diálogo lo dicen', async () => {
   const app = await leer('app.js');
   assert.match(app, /Como entrena a crédito, si la cumple se cobra como clase dada/);
-  assert.match(app, /A crédito y rutina cumplida/); assert.match(app, /Editar cancelación<\/b> antes de que salga su factura/);
+  assert.match(app, /A crédito y rutina cumplida/); assert.match(app, /Editar cancelación<\/b> antes de que salga la factura/);
 });
 
 test('proponer rutina desde la agenda y demostraciones en bucle dentro del editor (J-110)', async () => {

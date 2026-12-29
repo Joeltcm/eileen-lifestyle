@@ -1268,3 +1268,6 @@ form>.aviso-ambito:first-child{margin-top:38px}
 .routine-uses-row{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:10px;font-size:12px;color:#6f5a64}.routine-uses-open{color:#a25e7c}
 .portal-payment-ok+.routine-uses-note{margin-top:12px}
 .portal-routine-card .routine-uses-note{margin:12px 0}
+
+/* Un botón que espera (carga o envío) se ve apagado. */
+.wide-button:disabled{opacity:.5;cursor:default}

@@ -1,4 +1,4 @@
-const APP_VERSION = '394';
+const APP_VERSION = '395';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -975,7 +975,7 @@ function renderCalendar() {
         ${data.googleCalendar.connected ? `<small class="google-session-state ${session.googleSyncError ? 'error' : session.googleSynced ? 'synced' : ''}">${session.googleSyncError ? 'Google pendiente' : session.googleSynced ? 'Google Calendar ✓' : 'Por sincronizar'}</small>` : ''}
         ${session.cancellationReason ? `<small class="session-charge session-viaje-razon">${session.cancelledTravelId ? '✈ ' : ''}${escapeHtml(session.cancellationReason)}</small>` : ''}
         ${session.routineOfferStatus === 'expired' ? `<small class="session-charge session-routine-offer">Rutina ofrecida por su cancelación y no cumplida el día de la clase · la clase se dio por perdida</small>` : session.routineOfferStatus === 'offered' && session.routineOfferExpired ? `<small class="session-charge session-routine-offer">La rutina ofrecida venció (solo valía este día) sin cumplirse · cierra la clase como corresponda</small>` : session.routineOfferStatus === 'offered' ? `<small class="session-charge session-routine-offer">Rutina ofrecida en lugar de la clase · vale solo este día${session.routineOfferOrigin === 'client' ? ' · si no la cumple, la clase se da por perdida' : ''} · esperando que ${escapeHtml(session.client.split(' ')[0])} la cumpla</small>` : session.routineOfferStatus === 'completed' ? `<small class="session-charge session-routine-done">Cumplió la rutina en lugar de la clase${session.routineOfferDuration ? ` · ${Math.max(1, Math.round(session.routineOfferDuration / 60))} min` : ''}</small>` : ''}
-        ${session.creditCharge ? '<small class="session-charge">Cancelación cobrada · crédito por sesión</small>' : session.status === 'cancelled' && session.cancellationKind === 'not_rescheduled' && session.cancelledBy === 'client' && data.clients.find(c => c.id === session.clientId)?.paymentMode === 'no_anticipado' ? '<small class="session-charge">Cancelación del cliente · sin cobro</small>' : ''}
+        ${session.creditCharge ? '<small class="session-charge">Cancelación cobrable · crédito por sesión</small>' : session.status === 'cancelled' && session.cancellationKind === 'not_rescheduled' && session.cancelledBy === 'client' && data.clients.find(c => c.id === session.clientId)?.paymentMode === 'no_anticipado' ? '<small class="session-charge">Cancelación del cliente · sin cobro</small>' : ''}
         ${session.status === 'cancelled'
           ? `<div class="session-management"><button type="button" class="secondary" data-reactivar-sesion="${session.id}">Reactivar</button><button type="button" class="secondary" data-edit-cancellation="${session.id}">Editar cancelación</button><button type="button" class="secondary" data-purge-session="${session.id}">Quitar de la agenda</button></div>`
           : `<div class="session-management"><button type="button" class="secondary edit-session" data-edit-session="${session.id}">Editar horario</button><button type="button" class="secondary" data-purge-session="${session.id}">Eliminar</button>${session.status === 'scheduled' && !session.routineOfferStatus && !sesionEnPausa(session) ? `<button type="button" class="secondary proponer-rutina-fila" data-proponer-rutina="${session.id}">Proponer rutina</button>` : ''}${session.routineOfferStatus === 'offered' && !session.routineOfferExpired ? `<button type="button" class="secondary" data-retirar-rutina="${session.id}">Retirar la rutina ofrecida</button>` : ''}${sessionComplianceForm(session)}</div>`}
@@ -1076,9 +1076,6 @@ function renderAttendanceReport() {
     && (!clientNeedle || String(client.name || '').toLocaleLowerCase('es').includes(clientNeedle)));
   const sum = key => clients.reduce((total, client) => total + Number(client[key] || 0), 0);
   const medibles = sum('medibles');
-  const weightedCompliance = clients.reduce((total, client) => (
-    total + (client.compliancePercent === null ? 0 : client.compliancePercent * client.medibles)
-  ), 0);
   const t = {
     agendadas: sum('agendadas'),
     futuras: sum('futuras'),
@@ -1087,7 +1084,7 @@ function renderAttendanceReport() {
     canceladasCliente: sum('canceladasCliente'),
     pausadas: sum('pausadas'),
     medibles,
-    compliancePercent: medibles ? Math.round(weightedCompliance / medibles) : null
+    compliancePercent: medibles ? Math.round(sum('puntosCumplimiento') / medibles) : null
   };
   const pausedHidden = attendanceStatusFilters.paused ? 0 : attendanceReport.clients.filter(client => client.status === 'paused').length;
   const pausedNote = pausedHidden
@@ -1810,7 +1807,7 @@ function guiaDeCancelaciones() {
       <li><b>Se reprogramará a otro día.</b> No afecta su cumplimiento; suma a sus reprogramaciones del mes. La clase nueva cuenta cuando se dé.</li>
       <li><b>Proponer rutina.</b> La clase no se cancela. Si la cumple <u>ese mismo día</u>, cuenta como clase dada. Si no, pasado el día la clase se da por perdida.</li>
       <li><b>Cancelar sin reprogramar ni rutina.</b> Cuenta como incumplida y <b>la clase se da por perdida</b> en su ciclo.</li>
-      <li><b>A crédito (Julio):</b> tú decides si la cancelación se cobra ($25) o no; en ambos casos cuenta como incumplida. Una clase cancelada sola (por viaje o por una rutina no cumplida) queda sin cobro; si quieres cobrarla, ábrela y usa <b>Editar cancelación</b> antes de que salga su factura (último día del mes, desde las 21:00).</li>
+      <li><b>A crédito:</b> cuando la cancelas tú en la agenda, decides si se cobra o no; en ambos casos cuenta como incumplida. Una clase que se cancela sola (por viaje o por una rutina no cumplida) <b>queda como cobrable</b> al precio por clase de su expediente. Se cobra en la factura de su ciclo, que sale el día de corte desde las 21:00; si esa factura ya había salido, te llega el aviso <b>Sin cobrar</b> y tú decides. Para no cobrarla, ábrela y usa <b>Editar cancelación</b> antes de que salga la factura.</li>
       <li><b>A crédito y rutina cumplida:</b> la rutina que cumple en lugar de la clase —por cancelación suya, tuya o por viaje— <b>se cobra como clase dada</b>.</li>
     </ul>
     <h3>Cancelas tú</h3>
@@ -1823,7 +1820,7 @@ function guiaDeCancelaciones() {
     <ul>
       <li>Viajar <b>no pausa su plan ni su cobro</b>. Sus clases de esos días salen en azul con ✈.</li>
       <li>Para que cada clase cuente, debe <b>confirmar la rutina que le enviaste por enlace el día de esa clase</b>. Si la confirma, la clase cuenta como dada.</li>
-      <li>Si no hay acción —no se le envió rutina, no quiso recibirla o no la confirmó—, esa clase <b>se cancela sola al terminar el día</b>: cancelación del cliente (cuenta como incumplida y la clase se da por perdida; a crédito, sin cobro automático).</li>
+      <li>Si no hay acción —no se le envió rutina, no quiso recibirla o no la confirmó—, esa clase <b>se cancela sola al terminar el día</b>: cancelación del cliente (cuenta como incumplida y la clase se da por perdida; a crédito, queda como cobrable).</li>
       <li>La cancelación queda <b>justificada con el viaje</b>: se ve en la clase y en el expediente (Viajes). Un viaje que justificó cancelaciones no se puede quitar, se conserva como registro.</li>
       <li>Solo se cancelan clases de días desde que registraste el viaje; no las anteriores.</li>
     </ul>
@@ -5678,8 +5675,9 @@ async function newBillingAllocator(container, payerId, getAvailable, firstInvoic
   container.innerHTML = '<p class="empty">Cargando facturas abiertas…</p>';
   let open = [];
   try { open = (await api(`/api/billing/invoices?status=abierta&payerId=${payerId}`)).invoices.slice().sort((a, b) => (b.id === firstInvoiceId) - (a.id === firstInvoiceId) || a.cycleStart.localeCompare(b.cycleStart) || a.number - b.number); }
-  catch (error) { container.innerHTML = `<p class="empty">${escapeHtml(error.message)}</p>`; return { items: () => [], suggest: () => {} }; }
-  if (!open.length) { container.innerHTML = '<p class="empty">Este pagador no tiene facturas abiertas: el cobro quedará como saldo a favor.</p>'; return { items: () => [], suggest: () => {} }; }
+  // null = no se sabe qué debe: quien llama no deja registrar ni aplicar hasta que la consulta salga bien.
+  catch { container.innerHTML = '<p class="empty">No se pudieron cargar las facturas abiertas.</p><button type="button" class="secondary" data-alloc-retry>Reintentar</button>'; return null; }
+  if (!open.length) { container.innerHTML = '<p class="empty">Este pagador no tiene facturas abiertas: el cobro quedará como saldo a favor.</p>'; return { open, items: () => [], suggest: () => {} }; }
   container.innerHTML = `<div class="new-billing-allocs">${open.map(invoice => `<div class="new-billing-alloc" data-invoice="${invoice.id}">
       <div><b>${escapeHtml(invoice.code)}</b><small>${fechaCorta(invoice.cycleStart)} → ${fechaCorta(invoice.cycleEnd)} · saldo ${money.format(invoice.balance)}</small></div>
       <input type="number" min="0" max="${invoice.balance}" step="0.01" value="0" aria-label="Importe para ${escapeHtml(invoice.code)}" data-balance="${invoice.balance}" /></div>`).join('')}
@@ -5700,7 +5698,7 @@ async function newBillingAllocator(container, payerId, getAvailable, firstInvoic
   inputs.forEach(input => input.addEventListener('input', refresh));
   suggest();
   return {
-    suggest,
+    open, suggest,
     items: () => inputs.map(input => ({ invoiceId: input.closest('[data-invoice]').dataset.invoice, amount: Number(input.value) })).filter(item => item.amount > 0)
   };
 }
@@ -5753,20 +5751,44 @@ function newBillingPaymentDialog(preset = {}) {
     <button class="primary wide-button">Registrar cobro</button></form>`;
   openModal(box);
   const form = box.querySelector('form'); const allocatorBox = box.querySelector('#new-payment-allocator');
-  let allocator = { items: () => [], suggest: () => {} };
-  const loadAllocator = async () => { allocator = form.elements.payerClientId.value ? await newBillingAllocator(allocatorBox, form.elements.payerClientId.value, () => form.elements.amount.value, preset.invoiceId) : { items: () => [], suggest: () => {} }; };
+  const boton = form.querySelector('.wide-button');
+  // El mismo identificador en cada reintento de este formulario: si la respuesta se pierde, volver a enviar no crea otro cobro.
+  const operationId = crypto.randomUUID?.();
+  let allocator = null;
+  const loadAllocator = async () => {
+    const payerId = form.elements.payerClientId.value;
+    // Cada carga pinta en su propio hueco: la respuesta de un pagador anterior llega a uno que ya no está en pantalla.
+    const hueco = document.createElement('div'); allocatorBox.replaceChildren(hueco); allocator = null; boton.disabled = true;
+    if (!payerId) { hueco.innerHTML = '<p class="empty">Elige primero al pagador.</p>'; boton.disabled = false; return; }
+    const cargado = await newBillingAllocator(hueco, payerId, () => form.elements.amount.value, preset.invoiceId);
+    if (!hueco.isConnected) return;
+    if (!cargado) { hueco.querySelector('[data-alloc-retry]').onclick = loadAllocator; return; }
+    allocator = cargado; boton.disabled = false;
+  };
   form.elements.payerClientId.onchange = loadAllocator;
   if (preset.payerId) { form.elements.payerClientId.value = preset.payerId; if (preset.amount) form.elements.amount.value = Number(preset.amount).toFixed(2); loadAllocator(); }
-  form.elements.amount.addEventListener('input', () => allocator.suggest());
+  form.elements.amount.addEventListener('input', () => allocator?.suggest());
   form.onsubmit = async event => {
     event.preventDefault();
+    if (boton.disabled || !allocator) return;
     const values = new FormData(form);
-    const body = { payerClientId: values.get('payerClientId'), paidOn: values.get('paidOn'), amount: Number(values.get('amount')), method: values.get('method') };
+    const body = { operationId, payerClientId: values.get('payerClientId'), paidOn: values.get('paidOn'), amount: Number(values.get('amount')), method: values.get('method') };
     if (values.get('reference').trim()) body.reference = values.get('reference').trim();
     if (values.get('notes').trim()) body.notes = values.get('notes').trim();
     const applications = allocator.items(); if (applications.length) body.applications = applications;
-    try { form.classList.add('loading-state'); const result = await api('/api/billing/payments', { method: 'POST', body }); modal.close(); toast(`Cobro registrado${result.available > 0 ? ` · saldo a favor ${money.format(result.available)}` : ''}`); refrescarDinero(newBillingPayments); }
-    catch (error) { toast(error.message, true); form.classList.remove('loading-state'); }
+    const olvidada = preset.invoiceId && body.payerClientId === preset.payerId && !applications.some(item => item.invoiceId === preset.invoiceId);
+    boton.disabled = true;
+    try {
+      if ((olvidada || (!applications.length && allocator.open.length)) && !await preguntar({ etiqueta: 'COBRO SIN APLICAR', titulo: applications.length ? '¿Registrar sin aplicarlo a esta factura?' : '¿Dejar todo como saldo a favor?',
+        texto: olvidada && !allocator.open.some(item => item.id === preset.invoiceId) ? 'La factura desde la que abriste este cobro ya no tiene saldo: puede que ya esté pagada. Revísala antes de registrar otro cobro.' : 'La factura seguirá pendiente de pago.',
+        si: 'Registrar así', no: 'Volver y revisar' })) return;
+      form.classList.add('loading-state');
+      const result = await api('/api/billing/payments', { method: 'POST', body });
+      modal.close(); toast(`Cobro registrado${result.available > 0 ? ` · saldo a favor ${money.format(result.available)}` : ''}`); refrescarDinero(newBillingPayments);
+    } catch (error) {
+      // Sin código de estado no hubo respuesta: el cobro pudo guardarse o no.
+      toast(error.status || !operationId ? error.message : 'Se cortó la conexión. Toca «Registrar cobro» otra vez: si ya se había guardado, no se duplicará.', true);
+    } finally { form.classList.remove('loading-state'); boton.disabled = false; }
   };
 }
 
@@ -5792,12 +5814,22 @@ async function newBillingPaymentDetail(id) {
   });
   const allocBox = box.querySelector('#new-payment-detail-alloc');
   if (allocBox) {
-    const allocator = await newBillingAllocator(allocBox, payment.payerClientId, () => payment.available);
-    box.querySelector('#new-payment-apply').onclick = async () => {
-      const applications = allocator.items();
-      if (!applications.length) return toast('Indica el importe de al menos una factura', true);
-      try { await api(`/api/billing/payments/${id}/applications`, { method: 'POST', body: { applications } }); toast('Cobro aplicado'); refreshAll(); } catch (error) { toast(error.message, true); }
+    const aplicar = box.querySelector('#new-payment-apply');
+    const cargar = async () => {
+      aplicar.disabled = true;
+      const allocator = await newBillingAllocator(allocBox, payment.payerClientId, () => payment.available);
+      if (!allocator) { allocBox.querySelector('[data-alloc-retry]').onclick = cargar; return; }
+      aplicar.disabled = false;
+      aplicar.onclick = async () => {
+        const applications = allocator.items();
+        if (!applications.length) return toast('Indica el importe de al menos una factura', true);
+        aplicar.disabled = true;
+        try { await api(`/api/billing/payments/${id}/applications`, { method: 'POST', body: { applications } }); toast('Cobro aplicado'); refreshAll(); }
+        // Sin respuesta no se sabe si se aplicó: se cierra y se vuelve a mostrar lo que quedó guardado.
+        catch (error) { toast(error.status ? error.message : 'Se cortó la conexión. Abre el cobro otra vez para ver si quedó aplicado.', true); aplicar.disabled = false; if (!error.status) refreshAll(); }
+      };
     };
+    await cargar();
   }
 }
 
@@ -6575,7 +6607,7 @@ function portalSlotCard(slot, ownSessions) {
   const resultLabel = own?.reprogramada
     ? 'Reprogramada'
     : own?.creditCharge
-      ? `Cancelación cobrada${precioCreditoPortal(' · ')}`
+      ? `Cancelación cobrable${precioCreditoPortal(' · ')}`
       : own?.status === 'no_show'
         ? 'No asistió · cuenta como cancelada'
         : own?.cancelledBy === 'client'
@@ -6865,7 +6897,7 @@ function portalRoutineHistoryMarkup() {
       detail = `Cumplida${item.completed_on ? ` el ${fechaCorta(item.completed_on)}` : ''}.`;
     } else {
       detail = item.expiration_billing === 'credit'
-        ? `Esta clase expiró${due ? ` el ${due}` : ''}. Cuenta como no cumplida y se sumó a tu factura a crédito.`
+        ? `Esta clase expiró${due ? ` el ${due}` : ''}. Cuenta como no cumplida y se cobra como clase en tu plan a crédito.`
         : item.expiration_billing === 'monthly'
           ? `Esta clase expiró${due ? ` el ${due}` : ''}. Cuenta como no cumplida: la clase se perdió.`
           : `Esta rutina expiró${due ? ` el ${due}` : ''} y quedó registrada como no cumplida.`;
@@ -7218,7 +7250,7 @@ document.addEventListener('submit', async event => {
     event.preventDefault(); const form = new FormData(feedbackForm);
     try {
       feedbackForm.classList.add('loading-state');
-      await api('/api/portal/routine-feedback', { method: 'POST', body: { routineId: feedbackForm.dataset.portalRoutineFeedback, runNumber: Number(feedbackForm.dataset.runNumber || 1), completedOn: dateKey(today), feeling: form.get('feeling') || undefined, difficulty: form.get('difficulty') || undefined, feedback: form.get('feedback') || undefined } });
+      await api('/api/portal/routine-feedback', { method: 'POST', body: { routineId: feedbackForm.dataset.portalRoutineFeedback, runNumber: Number(feedbackForm.dataset.runNumber || 1), completedOn: dateKey(today), feeling: form.get('feeling') || null, difficulty: form.get('difficulty') || null, feedback: form.get('feedback').trim() || null } });
       await loadPortalData(); toast('Feedback enviado a Eileen');
     } catch (error) { toast(error.message, true); feedbackForm.classList.remove('loading-state'); }
     return;
@@ -7688,17 +7720,20 @@ async function mostrarRutinaPublica(token) {
         <small class="public-vigencia">Este enlace vale hasta el ${venceTexto(vista.expiresAt)}</small>
       </article>`;
     const reloj = () => { try { return JSON.parse(localStorage.getItem(claveReloj) || 'null'); } catch { return null; } };
-    const iniciarReloj = () => localStorage.setItem(claveReloj, JSON.stringify({ startedAt: Date.now() }));
+    // `antes` son los segundos de los tramos ya detenidos; sin startedAt está en pausa.
+    const segundosDe = r => r ? (r.antes || 0) + (r.startedAt ? (Date.now() - r.startedAt) / 1000 : 0) : 0;
+    const iniciarReloj = () => localStorage.setItem(claveReloj, JSON.stringify({ startedAt: Date.now(), antes: segundosDe(reloj()) }));
+    const detenerReloj = () => localStorage.setItem(claveReloj, JSON.stringify({ startedAt: null, antes: segundosDe(reloj()) }));
     const pintar = () => {
       const r = reloj(); const caja = document.getElementById('public-timer'); if (!caja) return clearInterval(reloj1);
-      document.getElementById('public-reloj').textContent = r ? relojTexto((Date.now() - r.startedAt) / 1000) : '00:00';
-      const boton = document.getElementById('public-toggle'); boton.textContent = r ? '■ Detener cronómetro' : uses.active ? '▶ Continuar rutina' : '▶ Iniciar rutina';
-      boton.classList.toggle('en-marcha', Boolean(r)); caja.classList.toggle('corriendo', Boolean(r));
+      document.getElementById('public-reloj').textContent = relojTexto(segundosDe(r)); const corre = Boolean(r?.startedAt);
+      const boton = document.getElementById('public-toggle'); boton.textContent = corre ? '■ Detener cronómetro' : uses.active ? '▶ Continuar rutina' : '▶ Iniciar rutina';
+      boton.classList.toggle('en-marcha', corre); caja.classList.toggle('corriendo', corre);
     };
     const reloj1 = setInterval(pintar, 1000); pintar();
     if (uses.active) { document.getElementById('public-gate').classList.add('routine-gate--open'); document.getElementById('public-toggle').classList.remove('routine-start-cta'); }
     document.getElementById('public-toggle')?.addEventListener('click', async event => {
-      if (uses.active) { if (reloj()) localStorage.removeItem(claveReloj); else iniciarReloj(); pintar(); return; }
+      if (uses.active) { if (reloj()?.startedAt) detenerReloj(); else iniciarReloj(); pintar(); return; }
       const boton = event.currentTarget; boton.disabled = true;
       try {
         if (!await confirmarInicio(uses)) return;
@@ -7715,7 +7750,7 @@ async function mostrarRutinaPublica(token) {
     const terminar = document.getElementById('public-terminar'); if (terminar) terminar.disabled = !uses.active;
     if (terminar) terminar.onclick = async event => {
       const boton = event.currentTarget; boton.disabled = true;
-      const r = reloj(); const segundos = r ? Math.min(21600, Math.max(1, Math.floor((Date.now() - r.startedAt) / 1000))) : undefined;
+      const r = reloj(); const segundos = r ? Math.min(21600, Math.max(1, Math.floor(segundosDe(r)))) : undefined;
       try {
         const resultado = await api(`/api/public/routine/${token}/complete`, { method: 'POST', auth: false, body: { completionPercent: Number(document.getElementById('public-pct').value) || 100, durationSeconds: segundos, ...(uses.active ? { runNumber: uses.active.runNumber } : {}) } });
         localStorage.removeItem(claveReloj); clearInterval(reloj1);

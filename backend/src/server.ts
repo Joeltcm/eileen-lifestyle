@@ -644,6 +644,8 @@ app.get('/api/billing/invoices/:id/pdf', { preHandler: requireStaff }, async (re
 const billingPaymentMethods = ['Efectivo', 'Yappy', 'Transferencia bancaria', 'Tarjeta', 'Otro'] as const;
 const billingApplicationItem = z.object({ invoiceId: z.string().uuid(), amount: z.coerce.number().positive().max(1_000_000) });
 const billingPaymentInput = z.object({
+  // Identifica el envío del formulario: repetirlo no crea otro cobro.
+  operationId: z.string().uuid().optional(),
   payerClientId: z.string().uuid(),
   paidOn: z.string().date().optional(),
   amount: z.coerce.number().positive().max(1_000_000),
@@ -799,12 +801,23 @@ app.post('/api/billing/payments', { preHandler: requireStaff }, async (request, 
   if (!payer) return reply.code(404).send({ error: 'Cliente no encontrado' });
   if (payer.service_mode === 'demo') return reply.code(409).send({ error: 'Los clientes demo no admiten pagos.' });
   const amount = desdeCentavos(centavos(input.amount));
+  const aplicaciones = (input.applications ?? []).map(item => `${item.invoiceId}:${centavos(item.amount)}`).sort();
+  const operationHash = input.operationId ? createHash('sha256').update(JSON.stringify([input.payerClientId, paidOn, centavos(amount), input.method, input.reference || null, input.notes || null, aplicaciones])).digest('hex') : null;
   try {
     const result = await sql.begin(async transaction => {
       const [payment] = await transaction`
-        INSERT INTO billing_payments (owner_id, payer_client_id, paid_on, amount, method, reference, notes, created_by)
-        VALUES (${auth.sub}, ${input.payerClientId}, ${paidOn}, ${amount}, ${input.method}, ${input.reference || null}, ${input.notes || null}, ${auth.sub})
+        INSERT INTO billing_payments (owner_id, payer_client_id, paid_on, amount, method, reference, notes, created_by, operation_id, operation_hash)
+        VALUES (${auth.sub}, ${input.payerClientId}, ${paidOn}, ${amount}, ${input.method}, ${input.reference || null}, ${input.notes || null}, ${auth.sub}, ${input.operationId ?? null}, ${operationHash})
+        ON CONFLICT (owner_id, operation_id) WHERE operation_id IS NOT NULL DO NOTHING
         RETURNING id`;
+      if (!payment) {
+        // El mismo envío ya se guardó (doble toque o respuesta perdida): se devuelve aquel cobro.
+        const [saved] = await transaction`
+          SELECT p.id, p.operation_hash, p.amount - COALESCE((SELECT sum(a.amount) FROM billing_payment_applications a WHERE a.payment_id = p.id AND a.reversed_at IS NULL), 0) AS available
+          FROM billing_payments p WHERE p.owner_id = ${auth.sub} AND p.operation_id = ${input.operationId!}`;
+        if (saved.operation_hash !== operationHash) throw new BillingConflict('Este cobro ya se había guardado con otros datos. Cierra esta ventana y revísalo en «Cobros» antes de registrar otro.');
+        return { id: saved.id, available: Number(saved.available), repeated: true };
+      }
       const [payerInfo] = await transaction`SELECT full_name FROM clients WHERE id = ${input.payerClientId}`;
       await auditBilling(transaction, auth.sub, auth.sub, 'CREATE_PAYMENT', 'payment', payment.id, {
         payerClientId: input.payerClientId, payerName: payerInfo?.full_name || null, paidOn, amount, method: input.method, reference: input.reference || null
@@ -813,9 +826,9 @@ app.post('/api/billing/payments', { preHandler: requireStaff }, async (request, 
       if (input.applications?.length) {
         available = (await applyBillingPayment(transaction, auth.sub, auth.sub, payment.id, input.applications, paidOn)).available;
       }
-      return { id: payment.id, available };
+      return { id: payment.id, available, repeated: false };
     });
-    return reply.code(201).send({ id: result.id, amount, available: result.available });
+    return reply.code(result.repeated ? 200 : 201).send({ id: result.id, amount, available: result.available });
   } catch (error) { throw billingDbError(error); }
 });
 
@@ -7365,7 +7378,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
       ORDER BY s.starts_at`,
     sql`SELECT s.id, s.starts_at, s.duration_minutes, (s.client_id = ${client.id}) AS is_mine FROM sessions s JOIN clients c ON c.id = s.client_id WHERE c.owner_id = ${client.owner_id} AND (c.service_mode <> 'test' OR c.id = ${client.id}) AND s.status <> 'cancelled' AND s.starts_at BETWEEN now() - interval '60 days' AND now() + interval '90 days' ORDER BY s.starts_at`,
     sql`SELECT tested_at, device_model, values FROM inbody_assessments WHERE client_id = ${client.id} AND extraction_status = 'ready' AND deleted_at IS NULL ORDER BY tested_at`,
-    sql`SELECT routine_id, completed_on, run_number, completed_at, completion_percent, duration_seconds FROM routine_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number`,
+    sql`SELECT routine_id, completed_on, run_number, completed_at, completion_percent, duration_seconds, COALESCE(NULLIF(elapsed_seconds, 0), duration_seconds, 0) AS elapsed_seconds, feeling, difficulty, feedback FROM routine_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number`,
     sql`SELECT routine_id, completed_on, run_number, exercise_index, completed FROM routine_exercise_completions WHERE client_id = ${client.id} AND completed_on >= current_date - interval '1 year' ORDER BY completed_on, run_number, exercise_index`,
     // El catálogo entero, no sólo lo asignado: la rutina guarda los ejercicios
     // como copia en JSON, y es por catalogId que el portal sabe cuáles tienen
@@ -7954,7 +7967,8 @@ const routineExerciseCompletionSchema = z.object({
   difficulty: z.enum(['facil', 'bien', 'dificil']).optional(), feedback: z.string().trim().max(500).optional()
 });
 const routineActivitySchema = z.object({ routineId: z.string().uuid(), completedOn: z.string().date(), runNumber: z.coerce.number().int().min(1).max(999).optional(), kind: z.enum(['started', 'paused', 'resumed']), elapsedSeconds: z.coerce.number().int().min(0).max(86400).default(0) });
-const routineFeedbackSchema = z.object({ routineId: z.string().uuid(), completedOn: z.string().date(), runNumber: z.coerce.number().int().min(1).max(999).optional(), feeling: z.enum(['muy_dificil', 'dificil', 'bien', 'excelente']).optional(), difficulty: z.enum(['facil', 'bien', 'dificil']).optional(), feedback: z.string().trim().max(500).optional() });
+// Un campo que no llega se conserva; null es borrarlo a propósito.
+const routineFeedbackSchema = z.object({ routineId: z.string().uuid(), completedOn: z.string().date(), runNumber: z.coerce.number().int().min(1).max(999).optional(), feeling: z.enum(['muy_dificil', 'dificil', 'bien', 'excelente']).nullable().optional(), difficulty: z.enum(['facil', 'bien', 'dificil']).nullable().optional(), feedback: z.string().trim().max(500).nullable().optional() });
 
 // Lo que hace un perfil de prueba en su portal no le avisa a la entrenadora.
 async function esPerfilDePrueba(clientId: string) {
@@ -8030,6 +8044,44 @@ app.post('/api/portal/routine-finish-pending', { preHandler: requireAuth }, asyn
   return { completed: true, completedOn: done.completedOn };
 });
 
+// Tiempo de una ejecución al volver a guardarla: una terminada conserva el suyo (medido o corregido por Eileen); en curso, nunca retrocede.
+function tiempoConservado(transaction: TransactionSql) {
+  const guardado = transaction`COALESCE(NULLIF(routine_completions.elapsed_seconds, 0), routine_completions.duration_seconds, 0)`;
+  return transaction`(CASE WHEN routine_completions.completion_percent >= 100 AND ${guardado} > 0 THEN ${guardado} ELSE GREATEST(${guardado}, EXCLUDED.elapsed_seconds) END)`;
+}
+
+/**
+ * Terminar una rutina cierra la clase que reemplaza, se termine en el portal o por el enlace. Va en la misma transacción que el registro de la rutina.
+ *  · Oferta: solo la rutina ofrecida (o la versión que la reemplazó) y solo el día de esa clase, según el servidor (hora de Panamá).
+ *  · Viaje (`travel`): la rutina enviada por enlace cierra la clase de hoy. Quien llama lo pide una sola vez por ejecución, para que un reintento no cierre otra clase del mismo día.
+ * Una clase cancelada no se toca; una ya marcada por Eileen solo cierra la oferta.
+ */
+async function cerrarClaseConRutina(transaction: TransactionSql, input: {
+  clientId: string; ownerId: string; routineId: string; markedBy: string; completionPercent: number; durationSeconds: number | null; travel: boolean;
+}): Promise<{ session: Record<string, unknown> | null; offer: boolean }> {
+  const complete = (sessionId: unknown) => recordSessionComplianceInTransaction(transaction, String(sessionId), input.ownerId, input.markedBy, 'completed', input.completionPercent, { permitirAnticipada: true });
+  const [offer] = await transaction`
+    SELECT o.id, o.session_id, s.status AS session_status
+    FROM session_routine_offers o JOIN sessions s ON s.id = o.session_id JOIN routines r ON r.id = o.routine_id
+    WHERE o.client_id = ${input.clientId} AND o.status = 'offered' AND s.status IN ('scheduled', 'completed')
+      AND COALESCE(r.root_routine_id, r.id) = (SELECT COALESCE(x.root_routine_id, x.id) FROM routines x WHERE x.id = ${input.routineId})
+      AND (s.starts_at AT TIME ZONE 'America/Panama')::date = (now() AT TIME ZONE 'America/Panama')::date
+    ORDER BY s.starts_at LIMIT 1 FOR UPDATE OF o, s`;
+  if (offer) {
+    const session = offer.session_status === 'completed' ? { alreadyCompleted: true } : await complete(offer.session_id);
+    await transaction`UPDATE session_routine_offers SET status = 'completed', completed_at = now(), completion_percent = ${input.completionPercent}, duration_seconds = ${input.durationSeconds} WHERE id = ${offer.id}`;
+    return { session, offer: true };
+  }
+  if (!input.travel) return { session: null, offer: false };
+  const [clase] = await transaction`
+    SELECT s.id FROM sessions s
+    WHERE s.client_id = ${input.clientId} AND s.status = 'scheduled' AND NOT COALESCE(s.paused_hold, false)
+      AND (s.starts_at AT TIME ZONE 'America/Panama')::date = (now() AT TIME ZONE 'America/Panama')::date
+      AND EXISTS (SELECT 1 FROM client_travel t WHERE t.client_id = s.client_id AND (now() AT TIME ZONE 'America/Panama')::date BETWEEN t.starts_on AND COALESCE(t.ends_on, DATE '9999-12-31'))
+    ORDER BY s.starts_at LIMIT 1 FOR UPDATE OF s`;
+  return { session: clase ? await complete(clase.id) : null, offer: false };
+}
+
 app.post('/api/portal/routine-exercise-completions', { preHandler: requireAuth }, async (request, reply) => {
   const auth = request.user as AuthUser; if (auth.role !== 'client') return reply.code(403).send({ error: 'Acceso exclusivo para clientes' });
   const input = routineExerciseCompletionSchema.parse(request.body); const client = await portalClient(auth.sub); if (!client) return reply.code(404).send({ error: 'Portal de cliente no encontrado' });
@@ -8042,53 +8094,40 @@ app.post('/api/portal/routine-exercise-completions', { preHandler: requireAuth }
     const completedOn = active?.completedOn ?? day;
     if (active && active.routineId !== input.routineId) await startRoutineUse(transaction, { assignmentId: String(routine.assignment_id), routineId: input.routineId, clientId: String(client.id), day, allowRepeat: isWindowedAssignment(routine as Record<string, unknown>) });
     const run = await resolveRoutineRunNumber(transaction, { routineId: input.routineId, clientId: String(client.id), completedOn, requestedRunNumber: input.runNumber, keepLatestWhenUnspecified: true, allowRepeat: isWindowedAssignment(routine as Record<string, unknown>) });
-    if (input.completed || input.completeAll) { const [timer] = await transaction`SELECT id FROM routine_timer_sessions WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber}`; if (!timer) throw new Error('Inicia el cronómetro antes de marcar o completar ejercicios'); }
+    let timer: Record<string, unknown> | undefined;
+    if (input.completed || input.completeAll) { [timer] = await transaction`SELECT via_link FROM routine_timer_sessions WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber} FOR UPDATE`; if (!timer) throw new Error('Inicia el cronómetro antes de marcar o completar ejercicios'); }
     const ejercicios = Array.isArray(routine.exercises) ? routine.exercises : [];
     if (!ejercicios.length) throw new Error('Esta rutina no tiene ejercicios para marcar');
     if (!input.completeAll && input.exerciseIndex == null) throw new Error('Indica el ejercicio que se está marcando');
     if (input.exerciseIndex != null && input.exerciseIndex >= ejercicios.length) throw new Error('Ese ejercicio ya no pertenece a la rutina');
-    const [legacy] = await transaction`SELECT rc.completion_percent, (SELECT count(*)::int FROM routine_exercise_completions rec WHERE rec.routine_id = ${input.routineId} AND rec.client_id = ${client.id} AND rec.completed_on = ${completedOn} AND rec.run_number = ${run.runNumber}) AS detail_count FROM routine_completions rc WHERE rc.routine_id = ${input.routineId} AND rc.client_id = ${client.id} AND rc.completed_on = ${completedOn} AND rc.run_number = ${run.runNumber}`;
+    const [legacy] = await transaction`SELECT rc.completion_percent, rc.completed_at, (SELECT count(*)::int FROM routine_exercise_completions rec WHERE rec.routine_id = ${input.routineId} AND rec.client_id = ${client.id} AND rec.completed_on = ${completedOn} AND rec.run_number = ${run.runNumber}) AS detail_count FROM routine_completions rc WHERE rc.routine_id = ${input.routineId} AND rc.client_id = ${client.id} AND rc.completed_on = ${completedOn} AND rc.run_number = ${run.runNumber}`;
     if (!input.completeAll && Number(legacy?.completion_percent || 0) >= 100 && Number(legacy?.detail_count || 0) === 0) await transaction`INSERT INTO routine_exercise_completions (routine_id, client_id, completed_on, run_number, exercise_index, completed, completed_at) SELECT ${input.routineId}, ${client.id}, ${completedOn}, ${run.runNumber}, indexes, true, now() FROM generate_series(0, ${ejercicios.length - 1}) AS indexes ON CONFLICT (routine_id, client_id, completed_on, run_number, exercise_index) DO NOTHING`;
     if (input.completeAll) await transaction`INSERT INTO routine_exercise_completions (routine_id, client_id, completed_on, run_number, exercise_index, completed, completed_at) SELECT ${input.routineId}, ${client.id}, ${completedOn}, ${run.runNumber}, indexes, true, now() FROM generate_series(0, ${ejercicios.length - 1}) AS indexes ON CONFLICT (routine_id, client_id, completed_on, run_number, exercise_index) DO UPDATE SET completed = true, completed_at = now(), updated_at = now()`;
     else if (input.completed) await transaction`INSERT INTO routine_exercise_completions (routine_id, client_id, completed_on, run_number, exercise_index, completed, completed_at) VALUES (${input.routineId}, ${client.id}, ${completedOn}, ${run.runNumber}, ${input.exerciseIndex ?? null}, true, now()) ON CONFLICT (routine_id, client_id, completed_on, run_number, exercise_index) DO UPDATE SET completed = true, completed_at = EXCLUDED.completed_at, updated_at = now()`;
     else await transaction`INSERT INTO routine_exercise_completions (routine_id, client_id, completed_on, run_number, exercise_index, completed, completed_at) VALUES (${input.routineId}, ${client.id}, ${completedOn}, ${run.runNumber}, ${input.exerciseIndex ?? null}, false, null) ON CONFLICT (routine_id, client_id, completed_on, run_number, exercise_index) DO UPDATE SET completed = false, completed_at = null, updated_at = now()`;
     const [count] = await transaction`SELECT count(*) FILTER (WHERE completed)::int AS completed_count FROM routine_exercise_completions WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber} AND exercise_index BETWEEN 0 AND ${ejercicios.length - 1}`;
     const completedCount = Number(count.completed_count || 0); const completionPercent = Math.round(completedCount * 100 / ejercicios.length);
-    let sessionCompleted: Record<string, unknown> | null = null;
-    let offerCompleted = false;
-    if (completedCount === ejercicios.length) {
-      await transaction`UPDATE routine_timer_sessions SET active = false, completed_at = now(), elapsed_seconds = GREATEST(elapsed_seconds, ${input.elapsedSeconds}), updated_at = now() WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber}`;
-      const [offer] = await transaction`
-        SELECT o.id, o.session_id, c.owner_id, s.status AS session_status
-        FROM session_routine_offers o
-        JOIN sessions s ON s.id = o.session_id
-        JOIN clients c ON c.id = s.client_id
-        WHERE o.routine_id = ${input.routineId} AND o.client_id = ${client.id} AND o.status = 'offered'
-          AND s.status IN ('scheduled', 'completed')
-          AND (s.starts_at AT TIME ZONE 'America/Panama')::date = (now() AT TIME ZONE 'America/Panama')::date
-        FOR UPDATE OF o, s`;
-      // El día de la oferta lo decide el servidor (hora de Panamá), no la fecha que mande el teléfono: la oferta solo vale el día de la clase, y un cliente de viaje tiene otra fecha en su reloj.
-      // Una clase cancelada no se cierra (la rutina queda registrada igual); una ya marcada por Eileen solo cierra la oferta.
-      if (offer) {
-        sessionCompleted = offer.session_status === 'completed' ? { alreadyCompleted: true }
-          : await recordSessionComplianceInTransaction(transaction, String(offer.session_id), String(offer.owner_id), auth.sub, 'completed', 100, { permitirAnticipada: true });
-        if (!sessionCompleted) throw new Error('La clase vinculada a la rutina ya no está disponible para cerrarse');
-        await transaction`UPDATE session_routine_offers SET status = 'completed', completed_at = now(), completion_percent = 100, duration_seconds = ${input.elapsedSeconds} WHERE id = ${offer.id}`;
-        offerCompleted = true;
-      }
-    }
     const routineClosed = completedCount === ejercicios.length;
-    const [completion] = await transaction`INSERT INTO routine_completions (routine_id, client_id, completed_on, run_number, completion_percent, completed_at, assignment_id, elapsed_seconds, feeling, difficulty, feedback, marked_by_user_id, duration_seconds) VALUES (${input.routineId}, ${client.id}, ${completedOn}, ${run.runNumber}, ${completionPercent}, CASE WHEN ${routineClosed} THEN now() ELSE NULL END, ${routine.assignment_id}, ${input.elapsedSeconds}, ${input.feeling || null}, ${input.difficulty || null}, ${input.feedback || null}, ${auth.sub}, NULLIF(${input.elapsedSeconds}, 0)) ON CONFLICT (routine_id, client_id, completed_on, run_number) DO UPDATE SET completion_percent = EXCLUDED.completion_percent, completed_at = CASE WHEN ${routineClosed} THEN COALESCE(routine_completions.completed_at, EXCLUDED.completed_at) ELSE routine_completions.completed_at END, assignment_id = COALESCE(routine_completions.assignment_id, EXCLUDED.assignment_id), elapsed_seconds = EXCLUDED.elapsed_seconds, duration_seconds = COALESCE(EXCLUDED.duration_seconds, routine_completions.duration_seconds), feeling = COALESCE(EXCLUDED.feeling, routine_completions.feeling), difficulty = COALESCE(EXCLUDED.difficulty, routine_completions.difficulty), feedback = COALESCE(EXCLUDED.feedback, routine_completions.feedback), marked_by_user_id = EXCLUDED.marked_by_user_id, updated_at = now() RETURNING *`;
-    return { completion, completedOn, runNumber: run.runNumber, completedCount, totalExercises: ejercicios.length, routineCompleted: completedCount === ejercicios.length, offerCompleted, sessionCompleted: Boolean(sessionCompleted) };
+    const viaLink = routineClosed && Boolean(timer?.via_link);
+    let elapsedSeconds = input.elapsedSeconds;
+    let closed: Awaited<ReturnType<typeof cerrarClaseConRutina>> = { session: null, offer: false };
+    if (routineClosed) {
+      const [measured] = await transaction`UPDATE routine_timer_sessions SET active = false, completed_at = now(), elapsed_seconds = GREATEST(elapsed_seconds, ${elapsedSeconds}), updated_at = now() WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber} RETURNING elapsed_seconds`;
+      elapsedSeconds = Number(measured?.elapsed_seconds ?? elapsedSeconds);
+      closed = await cerrarClaseConRutina(transaction, { clientId: String(client.id), ownerId: String(client.owner_id), routineId: input.routineId, markedBy: auth.sub, completionPercent: 100, durationSeconds: elapsedSeconds || null,
+        travel: viaLink && !legacy?.completed_at && completedOn === fechaDeNegocioPanama() });
+    }
+    const [completion] = await transaction`INSERT INTO routine_completions (routine_id, client_id, completed_on, run_number, completion_percent, completed_at, assignment_id, elapsed_seconds, feeling, difficulty, feedback, marked_by_user_id, duration_seconds, via_link) VALUES (${input.routineId}, ${client.id}, ${completedOn}, ${run.runNumber}, ${completionPercent}, CASE WHEN ${routineClosed} THEN now() ELSE NULL END, ${routine.assignment_id}, ${elapsedSeconds}, ${input.feeling || null}, ${input.difficulty || null}, ${input.feedback || null}, ${auth.sub}, NULLIF(${elapsedSeconds}, 0), ${viaLink}) ON CONFLICT (routine_id, client_id, completed_on, run_number) DO UPDATE SET completion_percent = EXCLUDED.completion_percent, completed_at = CASE WHEN ${routineClosed} THEN COALESCE(routine_completions.completed_at, EXCLUDED.completed_at) ELSE routine_completions.completed_at END, assignment_id = COALESCE(routine_completions.assignment_id, EXCLUDED.assignment_id), elapsed_seconds = ${tiempoConservado(transaction)}, duration_seconds = NULLIF(${tiempoConservado(transaction)}, 0), via_link = routine_completions.via_link OR EXCLUDED.via_link, feeling = COALESCE(EXCLUDED.feeling, routine_completions.feeling), difficulty = COALESCE(EXCLUDED.difficulty, routine_completions.difficulty), feedback = COALESCE(EXCLUDED.feedback, routine_completions.feedback), marked_by_user_id = EXCLUDED.marked_by_user_id, updated_at = now() RETURNING *`;
+    return { completion, completedOn, runNumber: run.runNumber, completedCount, totalExercises: ejercicios.length, routineCompleted: routineClosed, offerCompleted: closed.offer, sessionCompleted: Boolean(closed.session) };
   });
   if (!result) return reply.code(404).send({ error: 'La rutina no está asignada a este cliente' });
   if (result.routineCompleted) {
     const [routine] = await sql`SELECT r.title, c.full_name, c.owner_id, c.service_mode FROM routine_assignments ra JOIN routines r ON r.id = ra.routine_id JOIN clients c ON c.id = ra.client_id WHERE ra.routine_id = ${input.routineId} AND ra.client_id = ${client.id} AND ra.active = true`;
     if (routine) {
-      await notifyRoutineActivity({ ownerId: routine.owner_id, clientId: client.id, routineId: input.routineId, completedOn: result.completedOn, runNumber: result.runNumber, kind: 'completed', clientName: routine.full_name, routineTitle: routine.title, elapsedSeconds: input.elapsedSeconds, completedCount: result.completedCount, totalExercises: result.totalExercises, feeling: result.completion.feeling, difficulty: result.completion.difficulty, feedback: result.completion.feedback, countsAsClass: Boolean(result.sessionCompleted), demo: routine.service_mode === 'demo' });
+      await notifyRoutineActivity({ ownerId: routine.owner_id, clientId: client.id, routineId: input.routineId, completedOn: result.completedOn, runNumber: result.runNumber, kind: 'completed', clientName: routine.full_name, routineTitle: routine.title, elapsedSeconds: Number(result.completion.elapsed_seconds), completedCount: result.completedCount, totalExercises: result.totalExercises, feeling: result.completion.feeling, difficulty: result.completion.difficulty, feedback: result.completion.feedback, countsAsClass: Boolean(result.sessionCompleted), demo: routine.service_mode === 'demo' });
       await sql`INSERT INTO audit_log (user_id, user_email, action, route, target_id, detail, ip)
         VALUES (${auth.sub}, ${auth.email || null}, 'routine.completed', '/api/portal/routine-exercise-completions', ${input.routineId},
-          ${sql.json({ clientName: routine.full_name, routineTitle: routine.title, completedOn: result.completedOn, elapsedSeconds: input.elapsedSeconds, exercises: result.totalExercises, countsAsClass: Boolean(result.sessionCompleted) })}, ${request.ip || null})`;
+          ${sql.json({ clientName: routine.full_name, routineTitle: routine.title, completedOn: result.completedOn, elapsedSeconds: Number(result.completion.elapsed_seconds), exercises: result.totalExercises, countsAsClass: Boolean(result.sessionCompleted) })}, ${request.ip || null})`;
     }
   }
   return reply.code(201).send(result);
@@ -8113,7 +8152,8 @@ app.post('/api/portal/routine-feedback', { preHandler: requireAuth }, async (req
       LIMIT 1
     )
     UPDATE routine_completions rc
-    SET feeling = ${input.feeling || null}, difficulty = ${input.difficulty || null}, feedback = ${input.feedback || null}, updated_at = now()
+    SET feeling = CASE WHEN ${input.feeling === undefined} THEN rc.feeling ELSE ${input.feeling || null} END, difficulty = CASE WHEN ${input.difficulty === undefined} THEN rc.difficulty ELSE ${input.difficulty || null} END,
+      feedback = CASE WHEN ${input.feedback === undefined} THEN rc.feedback ELSE ${input.feedback || null} END, updated_at = now()
     FROM target WHERE rc.id = target.id
     RETURNING rc.*
   `;
@@ -9104,40 +9144,33 @@ app.post('/api/public/routine/:token/complete', async (request, reply) => {
     const uses = await routineUses(transaction, fila.assignment_id as string | null, hoy);
     if (input.finishPending) {
       if (!uses.pending) sessionStateConflict('Esta rutina ya no tiene nada por confirmar.');
-      return { nueva: true, ...await finishStartedRun(transaction, uses.pending!.id, { markedBy: null, viaLink: true }) };
+      return { nueva: true, seconds: null, sessionCompleted: false, ...await finishStartedRun(transaction, uses.pending!.id, { markedBy: null, viaLink: true }) };
     }
     // Quien confirma sin haber iniciado (una página que quedó abierta de antes) gasta su uso aquí. Repetir la confirmación del día no gasta nada.
     const run = !uses.active && !isRoutinePlan && uses.completedToday ? { completedOn: hoy, runNumber: 1 } : await startRoutineUse(transaction, {
       assignmentId: fila.assignment_id as string | null, routineId: String(fila.routine_id), clientId: String(fila.client_id), day: hoy, allowRepeat: isRoutinePlan, requestedRunNumber: isRoutinePlan && !uses.active ? input.runNumber : undefined, viaLink: true
     });
     const { completedOn } = run;
-    await transaction`UPDATE routine_timer_sessions SET active = false, completed_at = COALESCE(completed_at, now()), elapsed_seconds = GREATEST(elapsed_seconds, ${input.durationSeconds ?? 0}), updated_at = now()
-      WHERE routine_id = ${fila.routine_id} AND client_id = ${fila.client_id} AND completed_on = ${completedOn}::date AND run_number = ${run.runNumber}`;
+    const delDia = transaction`routine_id = ${fila.routine_id} AND client_id = ${fila.client_id} AND completed_on = ${completedOn}::date AND run_number = ${run.runNumber}`;
+    const [timer] = await transaction`UPDATE routine_timer_sessions SET active = false, completed_at = COALESCE(completed_at, now()), elapsed_seconds = GREATEST(elapsed_seconds, ${input.durationSeconds ?? 0}), updated_at = now() WHERE ${delDia} RETURNING elapsed_seconds`;
+    // Un ejercicio marcado antes en el portal ya creó el registro: lo que cuenta es si la ejecución estaba terminada.
+    const [previa] = await transaction`SELECT completed_at FROM routine_completions WHERE ${delDia} FOR UPDATE`;
+    const nueva = !previa?.completed_at;
+    const seconds = Number(timer?.elapsed_seconds || input.durationSeconds || 0);
     const [saved] = await transaction`
-      INSERT INTO routine_completions (routine_id, client_id, completed_on, run_number, completion_percent, completed_at, assignment_id, marked_by_user_id, duration_seconds, via_link)
-      VALUES (${fila.routine_id}, ${fila.client_id}, ${completedOn}::date, ${run.runNumber}, ${input.completionPercent}, now(), ${isRoutinePlan ? fila.assignment_id : null}::uuid, NULL, ${input.durationSeconds ?? null}, true)
+      INSERT INTO routine_completions (routine_id, client_id, completed_on, run_number, completion_percent, completed_at, assignment_id, marked_by_user_id, elapsed_seconds, duration_seconds, via_link)
+      VALUES (${fila.routine_id}, ${fila.client_id}, ${completedOn}::date, ${run.runNumber}, ${input.completionPercent}, now(), ${isRoutinePlan ? fila.assignment_id : null}::uuid, NULL, ${seconds}, ${seconds || null}, true)
       ON CONFLICT (routine_id, client_id, completed_on, run_number) DO UPDATE SET completion_percent = EXCLUDED.completion_percent, via_link = true,
         completed_at = COALESCE(routine_completions.completed_at, EXCLUDED.completed_at), assignment_id = COALESCE(routine_completions.assignment_id, EXCLUDED.assignment_id),
-        duration_seconds = COALESCE(EXCLUDED.duration_seconds, routine_completions.duration_seconds), updated_at = now()
-      RETURNING (xmax = 0) AS nueva`;
-    return { nueva: Boolean(saved.nueva), completedOn, runNumber: run.runNumber };
+        elapsed_seconds = ${tiempoConservado(transaction)}, duration_seconds = NULLIF(${tiempoConservado(transaction)}, 0), updated_at = now()
+      RETURNING duration_seconds`;
+    // En un día de viaje, confirmar la rutina cuenta como su clase de ESE día (J-107); si era la rutina ofrecida, cierra la clase que reemplaza.
+    const { session } = completedOn === hoy ? await cerrarClaseConRutina(transaction, { clientId: String(fila.client_id), ownerId: String(fila.owner_id), routineId: String(fila.routine_id),
+      markedBy: String(fila.portal_user_id ?? fila.owner_id), completionPercent: input.completionPercent, durationSeconds: seconds || null, travel: nueva }) : { session: null };
+    return { nueva, completedOn, runNumber: run.runNumber, seconds: saved.duration_seconds == null ? null : Number(saved.duration_seconds), sessionCompleted: Boolean(session) };
   });
-  // En un día de viaje, confirmar la rutina cuenta como su clase de ESE día (J-107). Solo ese día: las clases de días anteriores ya se resolvieron.
-  let claseCerrada: Record<string, unknown> | null = null;
-  if (registro.nueva && registro.completedOn === hoy) {
-    const [clase] = await sql`
-      SELECT s.id FROM sessions s
-      WHERE s.client_id = ${fila.client_id} AND s.status = 'scheduled' AND NOT COALESCE(s.paused_hold, false)
-        AND (s.starts_at AT TIME ZONE 'America/Panama')::date = ${hoy}::date
-        AND EXISTS (SELECT 1 FROM client_travel t WHERE t.client_id = s.client_id AND ${hoy}::date BETWEEN t.starts_on AND COALESCE(t.ends_on, DATE '9999-12-31'))
-      ORDER BY s.starts_at LIMIT 1`;
-    if (clase) {
-      try { claseCerrada = await recordSessionCompliance(String(clase.id), String(fila.owner_id), String(fila.portal_user_id ?? fila.owner_id), 'completed', input.completionPercent, { permitirAnticipada: true }); }
-      catch (error) { app.log.warn({ err: error, sessionId: clase.id }, 'La rutina por enlace se cumplió pero la clase no pudo marcarse como realizada'); }
-    }
-  }
-  await avisarRutinaCumplida({ id: fila.client_id, owner_id: fila.owner_id, full_name: fila.full_name, service_mode: fila.service_mode }, String(fila.title), input.completionPercent, input.durationSeconds ?? null, Boolean(claseCerrada), String(fila.routine_id), registro.completedOn, registro.runNumber);
-  return { completed: true, sessionCompleted: Boolean(claseCerrada), runNumber: registro.runNumber, completedOn: registro.completedOn };
+  await avisarRutinaCumplida({ id: fila.client_id, owner_id: fila.owner_id, full_name: fila.full_name, service_mode: fila.service_mode }, String(fila.title), input.completionPercent, registro.seconds, registro.sessionCompleted, String(fila.routine_id), registro.completedOn, registro.runNumber);
+  return { completed: true, sessionCompleted: registro.sessionCompleted, runNumber: registro.runNumber, completedOn: registro.completedOn };
 });
 
 // Dar por perdida una clase programada (J-104/J-107): es la consecuencia de "cancela el cliente y no reprograma": cuenta como incumplida y consume la clase del plan; a quien entrena
@@ -9216,7 +9249,7 @@ async function darPorPerdidasClasesConRutinaVencida(ownerId?: string) {
         };
       });
       if (!resultado) continue;
-      const expirationMessage = resultado.esCredito ? `se sumó a la factura a crédito por $${resultado.creditPrice.toFixed(2)}` : undefined;
+      const expirationMessage = resultado.esCredito ? `queda como cobrable a crédito: $${resultado.creditPrice.toFixed(2)}` : undefined;
       await notifyRoutineActivity({
         ownerId: resultado.ownerId, clientId: resultado.clientId, routineId: resultado.routineId,
         completedOn: resultado.completedOn, kind: 'expired', clientName: resultado.clientName,

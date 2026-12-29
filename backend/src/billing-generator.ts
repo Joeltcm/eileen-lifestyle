@@ -283,11 +283,14 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
         if (!line.sessionsReference) { reason = `${reason ? `${reason} ` : ''}${line.beneficiaryName} tomó ${clases} durante su reserva, pero su concepto no tiene número de clases: se cobran a mano.`; continue; }
         // Una factura omitida se crea a mano: estas clases no se agregan ahí, porque la siguiente automática las cobra.
         if (status === 'omitida') { reason = `${reason ?? ''} No agregues ${n === 1 ? 'la' : 'las'} ${clases} que ${line.beneficiaryName} tomó durante su reserva: ${n === 1 ? 'se cobra sola' : 'se cobran solas'} en la factura siguiente.`.trim(); continue; }
-        const unitPrice = redondearDinero(line.price * (1 - reserva.percent / 100) / line.sessionsReference);
-        if (!unitPrice) continue;
+        // Se reparte en centavos lo que falta de la mensualidad: el acumulado por clases nunca pasa de ella, aunque el precio por clase no sea exacto.
+        const falta = centavos(line.price) - centavos(redondearDinero(line.price * reserva.percent / 100)); const porCiclo = line.sessionsReference;
+        const acumulado = (clasesCobradas: number) => Math.floor(clasesCobradas / porCiclo) * falta + Math.round(falta * (clasesCobradas % porCiclo) / porCiclo);
+        const amount = desdeCentavos(acumulado(tomadas) - acumulado(reserva.charged));
+        if (!falta) continue;
         reserva.charged += n;
         invoiceLines.push({ subscriptionId: line.id, beneficiaryId: line.beneficiaryId, beneficiaryName: line.beneficiaryName, reservationId: reserva.id, lineType: 'sesion',
-          description: `${clases} durante la reserva de horario, ${100 - reserva.percent} % restante · ${fechaDmy(reserva.starts)} → ${fechaDmy(hasta)}`, quantity: n, unitAmount: unitPrice, amount: redondearDinero(n * unitPrice), sessionsReference: null });
+          description: `${clases} durante la reserva de horario, ${100 - reserva.percent} % restante · ${fechaDmy(reserva.starts)} → ${fechaDmy(hasta)}`, quantity: n, unitAmount: desdeCentavos(Math.round(falta / porCiclo)), amount, sessionsReference: null });
       }
       const total = desdeCentavos(invoiceLines.reduce((sum, line) => sum + centavos(line.amount), 0));
       if (projection && status === 'programada' && !reason) {

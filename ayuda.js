@@ -74,6 +74,15 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-29-v395-cobros-y-rutinas', version: 395, date: '29-12-2026', title: 'Cobros sin duplicados y rutinas que sí cuentan',
+    items: [
+      { icon: '💳', title: 'Un cobro no se guarda dos veces', text: 'Si se corta la conexión al registrar un cobro, toca el botón otra vez: no se duplica. Además, espera a que carguen las facturas y te pregunta antes de dejar una sin pagar.', go: { label: 'Ver cobros y facturación', help: 'facturacion' } },
+      { icon: '🏋️', title: 'La rutina cuenta como su clase', text: 'Si la rutina reemplaza una clase, o el cliente está de viaje y usa el enlace, puede empezar en el enlace y terminar en su portal, o al revés. La clase queda cumplida.' },
+      { icon: '⏱️', title: 'Tiempo y comentarios completos', text: 'Detener el cronómetro ya no lo pone en cero, y el cliente ve lo que te escribió cuando vuelve a abrir su rutina.' },
+      { icon: 'ⓘ', title: 'Cancelaciones a crédito, bien explicadas', text: 'La guía de la Agenda ahora dice lo que ocurre: una clase a crédito que se cancela sola queda como cobrable, y puedes cambiarlo antes de su factura.' }
+    ]
+  },
+  {
     id: '2026-12-28-v392-usos-de-rutina', version: 392, date: '28-12-2026', title: 'Tú decides cuántas veces se usa cada rutina',
     items: [
       { icon: '🔢', title: 'Usos por rutina', text: 'Al crear una rutina o enviar su enlace eliges cuántas veces puede usarla. Sale en **1** y puedes subirlo o dejarlo «Sin límite». Cada vez que toca «Iniciar» gasta un uso, desde el enlace o desde su portal. Las rutinas que ya habías enviado siguen sin límite.' },
@@ -828,7 +837,7 @@ const helpTopics = [
       ]),
       helpP('Tus clientes también tienen **Mis informes** en su portal: su asistencia, su peso y su estado de cuenta, para que los descarguen ellos mismos.'),
       helpSteps('Cómo leer el cumplimiento de clases', [
-        { text: 'Cuenta las clases **cumplidas** y las **sin hacer**; el cumplimiento es el porcentaje de cumplidas.' },
+        { text: 'Cuenta las clases **cumplidas** y las **sin hacer**; el cumplimiento es el promedio de lo que completó en cada una. Una clase hecha al 50 % suma la mitad.' },
         { text: 'Las clases pendientes, futuras, pausadas y canceladas por ti no entran en la cuenta.' }
       ]),
       helpSteps('Cómo leer el informe de rutinas', [
