@@ -135,3 +135,18 @@ test('U12) el aviso de inicio dice el uso, y el video de un ejercicio no se abre
   await e.iniciar(); const [aviso] = await db`SELECT body FROM routine_activity_notifications WHERE client_id = ${e.clientId} AND kind = 'started'`;
   assert.match(aviso.body, /Uso 1 de 2/);
 });
+
+for (const servicio of ['rutinas', 'presencial']) test(`U13) enlace anterior y portal con la versión nueva (${servicio}): un entrenamiento, un uso, y terminar en cualquiera lo cierra`, async () => {
+  for (const [empieza, termina] of [['enlace', 'portal'], ['portal', 'enlace']]) {
+    const e = await escenario({ servicio, maxUses: 2 });
+    assert.equal((await api.patch(`/api/routines/${e.routineId}`, { title: 'Nueva', sessionsPerWeek: 2, exercises: [...EJERCICIOS, { name: 'Plancha' }], confirmVersion: true })).estado, 200);
+    const vigente = (await e.enPortal()).id; assert.notEqual(vigente, e.routineId);
+    const enPortal = () => e.portal.post('/api/portal/routine-activity', { routineId: vigente, completedOn: hoy(), kind: 'started' });
+    for (const paso of empieza === 'enlace' ? [e.iniciar, enPortal, e.iniciar] : [enPortal, e.iniciar, enPortal]) assert.equal((await paso()).estado, 201);
+    assert.deepEqual([(await e.ver()).uses.used, (await e.enPortal()).uses.used], [1, 1]);
+    const fin = termina === 'enlace' ? await e.terminar() : await e.portal.post('/api/portal/routine-exercise-completions', { routineId: vigente, completedOn: hoy(), completeAll: true, completed: true, elapsedSeconds: 60 });
+    assert.ok(fin.estado < 300, JSON.stringify(fin.datos));
+    const { uses } = await e.ver(); assert.deepEqual([uses.used, uses.left, uses.active, uses.pending, uses.completedToday], [1, 1, null, null, true]);
+    const avisos = await db`SELECT kind FROM routine_activity_notifications WHERE client_id = ${e.clientId} AND kind = 'started'`; assert.equal(avisos.length, 1, 'un solo aviso de inicio');
+  }
+});

@@ -1,4 +1,4 @@
-const APP_VERSION = '393';
+const APP_VERSION = '394';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -7669,7 +7669,7 @@ async function mostrarRutinaPublica(token) {
     const repite = vista.repeatable || vista.serviceType === 'rutinas';
     // El reloj de este teléfono solo vale para la ejecución en curso: uno viejo no abre un entrenamiento nuevo.
     if (!uses.active) localStorage.removeItem(claveReloj);
-    const hecha = vista.completedToday && !uses.active;
+    const hecha = (vista.completedToday || uses.completedToday) && !uses.active;
     const hoyClase = (vista.classes || []).find(item => item.dia === vista.today && item.status === 'scheduled');
     const proximas = (vista.classes || []).filter(item => item.status === 'scheduled' && item.dia !== vista.today);
     raiz.innerHTML = `${marca}

@@ -3562,13 +3562,16 @@ async function startRoutineUse(transaction: TransactionSql, input: {
   const today = fechaDeNegocioPanama();
   if (input.assignmentId) await transaction`SELECT id FROM routine_assignments WHERE id = ${input.assignmentId} FOR UPDATE`;
   const before = await routineUses(transaction, input.assignmentId, today);
-  const continues = before.active && (input.requestedRunNumber == null || input.requestedRunNumber === before.active.runNumber || before.active.completedOn !== input.day) ? before.active : null;
+  const continues = before.active && (input.requestedRunNumber == null || before.active.routineId !== input.routineId || input.requestedRunNumber === before.active.runNumber || before.active.completedOn !== input.day) ? before.active : null;
   if (!continues && before.max != null) {
     if (before.left === 0) sessionStateConflict(before.max === 1 ? 'Ya usaste esta rutina. Si necesitas hacerla otra vez, escríbele a Eileen.' : `Ya usaste las ${before.max} veces de esta rutina. Si necesitas otra, escríbele a Eileen.`);
     if (!input.allowRepeat && before.completedToday) sessionStateConflict('Ya completaste esta rutina hoy. Puedes volver a usarla otro día.');
   }
   const completedOn = continues?.completedOn ?? input.day;
-  const runNumber = continues?.runNumber ?? (await resolveRoutineRunNumber(transaction, { routineId: input.routineId, clientId: input.clientId, completedOn, requestedRunNumber: input.requestedRunNumber, allowRepeat: input.allowRepeat })).runNumber;
+  // Un enlace enviado antes de cambiar los ejercicios abre la versión anterior y el portal la vigente: es el mismo entrenamiento, así que se muda a la que está usando.
+  const moves = continues != null && continues.routineId !== input.routineId;
+  const runNumber = continues && !moves ? continues.runNumber : (await resolveRoutineRunNumber(transaction, { routineId: input.routineId, clientId: input.clientId, completedOn, requestedRunNumber: moves ? undefined : input.requestedRunNumber, allowRepeat: input.allowRepeat })).runNumber;
+  if (continues && moves) await transaction`UPDATE routine_timer_sessions SET routine_id = ${input.routineId}, run_number = ${runNumber}, updated_at = now() WHERE id = ${continues.id}`;
   const [row] = await transaction`
     INSERT INTO routine_timer_sessions (routine_id, client_id, completed_on, run_number, started_at, elapsed_seconds, active, assignment_id, via_link)
     VALUES (${input.routineId}, ${input.clientId}, ${completedOn}, ${runNumber}, now(), ${input.elapsedSeconds ?? 0}, true, ${input.assignmentId}, ${input.viaLink ?? false})
@@ -8035,7 +8038,9 @@ app.post('/api/portal/routine-exercise-completions', { preHandler: requireAuth }
     if (!routine || !routineAssignmentIsAvailable(routine as Record<string, unknown>)) return null;
     // Si empezó antes de medianoche, sus ejercicios siguen siendo de ese entrenamiento.
     const { active } = await routineUses(transaction, String(routine.assignment_id), fechaDeNegocioPanama());
-    const completedOn = active?.completedOn ?? routineRunDay(routine as Record<string, unknown>, input.completedOn);
+    const day = routineRunDay(routine as Record<string, unknown>, input.completedOn);
+    const completedOn = active?.completedOn ?? day;
+    if (active && active.routineId !== input.routineId) await startRoutineUse(transaction, { assignmentId: String(routine.assignment_id), routineId: input.routineId, clientId: String(client.id), day, allowRepeat: isWindowedAssignment(routine as Record<string, unknown>) });
     const run = await resolveRoutineRunNumber(transaction, { routineId: input.routineId, clientId: String(client.id), completedOn, requestedRunNumber: input.runNumber, keepLatestWhenUnspecified: true, allowRepeat: isWindowedAssignment(routine as Record<string, unknown>) });
     if (input.completed || input.completeAll) { const [timer] = await transaction`SELECT id FROM routine_timer_sessions WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber}`; if (!timer) throw new Error('Inicia el cronómetro antes de marcar o completar ejercicios'); }
     const ejercicios = Array.isArray(routine.exercises) ? routine.exercises : [];
@@ -9102,9 +9107,9 @@ app.post('/api/public/routine/:token/complete', async (request, reply) => {
       return { nueva: true, ...await finishStartedRun(transaction, uses.pending!.id, { markedBy: null, viaLink: true }) };
     }
     // Quien confirma sin haber iniciado (una página que quedó abierta de antes) gasta su uso aquí. Repetir la confirmación del día no gasta nada.
-    const run = uses.active ?? (!isRoutinePlan && uses.completedToday ? { completedOn: hoy, runNumber: 1 } : await startRoutineUse(transaction, {
-      assignmentId: fila.assignment_id as string | null, routineId: String(fila.routine_id), clientId: String(fila.client_id), day: hoy, allowRepeat: isRoutinePlan, requestedRunNumber: isRoutinePlan ? input.runNumber : undefined, viaLink: true
-    }));
+    const run = !uses.active && !isRoutinePlan && uses.completedToday ? { completedOn: hoy, runNumber: 1 } : await startRoutineUse(transaction, {
+      assignmentId: fila.assignment_id as string | null, routineId: String(fila.routine_id), clientId: String(fila.client_id), day: hoy, allowRepeat: isRoutinePlan, requestedRunNumber: isRoutinePlan && !uses.active ? input.runNumber : undefined, viaLink: true
+    });
     const { completedOn } = run;
     await transaction`UPDATE routine_timer_sessions SET active = false, completed_at = COALESCE(completed_at, now()), elapsed_seconds = GREATEST(elapsed_seconds, ${input.durationSeconds ?? 0}), updated_at = now()
       WHERE routine_id = ${fila.routine_id} AND client_id = ${fila.client_id} AND completed_on = ${completedOn}::date AND run_number = ${run.runNumber}`;

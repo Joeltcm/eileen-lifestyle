@@ -2,7 +2,7 @@
 // Es la única cuenta: la usan el enlace, el portal, el expediente y la campanita.
 import type { TransactionSql } from 'postgres';
 
-export type RoutineRun = { id: string; completedOn: string; runNumber: number; startedAt: string };
+export type RoutineRun = { id: string; routineId: string; completedOn: string; runNumber: number; startedAt: string };
 export type RoutineUses = {
   max: number | null; used: number; left: number | null;
   /** Iniciada y sin terminar, todavía dentro de su día: se continúa sin gastar otro uso. */
@@ -16,13 +16,13 @@ export type RoutineUses = {
 // Quien empieza cerca de medianoche no pierde su entrenamiento al cambiar el día.
 const HORAS_EN_CURSO = 6;
 
-type Fila = { id: string; completed_on: string; run_number: number; started_at: string | Date; closed: boolean };
+type Fila = { id: string; routine_id: string; completed_on: string; run_number: number; started_at: string | Date; closed: boolean };
 const enCurso = (fila: Fila, today: string) => fila.completed_on === today || Date.now() - new Date(fila.started_at).getTime() < HORAS_EN_CURSO * 3600_000;
 
 export function summarizeUses(max: number | null, rows: Fila[], today: string): RoutineUses {
   const ordered = [...rows].sort((a, b) => new Date(a.started_at).getTime() - new Date(b.started_at).getTime());
   const last = ordered[ordered.length - 1];
-  const open = last && !last.closed ? { id: last.id, completedOn: last.completed_on, runNumber: Number(last.run_number), startedAt: new Date(last.started_at).toISOString() } : null;
+  const open = last && !last.closed ? { id: last.id, routineId: last.routine_id, completedOn: last.completed_on, runNumber: Number(last.run_number), startedAt: new Date(last.started_at).toISOString() } : null;
   const active = open && enCurso(last, today) ? open : null;
   return {
     max, used: rows.length, left: max == null ? null : Math.max(0, max - rows.length),
@@ -37,7 +37,7 @@ export async function routineUsesByAssignment(db: TransactionSql, assignmentIds:
   if (!assignmentIds.length) return new Map();
   const assignments = await db`SELECT id::text AS id, max_uses FROM routine_assignments WHERE id = ANY(${assignmentIds}::uuid[])`;
   const rows = await db`
-    SELECT ts.id::text AS id, ts.assignment_id::text AS assignment_id, ts.completed_on::text AS completed_on, ts.run_number, ts.started_at,
+    SELECT ts.id::text AS id, ts.routine_id::text AS routine_id, ts.assignment_id::text AS assignment_id, ts.completed_on::text AS completed_on, ts.run_number, ts.started_at,
       (rc.id IS NOT NULL AND (rc.completed_at IS NOT NULL OR rc.completion_percent >= 100)) AS closed
     FROM routine_timer_sessions ts
     LEFT JOIN routine_completions rc ON rc.routine_id = ts.routine_id AND rc.client_id = ts.client_id AND rc.completed_on = ts.completed_on AND rc.run_number = ts.run_number
