@@ -635,7 +635,7 @@ const helpTopics = [
         { text: '**Disponible desde** es cuándo empieza a verla (por defecto, hoy). **Fecha límite para cumplirla** es hasta cuándo.' },
         { text: 'Guarda. El cliente la ve en «Mis rutinas» de su portal y recibe el aviso.' }
       ]),
-      helpTip('Si ya la tenías guardada sin cliente, ábrela desde «Rutinas», elígele a la persona y fíjale fecha. Para una rutina nueva a partir de otra, usa duplicar y cámbiale lo que necesites.'),
+      helpTip('Cada rutina es de **un solo cliente**. Para dársela a otra persona, o asignar una que guardaste sin cliente, toca «Reutilizar» en la rutina: se crea una copia, eliges a quién va y cuántas veces puede usarla. Los usos, el enlace y el seguimiento de cada copia son aparte, y editar una no cambia las demás.'),
       helpSteps('Enviar por enlace (sin cuenta)', [
         { text: 'Desde la rutina, genera un **enlace temporal**: sirve para alguien que está de viaje o que aún no tiene portal.' },
         { text: 'Elige cuántas **veces puede usarla** y compártelo por WhatsApp: el mensaje ya le avisa de sus usos. Quien lo abre inicia la rutina con cronómetro y puede marcar que la terminó.' }
