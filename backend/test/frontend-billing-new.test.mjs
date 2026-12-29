@@ -229,7 +229,7 @@ test('cliente de viaje y rutina por enlace (J-107): marcador en calendario, expe
   assert.match(app, /data-viaje-aviso/); assert.match(app, /data-share-routine/);
   assert.match(app, /rutinaPublicaDelHash/); assert.match(app, /mostrarRutinaPublica/); assert.match(app, /\/api\/public\/routine\//);
   assert.ok(html.indexOf('id="public-routine"') < html.indexOf('<script src="./app.js'), 'el contenedor público existe antes de que corra app.js');
-  assert.match(app, /confirmar la rutina que le enviaste por enlace el día de esa clase/);
+  assert.match(app, /terminar su rutina el día de esa clase/);
 });
 
 test('cancelación automática por viaje (J-108): la guía, el aviso y la agenda dejan el registro del viaje como justificación', async () => {

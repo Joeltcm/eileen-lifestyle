@@ -1,4 +1,4 @@
-const APP_VERSION = '395';
+const APP_VERSION = '396';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -300,6 +300,13 @@ function confirmarGuardado(resumen) {
 
 const peticionesEnVuelo = new Map();
 
+// La sesión dejó de valer (venció, o la contraseña cambió en otro aparato): se vuelve a la entrada en vez de dejar una pantalla que ya no guarda nada.
+function sesionCerrada(motivo) {
+  if (!authToken) return;
+  localStorage.removeItem(authKey); authToken = null;
+  modal.close(); showAuth(false);
+  document.getElementById('login-error').textContent = /contraseña/.test(motivo || '') ? motivo : 'La sesión venció. Inicia sesión nuevamente.';
+}
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   const isPassThroughBody = options.body instanceof FormData || (typeof Blob !== 'undefined' && options.body instanceof Blob);
@@ -318,7 +325,7 @@ async function api(path, options = {}) {
     const response = await fetch(`${API_BASE}${path}`, { method: metodo, headers, cache: options.auth === false ? 'no-store' : undefined, body: options.body === undefined || isPassThroughBody ? options.body : JSON.stringify(options.body) });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      if (response.status === 401 && options.auth !== false) { localStorage.removeItem(authKey); authToken = null; }
+      if (response.status === 401 && options.auth !== false) sesionCerrada(payload.error);
       const error = new Error(payload.error || payload.message || 'No fue posible completar la solicitud');
       error.status = response.status;
       error.code = payload.code;
@@ -905,7 +912,7 @@ function renderCalendar() {
     grid.innerHTML = names.map((name, index) => {
       const date = addDays(range.start, index); const key = dateKey(date);
       const sessions = visibleSessions.filter(session => session.date === key);
-      return `<button type="button" class="day-col ${key === dateKey(today) ? 'today' : ''} ${key === dateKey(calendarCursor) ? 'selected' : ''}" data-calendar-date="${key}"><span class="day-name">${name}</span><span class="day-num">${date.getDate()}</span>${sessions.map(session => `<span class="session-chip ${estadoSesion(session)} ${sesionAMover === session.id ? 'moviendo' : ''}" data-mover-sesion="${session.id}" draggable="${session.status === 'scheduled' && !sesionEnPausa(session)}"><b>${session.time}</b> ${sesionEnPausa(session) ? '⏸ ' : ''}${sesionDeViaje(session) ? '✈ ' : ''}${session.client.split(' ')[0]}</span>`).join('')}${routineRunsOn(key).map(run => `<span class="session-chip rutina-hecha" title="${escapeHtml(`Rutina hecha: ${run.clientName} · ${run.routineTitle} · ${routineRunLabel(run)}`)}">${routineRunTime(run) ? `<b>${routineRunTime(run)}</b> ✓ ` : '<b>✓</b> '}${escapeHtml(run.clientName.split(' ')[0])}</span>`).join('')}</button>`;
+      return `<button type="button" class="day-col ${key === dateKey(today) ? 'today' : ''} ${key === dateKey(calendarCursor) ? 'selected' : ''}" data-calendar-date="${key}"><span class="day-name">${name}</span><span class="day-num">${date.getDate()}</span>${sessions.map(session => `<span class="session-chip ${estadoSesion(session)} ${sesionAMover === session.id ? 'moviendo' : ''}" data-mover-sesion="${session.id}" draggable="${session.status === 'scheduled' && !sesionEnPausa(session)}"><b>${session.time}</b> ${sesionEnPausa(session) ? '⏸ ' : ''}${sesionDeViaje(session) ? '✈ ' : ''}${escapeHtml(session.client.split(' ')[0])}</span>`).join('')}${routineRunsOn(key).map(run => `<span class="session-chip rutina-hecha" title="${escapeHtml(`Rutina hecha: ${run.clientName} · ${run.routineTitle} · ${routineRunLabel(run)}`)}">${routineRunTime(run) ? `<b>${routineRunTime(run)}</b> ✓ ` : '<b>✓</b> '}${escapeHtml(run.clientName.split(' ')[0])}</span>`).join('')}</button>`;
     }).join('');
     requestAnimationFrame(() => {
       const selected = grid.querySelector('.selected');
@@ -921,7 +928,7 @@ function renderCalendar() {
     grid.innerHTML = `${names.map(name => `<span class="month-weekday">${name}</span>`).join('')}${Array.from({ length: cells }, (_, index) => {
       const date = addDays(gridStart, index); const key = dateKey(date);
       const sessions = data.sessions.filter(session => session.date === key).sort((a, b) => a.time.localeCompare(b.time));
-      return `<button type="button" class="month-day ${date.getMonth() !== calendarCursor.getMonth() ? 'outside' : ''} ${key === dateKey(today) ? 'today' : ''}" data-calendar-date="${key}"><span class="month-day-number">${date.getDate()}</span><span class="month-events">${sessions.slice(0, 2).map(session => `<span class="month-event ${estadoSesion(session)}"><i></i><b>${session.time}</b> ${sesionEnPausa(session) ? '⏸ ' : ''}${sesionDeViaje(session) ? '✈ ' : ''}${session.client.split(' ')[0]}</span>`).join('')}${sessions.length > 2 ? `<small>+${sessions.length - 2} más</small>` : ''}${routineRunsOn(key).length ? `<small class="month-routine" title="Rutinas hechas por los clientes">✓ ${routineRunsOn(key).length} rutina${routineRunsOn(key).length === 1 ? '' : 's'}</small>` : ''}</span></button>`;
+      return `<button type="button" class="month-day ${date.getMonth() !== calendarCursor.getMonth() ? 'outside' : ''} ${key === dateKey(today) ? 'today' : ''}" data-calendar-date="${key}"><span class="month-day-number">${date.getDate()}</span><span class="month-events">${sessions.slice(0, 2).map(session => `<span class="month-event ${estadoSesion(session)}"><i></i><b>${session.time}</b> ${sesionEnPausa(session) ? '⏸ ' : ''}${sesionDeViaje(session) ? '✈ ' : ''}${escapeHtml(session.client.split(' ')[0])}</span>`).join('')}${sessions.length > 2 ? `<small>+${sessions.length - 2} más</small>` : ''}${routineRunsOn(key).length ? `<small class="month-routine" title="Rutinas hechas por los clientes">✓ ${routineRunsOn(key).length} rutina${routineRunsOn(key).length === 1 ? '' : 's'}</small>` : ''}</span></button>`;
     }).join('')}`;
   }
   // Después de las ramas: cada una reescribe grid.className entero, así que
@@ -994,7 +1001,7 @@ function renderRoutines() {
   document.getElementById('routine-grid').innerHTML = data.routines.map(routine => {
     const asignados = (routine.assignedClientIds || []).map(id => data.clients.find(client => client.id === id)?.name).filter(Boolean);
     const uso = routine.deliveryCount ? `Enviada a ${routine.deliveryClients} cliente${routine.deliveryClients === 1 ? '' : 's'} · última ${fechaHoraPanama(routine.lastSentAt, false)}` : 'Aún no se ha enviado';
-    return `<article class="routine-card"><span class="routine-icon">⌁</span><h3>${escapeHtml(routine.title)}</h3><p class="routine-descripcion">${escapeHtml(routine.description)}</p>${routine.exercises.length ? `<div class="exercise-preview">${routine.exercises.map((exercise, index) => `<span${index >= 4 ? ' class="exercise-extra"' : ''}>${exerciseLabel(exercise)}</span>`).join('')}${routine.exercises.length > 4 ? `<button type="button" class="exercise-more" data-toggle-exercises="${routine.exercises.length - 4}" aria-expanded="false">+${routine.exercises.length - 4} más</button>` : ''}</div>` : ''}<footer><span class="routine-usage">${uso}</span><br>${routine.clients} cliente${routine.clients !== 1 ? 's' : ''} asignado${routine.clients !== 1 ? 's' : ''}${asignados.length ? `<br><span>Para: ${escapeHtml(asignados.join(', '))}</span>` : ''} · ${routine.sessions} ${routine.sessions === 1 ? 'sesión' : 'sesiones'} / semana · ${routine.exercises.length} ejercicio${routine.exercises.length !== 1 ? 's' : ''} · ${routineVideoCount(routine)} con video${routine.dueOn ? `<br><span class="routine-due${dateOnly(routine.dueOn) < hoyPanama() ?' overdue' : ''}">Fecha límite: ${fechaCorta(routine.dueOn)}</span>` : ''}</footer><div class="client-actions">${routine.assignedClientIds?.[0] ? `<button class="secondary" data-share-routine="${routine.id}">Enviar enlace</button>` : ''}<button class="secondary" data-open-routine="${routine.id}">Ver rutina</button><button class="secondary" data-edit-routine="${routine.id}">Editar</button><button class="secondary" data-duplicate-routine="${routine.id}">Reutilizar</button><button class="secondary" data-delete-routine="${routine.id}">Eliminar</button></div></article>`;
+    return `<article class="routine-card"><span class="routine-icon">⌁</span><h3>${escapeHtml(routine.title)}</h3><p class="routine-descripcion">${escapeHtml(routine.description)}</p>${routine.exercises.length ? `<div class="exercise-preview">${routine.exercises.map((exercise, index) => `<span${index >= 4 ? ' class="exercise-extra"' : ''}>${escapeHtml(exerciseLabel(exercise))}</span>`).join('')}${routine.exercises.length > 4 ? `<button type="button" class="exercise-more" data-toggle-exercises="${routine.exercises.length - 4}" aria-expanded="false">+${routine.exercises.length - 4} más</button>` : ''}</div>` : ''}<footer><span class="routine-usage">${uso}</span><br>${routine.clients} cliente${routine.clients !== 1 ? 's' : ''} asignado${routine.clients !== 1 ? 's' : ''}${asignados.length ? `<br><span>Para: ${escapeHtml(asignados.join(', '))}</span>` : ''} · ${routine.sessions} ${routine.sessions === 1 ? 'sesión' : 'sesiones'} / semana · ${routine.exercises.length} ejercicio${routine.exercises.length !== 1 ? 's' : ''} · ${routineVideoCount(routine)} con video${routine.dueOn ? `<br><span class="routine-due${dateOnly(routine.dueOn) < hoyPanama() ?' overdue' : ''}">Fecha límite: ${fechaCorta(routine.dueOn)}</span>` : ''}</footer><div class="client-actions">${routine.assignedClientIds?.[0] ? `<button class="secondary" data-share-routine="${routine.id}">Enviar enlace</button>` : ''}<button class="secondary" data-open-routine="${routine.id}">Ver rutina</button><button class="secondary" data-edit-routine="${routine.id}">Editar</button><button class="secondary" data-duplicate-routine="${routine.id}">Reutilizar</button><button class="secondary" data-delete-routine="${routine.id}">Eliminar</button></div></article>`;
   }).join('');
 }
 function renderPlans() {
@@ -1315,7 +1322,7 @@ async function protectedBlob(path, mensajeSiFalla = 'No fue posible generar el d
   const response = await fetch(`${API_BASE}${path}`, { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
-    if (response.status === 401) { localStorage.removeItem(authKey); authToken = null; }
+    if (response.status === 401) sesionCerrada(payload.error);
     throw new Error(payload.error || mensajeSiFalla);
   }
   return response.blob();
@@ -1819,7 +1826,7 @@ function guiaDeCancelaciones() {
     <h3>Cliente de viaje <small>marcado en su expediente</small></h3>
     <ul>
       <li>Viajar <b>no pausa su plan ni su cobro</b>. Sus clases de esos días salen en azul con ✈.</li>
-      <li>Para que cada clase cuente, debe <b>confirmar la rutina que le enviaste por enlace el día de esa clase</b>. Si la confirma, la clase cuenta como dada.</li>
+      <li>Para que cada clase cuente, debe <b>terminar su rutina el día de esa clase</b>, desde su portal o por el enlace que le enviaste. Si la termina, la clase cuenta como dada.</li>
       <li>Si no hay acción —no se le envió rutina, no quiso recibirla o no la confirmó—, esa clase <b>se cancela sola al terminar el día</b>: cancelación del cliente (cuenta como incumplida y la clase se da por perdida; a crédito, queda como cobrable).</li>
       <li>La cancelación queda <b>justificada con el viaje</b>: se ve en la clase y en el expediente (Viajes). Un viaje que justificó cancelaciones no se puede quitar, se conserva como registro.</li>
       <li>Solo se cancelan clases de días desde que registraste el viaje; no las anteriores.</li>
@@ -6864,7 +6871,7 @@ function renderViajePortal() {
     const enCurso = viaje.starts_on <= hoy; const dias = diasDeViaje(viaje);
     return `<article class="portal-viaje-card"><span class="portal-offer-tag portal-viaje-tag">✈ ${enCurso ? 'Estás de viaje' : 'Tu próximo viaje'}</span>
       <h3>${fechaViaje(viaje.starts_on)} → ${viaje.ends_on ? fechaViaje(viaje.ends_on) : 'regreso por definir'}${viaje.destination ? ` · ${escapeHtml(viaje.destination)}` : ''}</h3>
-      <p>${dias ? `${dias} ${dias === 1 ? 'día' : 'días'} de viaje. ` : ''}Tu plan sigue igual. Si tienes clase durante el viaje, <b>confirma la rutina que Eileen te envíe el mismo día</b> para que cuente; si no, esa clase se cancela.</p></article>`;
+      <p>${dias ? `${dias} ${dias === 1 ? 'día' : 'días'} de viaje. ` : ''}Tu plan sigue igual. Si tienes clase durante el viaje, <b>termina tu rutina ese mismo día</b>, aquí o por el enlace que te envíe Eileen, para que cuente; si no, esa clase se cancela.</p></article>`;
   }).join('');
 }
 
@@ -7381,8 +7388,9 @@ function accountChangePassword() {
     if (fd.get('newPassword') !== fd.get('confirmPassword')) { errEl.textContent = 'Las contraseñas no coinciden'; return; }
     try {
       e.target.classList.add('loading-state');
-      await api('/api/auth/change-password', { method: 'POST', body: { currentPassword: fd.get('currentPassword'), newPassword: fd.get('newPassword') } });
-      modal.close(); toast('Contraseña actualizada');
+      const result = await api('/api/auth/change-password', { method: 'POST', body: { currentPassword: fd.get('currentPassword'), newPassword: fd.get('newPassword') } });
+      authToken = result.token; localStorage.setItem(authKey, authToken);
+      modal.close(); toast('Contraseña actualizada. Se cerró la sesión en los demás aparatos.');
     } catch (err) { errEl.textContent = err.message; } finally { e.target.classList.remove('loading-state'); }
   };
 }
@@ -7781,6 +7789,6 @@ async function start() {
     // días sin usarla.
     if (result.token) { authToken = result.token; localStorage.setItem(authKey, authToken); }
     await enterApp(result.user);
-  } catch (error) { showAuth(false); document.getElementById('login-error').textContent = authToken ? 'La sesión venció. Inicia sesión nuevamente.' : 'No fue posible conectar con el servidor.'; }
+  } catch (error) { showAuth(false); if (error.status !== 401) document.getElementById('login-error').textContent = 'No fue posible conectar con el servidor.'; }
 }
 start();

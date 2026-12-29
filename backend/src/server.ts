@@ -10,6 +10,8 @@ import { execSync } from 'node:child_process';
 import { z, ZodError } from 'zod';
 import { config } from './config.js';
 import type { Fragment, TransactionSql } from 'postgres';
+import { type AuthUser, firmarSesion, requireAuth, requireStaff, requireSuperadmin } from './auth.js';
+import { clientesAtrasadosEnRutinas, rutinasDeViajeSinCompletar } from './routine-alerts.js';
 import { sql } from './db.js';
 import { createDownloadUrl, createUploadUrl, deleteObject, downloadObject, storageReady, uploadObject, verifyUpload } from './storage.js';
 import { sendPdf } from './pdf-response.js';
@@ -39,7 +41,6 @@ import { routineCutoffPeriodOffset, routineCycle, routineDefaultDueOn } from './
 import { routineCycleReport } from './routine-cycle-report.js';
 import { routineCyclePrep, type RoutinePrepItem } from './routine-cycle-prep.js';
 
-type AuthUser = { sub: string; role: 'admin' | 'trainer' | 'client' | 'superadmin'; email: string };
 const BUILD_SHA = process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) || (() => { try { return execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim(); } catch { return 'unknown'; } })();
 const app = Fastify({ logger: true, trustProxy: true });
 const maxDocumentSize = 20 * 1024 * 1024;
@@ -103,40 +104,6 @@ await registerQuoteRoutes(app);
 await registerBirthdayRoutes(app);
 await registerBodyCompositionRoutes(app, requireStaff, requireAuth);
 await registerScheduleReservationRoutes(app, requireStaff);
-
-async function requireAuth(request: FastifyRequest) {
-  await request.jwtVerify();
-  const jwt = request.user as AuthUser;
-  const [dbUser] = await sql`SELECT role, active FROM users WHERE id = ${jwt.sub}`;
-  if (!dbUser || !dbUser.active) { const e = new Error('Cuenta desactivada'); (e as Error & { statusCode: number }).statusCode = 401; throw e; }
-  if (dbUser.role !== jwt.role) jwt.role = dbUser.role;
-  return jwt;
-}
-
-// La sesión duraba 12 horas, así que a la entrenadora la sacaba a media
-// jornada y al cliente entre una visita y otra. 30 días, y además se renueva
-// en cada arranque de la aplicación: mientras se use, no vence.
-const sessionLifetime = '30d';
-
-async function requireStaff(request: FastifyRequest) {
-  const user = await requireAuth(request);
-  if (!['admin', 'trainer', 'superadmin'].includes(user.role)) {
-    const error = new Error('Acceso restringido');
-    (error as Error & { statusCode: number }).statusCode = 403;
-    throw error;
-  }
-  return user;
-}
-
-async function requireSuperadmin(request: FastifyRequest) {
-  const user = await requireAuth(request);
-  if (user.role !== 'superadmin') {
-    const error = new Error('Acceso restringido a superadmin');
-    (error as Error & { statusCode: number }).statusCode = 403;
-    throw error;
-  }
-  return user;
-}
 
 // Estado operativo de la facturación: qué generador puede escribir (1B-0).
 const billingEngine = resolveBillingEngine({ next: config.NEW_BILLING_GENERATION });
@@ -1489,7 +1456,7 @@ app.get('/api/superadmin/billing-candidates', { preHandler: async r => { await r
 app.post('/api/superadmin/reset-user-password', { preHandler: async r => { await requireSuperadmin(r); } }, async (request, reply) => {
   const input = z.object({ userId: z.string().uuid(), newPassword: z.string().min(10) }).parse(request.body);
   const hash = await bcrypt.hash(input.newPassword, 12);
-  const [user] = await sql`UPDATE users SET password_hash = ${hash}, updated_at = now() WHERE id = ${input.userId} RETURNING id, email`;
+  const [user] = await sql`UPDATE users SET password_hash = ${hash}, session_version = session_version + 1, updated_at = now() WHERE id = ${input.userId} RETURNING id, email`;
   if (!user) return reply.code(404).send({ error: 'Usuario no encontrado' });
   return { ok: true, email: user.email };
 });
@@ -1581,13 +1548,13 @@ app.post('/api/auth/setup', async (request, reply) => {
     const [u] = await tx`
       INSERT INTO users (email, password_hash, full_name, role)
       VALUES (${input.email.toLowerCase()}, ${passwordHash}, ${input.fullName}, 'admin')
-      RETURNING id, email, full_name, role
+      RETURNING id, email, full_name, role, session_version
     `;
     await tx`INSERT INTO account_settings (owner_id, contact_whatsapp) VALUES (${u.id}, '50762128180') ON CONFLICT (owner_id) DO NOTHING`;
     return u;
   });
   if (!user) return reply.code(409).send({ error: 'La cuenta administradora ya fue creada' });
-  const token = app.jwt.sign({ sub: user.id, email: user.email, role: user.role }, { expiresIn: sessionLifetime });
+  const token = firmarSesion(app, user);
   return reply.code(201).send({ user, token });
 });
 
@@ -1599,7 +1566,7 @@ app.post('/api/auth/login', async (request, reply) => {
   // respuesta seguiría diciendo si el correo existe.
   if (espera) return respuestaDeEspera(reply, espera);
 
-  const [user] = await sql`SELECT id, email, full_name, role, password_hash, active FROM users WHERE email = ${input.email.toLowerCase()}`;
+  const [user] = await sql`SELECT id, email, full_name, role, password_hash, active, session_version FROM users WHERE email = ${input.email.toLowerCase()}`;
   if (!user || !user.active || !(await bcrypt.compare(input.password, user.password_hash))) {
     await registrarIntento('login', input.email, request.ip, false);
     return reply.code(401).send({ error: 'Correo o contraseña incorrectos' });
@@ -1608,7 +1575,7 @@ app.post('/api/auth/login', async (request, reply) => {
   // acertó a la cuarta no debe arrastrar el contador el resto de la tarde.
   await sql`DELETE FROM auth_attempts WHERE email = ${input.email.toLowerCase()} AND NOT succeeded`;
   await registrarIntento('login', input.email, request.ip, true);
-  const token = app.jwt.sign({ sub: user.id, email: user.email, role: user.role }, { expiresIn: sessionLifetime });
+  const token = firmarSesion(app, user);
   return { user: { id: user.id, email: user.email, fullName: user.full_name, role: user.role }, token };
 });
 
@@ -1630,21 +1597,21 @@ app.post('/api/auth/reset-password', async (request, reply) => {
   const input = resetPasswordSchema.parse(request.body);
   const passwordHash = await bcrypt.hash(input.password, 12);
   const [user] = await sql`
-    UPDATE users SET email = ${input.email.toLowerCase()}, password_hash = ${passwordHash}, updated_at = now()
+    UPDATE users SET email = ${input.email.toLowerCase()}, password_hash = ${passwordHash}, session_version = session_version + 1, updated_at = now()
     WHERE id = (SELECT id FROM users WHERE role IN ('superadmin', 'admin') AND active = true ORDER BY (role = 'superadmin') DESC, created_at LIMIT 1)
-    RETURNING id, email, full_name, role
+    RETURNING id, email, full_name, role, session_version
   `;
   if (!user) return reply.code(404).send({ error: 'No existe una cuenta administradora activa' });
-  const token = app.jwt.sign({ sub: user.id, email: user.email, role: user.role }, { expiresIn: sessionLifetime });
+  const token = firmarSesion(app, user);
   return { user: { id: user.id, email: user.email, fullName: user.full_name, role: user.role }, token };
 });
 
 app.get('/api/me', { preHandler: requireAuth }, async request => {
   const auth = request.user as AuthUser;
-  const [user] = await sql`SELECT id, email, full_name, role FROM users WHERE id = ${auth.sub}`;
+  const [user] = await sql`SELECT id, email, full_name, role, session_version FROM users WHERE id = ${auth.sub}`;
   if (!user) { const e = new Error('Usuario no encontrado'); (e as Error & { statusCode: number }).statusCode = 401; throw e; }
-  const renovado = app.jwt.sign({ sub: user.id, email: user.email, role: user.role }, { expiresIn: sessionLifetime });
-  return { user, token: renovado };
+  const { session_version: _version, ...perfil } = user;
+  return { user: perfil, token: firmarSesion(app, user) };
 });
 
 const changeEmailSchema = z.object({ currentPassword: z.string().min(1), newEmail: z.string().email() });
@@ -1653,14 +1620,14 @@ app.post('/api/auth/change-email', async (request, reply) => {
   const input = changeEmailSchema.parse(request.body);
   const [user] = await sql`SELECT id, password_hash FROM users WHERE id = ${auth.sub}`;
   if (!user || !(await bcrypt.compare(input.currentPassword, user.password_hash))) {
-    return reply.code(401).send({ error: 'Contraseña actual incorrecta' });
+    return reply.code(403).send({ error: 'Contraseña actual incorrecta' });
   }
   const [existing] = await sql`SELECT id FROM users WHERE email = ${input.newEmail.toLowerCase()} AND id <> ${auth.sub}`;
   if (existing) return reply.code(409).send({ error: 'Ese correo ya está en uso' });
   const [updated] = await sql`
     UPDATE users SET email = ${input.newEmail.toLowerCase()}, updated_at = now()
-    WHERE id = ${auth.sub} RETURNING id, email, full_name, role`;
-  const token = app.jwt.sign({ sub: updated.id, email: updated.email, role: updated.role }, { expiresIn: sessionLifetime });
+    WHERE id = ${auth.sub} RETURNING id, email, full_name, role, session_version`;
+  const token = firmarSesion(app, updated);
   return { user: { id: updated.id, email: updated.email, fullName: updated.full_name, role: updated.role }, token };
 });
 
@@ -1670,11 +1637,12 @@ app.post('/api/auth/change-password', async (request, reply) => {
   const input = changePasswordSchema.parse(request.body);
   const [user] = await sql`SELECT id, password_hash FROM users WHERE id = ${auth.sub}`;
   if (!user || !(await bcrypt.compare(input.currentPassword, user.password_hash))) {
-    return reply.code(401).send({ error: 'Contraseña actual incorrecta' });
+    return reply.code(403).send({ error: 'Contraseña actual incorrecta' });
   }
   const hash = await bcrypt.hash(input.newPassword, 12);
-  await sql`UPDATE users SET password_hash = ${hash}, updated_at = now() WHERE id = ${auth.sub}`;
-  return { ok: true };
+  const [updated] = await sql`UPDATE users SET password_hash = ${hash}, session_version = session_version + 1, updated_at = now() WHERE id = ${auth.sub} RETURNING id, email, role, session_version`;
+  // Cierra las demás sesiones; este aparato sigue dentro con la nueva.
+  return { ok: true, token: firmarSesion(app, updated) };
 });
 
 const planSchema = z.object({
@@ -3277,7 +3245,7 @@ app.post('/api/clients/:id/portal-access', { preHandler: requireStaff }, async (
     const [client] = await transaction`SELECT * FROM clients WHERE id = ${id} AND owner_id = ${auth.sub} FOR UPDATE`;
     if (!client) return null;
     if (client.portal_user_id) {
-      const [updated] = await transaction`UPDATE users SET email = ${input.email.toLowerCase()}, password_hash = ${passwordHash}, active = true, updated_at = now() WHERE id = ${client.portal_user_id} RETURNING id, email, full_name, role`;
+      const [updated] = await transaction`UPDATE users SET email = ${input.email.toLowerCase()}, password_hash = ${passwordHash}, session_version = session_version + 1, active = true, updated_at = now() WHERE id = ${client.portal_user_id} RETURNING id, email, full_name, role`;
       await transaction`UPDATE clients SET email = ${input.email.toLowerCase()}, updated_at = now() WHERE id = ${id}`;
       return updated;
     }
@@ -3374,14 +3342,14 @@ app.post('/api/auth/access-link/:token', async (request, reply) => {
     if (!row || row.used_at || new Date(row.expires_at) < new Date()) return null;
     await transaction`UPDATE portal_access_tokens SET used_at = now() WHERE id = ${row.id}`;
     const [user] = await transaction`
-      UPDATE users SET password_hash = ${passwordHash}, active = true, updated_at = now()
-      WHERE id = ${row.user_id} RETURNING id, email, full_name, role
+      UPDATE users SET password_hash = ${passwordHash}, session_version = session_version + 1, active = true, updated_at = now()
+      WHERE id = ${row.user_id} RETURNING id, email, full_name, role, session_version
     `;
     return user;
   });
 
   if (!resultado) return reply.code(410).send({ error: 'Este enlace ya no es válido. Pídele uno nuevo a tu entrenadora.' });
-  const jwtToken = app.jwt.sign({ sub: resultado.id, email: resultado.email, role: resultado.role }, { expiresIn: sessionLifetime });
+  const jwtToken = firmarSesion(app, resultado);
   return { user: { id: resultado.id, email: resultado.email, fullName: resultado.full_name, role: resultado.role }, token: jwtToken };
 });
 
@@ -8053,7 +8021,7 @@ function tiempoConservado(transaction: TransactionSql) {
 /**
  * Terminar una rutina cierra la clase que reemplaza, se termine en el portal o por el enlace. Va en la misma transacción que el registro de la rutina.
  *  · Oferta: solo la rutina ofrecida (o la versión que la reemplazó) y solo el día de esa clase, según el servidor (hora de Panamá).
- *  · Viaje (`travel`): la rutina enviada por enlace cierra la clase de hoy. Quien llama lo pide una sola vez por ejecución, para que un reintento no cierre otra clase del mismo día.
+ *  · Viaje (`travel`): la rutina que el cliente termina, en el portal o por el enlace, cierra la clase de hoy. Quien llama lo pide una sola vez por ejecución, para que un reintento no cierre otra clase del mismo día.
  * Una clase cancelada no se toca; una ya marcada por Eileen solo cierra la oferta.
  */
 async function cerrarClaseConRutina(transaction: TransactionSql, input: {
@@ -8115,7 +8083,7 @@ app.post('/api/portal/routine-exercise-completions', { preHandler: requireAuth }
       const [measured] = await transaction`UPDATE routine_timer_sessions SET active = false, completed_at = now(), elapsed_seconds = GREATEST(elapsed_seconds, ${elapsedSeconds}), updated_at = now() WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber} RETURNING elapsed_seconds`;
       elapsedSeconds = Number(measured?.elapsed_seconds ?? elapsedSeconds);
       closed = await cerrarClaseConRutina(transaction, { clientId: String(client.id), ownerId: String(client.owner_id), routineId: input.routineId, markedBy: auth.sub, completionPercent: 100, durationSeconds: elapsedSeconds || null,
-        travel: viaLink && !legacy?.completed_at && completedOn === fechaDeNegocioPanama() });
+        travel: !legacy?.completed_at && completedOn === fechaDeNegocioPanama() });
     }
     const [completion] = await transaction`INSERT INTO routine_completions (routine_id, client_id, completed_on, run_number, completion_percent, completed_at, assignment_id, elapsed_seconds, feeling, difficulty, feedback, marked_by_user_id, duration_seconds, via_link) VALUES (${input.routineId}, ${client.id}, ${completedOn}, ${run.runNumber}, ${completionPercent}, CASE WHEN ${routineClosed} THEN now() ELSE NULL END, ${routine.assignment_id}, ${elapsedSeconds}, ${input.feeling || null}, ${input.difficulty || null}, ${input.feedback || null}, ${auth.sub}, NULLIF(${elapsedSeconds}, 0), ${viaLink}) ON CONFLICT (routine_id, client_id, completed_on, run_number) DO UPDATE SET completion_percent = EXCLUDED.completion_percent, completed_at = CASE WHEN ${routineClosed} THEN COALESCE(routine_completions.completed_at, EXCLUDED.completed_at) ELSE routine_completions.completed_at END, assignment_id = COALESCE(routine_completions.assignment_id, EXCLUDED.assignment_id), elapsed_seconds = ${tiempoConservado(transaction)}, duration_seconds = NULLIF(${tiempoConservado(transaction)}, 0), via_link = routine_completions.via_link OR EXCLUDED.via_link, feeling = COALESCE(EXCLUDED.feeling, routine_completions.feeling), difficulty = COALESCE(EXCLUDED.difficulty, routine_completions.difficulty), feedback = COALESCE(EXCLUDED.feedback, routine_completions.feedback), marked_by_user_id = EXCLUDED.marked_by_user_id, updated_at = now() RETURNING *`;
     return { completion, completedOn, runNumber: run.runNumber, completedCount, totalExercises: ejercicios.length, routineCompleted: routineClosed, offerCompleted: closed.offer, sessionCompleted: Boolean(closed.session) };
@@ -9262,7 +9230,7 @@ async function darPorPerdidasClasesConRutinaVencida(ownerId?: string) {
 }
 
 // Clases de un día de VIAJE sin rutina confirmada ese día: se CANCELAN SOLAS como cancelación del cliente (J-107/J-108). El viaje no pausa el plan ni el cobro; lo que el cliente puede
-// hacer para que la clase cuente es aceptar y confirmar la rutina que Eileen le manda por enlace. Si no hay acción (no se le envió rutina, no la aceptó o no la confirmó), la clase se
+// hacer para que la clase cuente es terminar ese día su rutina, en el portal o por el enlace. Si no hay acción (no se le envió rutina, no la aceptó o no la confirmó), la clase se
 // cancela al terminar su día, y la cancelación queda JUSTIFICADA con el viaje (cancelled_travel_id + cancellation_reason). Salvaguarda: nunca hacia atrás — solo clases de días desde que se
 // registró el viaje, para que registrar un viaje tarde no cancele clases ya pasadas.
 async function darPorPerdidasClasesDeViajeSinRutina(ownerId?: string) {
@@ -9279,7 +9247,7 @@ async function darPorPerdidasClasesDeViajeSinRutina(ownerId?: string) {
       AND (${ownerId ?? null}::uuid IS NULL OR c.owner_id = ${ownerId ?? null}::uuid)
       AND NOT EXISTS (
         SELECT 1 FROM routine_completions rc
-        WHERE rc.client_id = s.client_id AND rc.via_link AND rc.completion_percent > 0
+        WHERE rc.client_id = s.client_id AND rc.completion_percent > 0 AND (rc.via_link OR (rc.completed_at IS NOT NULL AND rc.marked_by_user_id = c.portal_user_id))
           AND rc.completed_on = (s.starts_at AT TIME ZONE 'America/Panama')::date)
     ORDER BY s.id, t.starts_on`;
   let perdidas = 0;
@@ -9336,124 +9304,14 @@ reminderInterval.unref();
 async function checkRoutinePaceAlerts() {
   if (!webPushReady) return;
   const hoy = diaEnPanama(new Date());
-
-  // --- 1. Clientes con plan de rutinas atrasados ---
-  const atrasados = await sql`
-    WITH activos AS (
-      SELECT c.id AS client_id, c.full_name, c.owner_id, c.billing_cutoff_day,
-             sp.routines_per_month
-      FROM clients c
-      JOIN service_plans sp ON sp.id = c.plan_id
-      WHERE sp.service_type = 'rutinas'
-        AND sp.routines_per_month IS NOT NULL AND sp.routines_per_month > 0
-        AND c.status = 'active' AND c.service_mode <> 'demo'
-    ),
-    periodo AS (
-      SELECT a.*,
-        CASE
-          WHEN EXTRACT(DAY FROM (now() AT TIME ZONE 'America/Panama')) >= a.billing_cutoff_day
-          THEN make_date(
-            EXTRACT(YEAR FROM now() AT TIME ZONE 'America/Panama')::int,
-            EXTRACT(MONTH FROM now() AT TIME ZONE 'America/Panama')::int,
-            LEAST(a.billing_cutoff_day, (DATE_TRUNC('month', now() AT TIME ZONE 'America/Panama') + INTERVAL '1 month' - INTERVAL '1 day')::date - DATE_TRUNC('month', now() AT TIME ZONE 'America/Panama')::date + 1)::int
-          )
-          ELSE make_date(
-            EXTRACT(YEAR FROM (now() AT TIME ZONE 'America/Panama') - INTERVAL '1 month')::int,
-            EXTRACT(MONTH FROM (now() AT TIME ZONE 'America/Panama') - INTERVAL '1 month')::int,
-            LEAST(a.billing_cutoff_day, (DATE_TRUNC('month', (now() AT TIME ZONE 'America/Panama') - INTERVAL '1 month') + INTERVAL '1 month' - INTERVAL '1 day')::date - DATE_TRUNC('month', (now() AT TIME ZONE 'America/Panama') - INTERVAL '1 month')::date + 1)::int
-          )
-        END AS periodo_inicio,
-        CASE
-          WHEN EXTRACT(DAY FROM (now() AT TIME ZONE 'America/Panama')) >= a.billing_cutoff_day
-          THEN make_date(
-            EXTRACT(YEAR FROM (now() AT TIME ZONE 'America/Panama') + INTERVAL '1 month')::int,
-            EXTRACT(MONTH FROM (now() AT TIME ZONE 'America/Panama') + INTERVAL '1 month')::int,
-            LEAST(a.billing_cutoff_day, (DATE_TRUNC('month', (now() AT TIME ZONE 'America/Panama') + INTERVAL '1 month') + INTERVAL '1 month' - INTERVAL '1 day')::date - DATE_TRUNC('month', (now() AT TIME ZONE 'America/Panama') + INTERVAL '1 month')::date + 1)::int
-          )
-          ELSE make_date(
-            EXTRACT(YEAR FROM now() AT TIME ZONE 'America/Panama')::int,
-            EXTRACT(MONTH FROM now() AT TIME ZONE 'America/Panama')::int,
-            LEAST(a.billing_cutoff_day, (DATE_TRUNC('month', now() AT TIME ZONE 'America/Panama') + INTERVAL '1 month' - INTERVAL '1 day')::date - DATE_TRUNC('month', now() AT TIME ZONE 'America/Panama')::date + 1)::int
-          )
-        END AS periodo_fin
-      FROM activos a
-    ),
-    conteo AS (
-      SELECT p.*,
-        COUNT(rc.id)::int AS hechas,
-        MAX(rc.completed_on) AS ultima
-      FROM periodo p
-      LEFT JOIN routine_completions rc
-        ON rc.client_id = p.client_id
-        AND rc.completed_on >= p.periodo_inicio
-        AND rc.completed_on < p.periodo_fin
-      GROUP BY p.client_id, p.full_name, p.owner_id, p.billing_cutoff_day,
-               p.routines_per_month, p.periodo_inicio, p.periodo_fin
-    )
-    SELECT c.*,
-      (c.periodo_fin - c.periodo_inicio) AS dias_periodo,
-      COALESCE(c.ultima, c.periodo_inicio) AS fecha_ref,
-      (${hoy}::date - COALESCE(c.ultima, c.periodo_inicio)) AS dias_desde
-    FROM conteo c
-    WHERE c.hechas < c.routines_per_month
-      AND (${hoy}::date - COALESCE(c.ultima, c.periodo_inicio))
-          > CEIL((c.periodo_fin - c.periodo_inicio)::numeric / c.routines_per_month)
-      AND NOT EXISTS (
-        SELECT 1 FROM notification_deliveries nd
-        WHERE nd.user_id = c.owner_id AND nd.kind = 'routine_pace'
-          AND nd.reference_id = (
-            SELECT CAST(
-              substring(h,1,8)||'-'||substring(h,9,4)||'-'||substring(h,13,4)||'-'||substring(h,17,4)||'-'||substring(h,21,12)
-              AS uuid)
-            FROM (SELECT md5('routine-pace:' || c.client_id || ':' || COALESCE(c.ultima, c.periodo_inicio)::text) AS h) x
-          )
-      )`;
-
-  for (const row of atrasados) {
-    const enviada = await sendPushToUser(String(row.owner_id), {
-      title: `${row.full_name} va atrasado/a en rutinas`,
-      body: `Lleva ${row.hechas} de ${row.routines_per_month} este ciclo. Última hace ${row.dias_desde} días.`,
-      url: new URL('/#clients', config.APP_URL).toString()
-    });
-    if (!enviada) continue;
-    const refHash = createHash('md5').update(`routine-pace:${row.client_id}:${row.fecha_ref}`).digest('hex');
-    const refUuid = `${refHash.slice(0, 8)}-${refHash.slice(8, 12)}-${refHash.slice(12, 16)}-${refHash.slice(16, 20)}-${refHash.slice(20, 32)}`;
-    await sql`INSERT INTO notification_deliveries (user_id, kind, reference_id)
-      VALUES (${row.owner_id}, 'routine_pace', ${refUuid}::uuid)
-      ON CONFLICT DO NOTHING`;
-  }
-
-  // --- 2. Rutinas de viaje sin completar (3+ días) ---
-  const viajesPendientes = await sql`
-    SELECT rd.id AS delivery_id, rd.owner_id, rd.client_id, rd.routine_id,
-           rd.client_name, rd.routine_title, rd.sent_at,
-           (${hoy}::date - (rd.sent_at AT TIME ZONE 'America/Panama')::date) AS dias_desde
-    FROM routine_deliveries rd
-    WHERE rd.kind = 'travel_link' AND EXISTS (SELECT 1 FROM clients c WHERE c.id = rd.client_id AND c.service_mode <> 'test')
-      AND (${hoy}::date - (rd.sent_at AT TIME ZONE 'America/Panama')::date) >= 3
-      AND NOT EXISTS (
-        SELECT 1 FROM routine_completions rc
-        WHERE rc.routine_id = rd.routine_id AND rc.client_id = rd.client_id
-          AND rc.completed_on >= (rd.sent_at AT TIME ZONE 'America/Panama')::date
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM notification_deliveries nd
-        WHERE nd.user_id = rd.owner_id AND nd.kind = 'travel_overdue'
-          AND nd.reference_id = rd.id::text
-      )`;
-
-  for (const row of viajesPendientes) {
-    const enviada = await sendPushToUser(String(row.owner_id), {
-      title: 'Rutina de viaje sin completar',
-      body: `${row.client_name} no ha completado "${row.routine_title}" enviada hace ${row.dias_desde} días.`,
-      url: new URL('/#clients', config.APP_URL).toString()
-    });
-    if (enviada) {
-      await sql`INSERT INTO notification_deliveries (user_id, kind, reference_id)
-        VALUES (${row.owner_id}, 'travel_overdue', ${String(row.delivery_id)})
-        ON CONFLICT DO NOTHING`;
-    }
-  }
+  const avisar = async (aviso: Record<string, any>, kind: 'routine_pace' | 'travel_overdue', title: string, body: string) => {
+    if (!await sendPushToUser(String(aviso.owner_id), { title, body, url: new URL('/#clients', config.APP_URL).toString() })) return;
+    await sql`INSERT INTO notification_deliveries (user_id, kind, reference_id) VALUES (${aviso.owner_id}, ${kind}, ${aviso.reference_id}) ON CONFLICT DO NOTHING`;
+  };
+  for (const row of await clientesAtrasadosEnRutinas(hoy))
+    await avisar(row, 'routine_pace', `${row.full_name} va atrasado/a en rutinas`, `Lleva ${row.hechas} de ${row.routines_per_month} este ciclo. Última hace ${row.dias_desde} días.`);
+  for (const row of await rutinasDeViajeSinCompletar(hoy))
+    await avisar(row, 'travel_overdue', 'Rutina de viaje sin completar', `${row.client_name} no ha completado "${row.routine_title}" enviada hace ${row.dias_desde} días.`);
 }
 const primeraAlertaRitmo = setTimeout(() => checkRoutinePaceAlerts().catch(error => app.log.error(error, 'checkRoutinePaceAlerts falló')), 35_000);
 const alertaRitmoInterval = setInterval(() => checkRoutinePaceAlerts().catch(error => app.log.error(error, 'checkRoutinePaceAlerts falló')), 12 * 60 * 60_000);

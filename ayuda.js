@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-29-v396-viaje-y-seguridad', version: 396, date: '29-12-2026', title: 'Rutinas de viaje desde el portal y cuenta más segura',
+    items: [
+      { icon: '✈️', title: 'De viaje, el portal también cuenta', text: 'Si un cliente está de viaje y termina su rutina el día de su clase, la clase queda cumplida, la haga desde su portal o por el enlace.' },
+      { icon: '🔔', title: 'Aviso de rutina de viaje sin completar', text: 'Vuelve a funcionar: si a los 3 días nadie la ha completado, te llega un aviso al teléfono. Es uno solo por rutina.' },
+      { icon: '🔒', title: 'Cambiar la contraseña cierra los demás aparatos', text: 'Al cambiarla sigues dentro en el tuyo, y se cierra la sesión en los otros. Lo mismo pasa con un cliente cuando le das un acceso nuevo y crea su contraseña.' }
+    ]
+  },
+  {
     id: '2026-12-29-v395-cobros-y-rutinas', version: 395, date: '29-12-2026', title: 'Cobros sin duplicados y rutinas que sí cuentan',
     items: [
       { icon: '💳', title: 'Un cobro no se guarda dos veces', text: 'Si se corta la conexión al registrar un cobro, toca el botón otra vez: no se duplica. Además, espera a que carguen las facturas y te pregunta antes de dejar una sin pagar.', go: { label: 'Ver cobros y facturación', help: 'facturacion' } },

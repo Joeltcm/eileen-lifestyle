@@ -8,13 +8,13 @@
  * Las fechas son de calendario (aaaa-mm-dd) y se comparan sin pasar por UTC. Quien nació un 29 de febrero celebra el 28
  * en los años que no son bisiestos.
  */
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { type AuthUser, requireStaff } from './auth.js';
 import { sql } from './db.js';
 import { fechaDeNegocioPanama, horaDeNegocioPanama, fechaDmy } from './panama-date.js';
 
-type AuthUser = { sub: string; role: 'admin' | 'trainer' | 'client'; email: string };
 
 /** Días de antelación del aviso (decisión de Joel/Eileen: dos días antes). */
 export const BIRTHDAY_NOTICE_DAYS = 2;
@@ -76,16 +76,6 @@ export async function birthdayPushCandidates(ownerId: string, today = fechaDeNeg
   if (hour < 8) return [];
   return (await upcomingBirthdays(ownerId, today, BIRTHDAY_NOTICE_DAYS)).filter(item => item.daysUntil >= 1)
     .map(item => ({ ...item, referenceId: birthdayReference(item.clientId, item.date) }));
-}
-
-async function requireStaff(request: FastifyRequest) {
-  await request.jwtVerify();
-  const user = request.user as AuthUser;
-  if (!['admin', 'trainer'].includes(user.role)) {
-    const error = new Error('Acceso restringido');
-    (error as Error & { statusCode: number }).statusCode = 403;
-    throw error;
-  }
 }
 
 export async function registerBirthdayRoutes(app: FastifyInstance) {

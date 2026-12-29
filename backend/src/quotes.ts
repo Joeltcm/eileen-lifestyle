@@ -11,28 +11,18 @@
  *  - El enlace público (#cotizacion=TOKEN) es de solo lectura; cuenta las veces que se abre para que Eileen sepa si la vieron.
  */
 import { sendPdf } from './pdf-response.js';
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import type { TransactionSql } from 'postgres';
 import { z } from 'zod';
 import { config } from './config.js';
+import { type AuthUser, requireStaff } from './auth.js';
 import { sql } from './db.js';
 import { centavos, desdeCentavos, dinero } from './dinero.js';
 import { fechaDeNegocioPanama, fechaDmy } from './panama-date.js';
 import { quotePdf } from './billing-reports.js';
 
-type AuthUser = { sub: string; role: 'admin' | 'trainer' | 'client'; email: string };
 type Row = Record<string, any>;
-
-async function requireStaff(request: FastifyRequest) {
-  await request.jwtVerify();
-  const user = request.user as AuthUser;
-  if (!['admin', 'trainer'].includes(user.role)) {
-    const error = new Error('Acceso restringido');
-    (error as Error & { statusCode: number }).statusCode = 403;
-    throw error;
-  }
-}
 
 const visitas = new Map<string, { n: number; desde: number }>();
 function demasiadasVisitas(request: { ip: string }) {

@@ -143,9 +143,18 @@ test('C2) oferta y versión nueva: terminar por el enlace enviado antes también
   ok(await e.inicia.enlace()); ok(await e.termina.enlace(), 200); assert.deepEqual(Object.values(await e.clase()), ['completed', 100, false, 'completed']);
 });
 
-test('C3) lo que NO cierra una clase sigue igual: rutina normal sin viaje, y de viaje hecha solo en el portal', async () => {
-  const normal = await conClase(); ok(await normal.inicia.enlace()); ok(await normal.termina.portal()); assert.equal((await normal.clase()).status, 'scheduled');
-  const viaje = await conClase({ viaje: true }); ok(await viaje.inicia.portal()); ok(await viaje.termina.portal()); assert.equal((await viaje.clase()).status, 'scheduled');
+test('C3) de viaje, la rutina terminada solo en el portal cuenta como la clase; a medias o sin viaje, no', async () => {
+  for (const credito of [false, true]) {
+    const e = await conClase({ viaje: true, credito }); ok(await e.inicia.portal()); ok(await e.unEjercicio()); assert.equal((await e.clase()).status, 'scheduled', 'a medias');
+    assert.equal(ok(await e.termina.portal()).sessionCompleted, true); assert.match((await avisos(e.id))[0].body, /Cuenta como su clase de hoy/);
+    await e.cierraElDia(); assert.deepEqual(Object.values(await e.clase()), ['completed', 100, false, null]);
+  }
+  const normal = await conClase(); ok(await normal.inicia.enlace()); ok(await normal.termina.portal()); assert.equal((await normal.clase()).status, 'scheduled', 'sin viaje');
+  const medias = await conClase({ viaje: true }); ok(await medias.inicia.portal()); ok(await medias.unEjercicio()); await medias.cierraElDia(); assert.equal((await medias.clase()).status, 'cancelled');
+  // Terminada ese día, pero la clase se agendó después de terminarla: el cierre nocturno no la da por perdida.
+  const antes = await conClase({ viaje: true, clase: false }); ok(await antes.inicia.portal()); ok(await antes.termina.portal());
+  const s = ok(await api.post('/api/sessions', { clientId: antes.id, startsAt: new Date(`${dia()}T23:30:00-05:00`).toISOString(), durationMinutes: 30, mode: 'Presencial' })).id;
+  await db`UPDATE sessions SET starts_at = starts_at - interval '1 day' WHERE id = ${s}`; await antes.cierraElDia(); assert.equal((await db`SELECT status FROM sessions WHERE id = ${s}`)[0].status, 'scheduled');
 });
 
 test('C4) dos clases el mismo día de viaje: repetir o reintentar la confirmación no cierra la segunda', async () => {

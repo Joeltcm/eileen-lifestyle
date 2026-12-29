@@ -1,7 +1,8 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { config } from './config.js';
+import { type AuthUser, requireStaff } from './auth.js';
 import { sql } from './db.js';
 import { moveSessionInTransaction } from './session-reschedule.js';
 
@@ -13,7 +14,6 @@ const revokeEndpoint = 'https://oauth2.googleapis.com/revoke';
 const calendarApi = 'https://www.googleapis.com/calendar/v3';
 const encryptionKey = createHash('sha256').update(config.JWT_SECRET).digest();
 
-type AuthUser = { sub: string; role: 'admin' | 'trainer' | 'client'; email: string };
 type GoogleRecord = Record<string, any>;
 type CalendarConnection = {
   owner_id: string;
@@ -42,17 +42,6 @@ class GoogleCalendarError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
   }
-}
-
-async function requireStaff(request: FastifyRequest) {
-  await request.jwtVerify();
-  const user = request.user as AuthUser;
-  if (!['admin', 'trainer'].includes(user.role)) {
-    const error = new Error('Acceso restringido');
-    (error as Error & { statusCode: number }).statusCode = 403;
-    throw error;
-  }
-  return user;
 }
 
 function configured() {
