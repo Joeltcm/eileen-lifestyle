@@ -266,11 +266,13 @@ test('el PORTAL del cliente dibuja todas sus secciones (rutinas con bloques, via
     p.window.location.hash = '#portal-routines'; await p.quieta(200);
     const tarjeta = await esperar(() => p.q('.portal-routine-card'), { mensaje: 'tarjeta de rutina' });
     assert.match(tarjeta.textContent, /Rutina en bloques/);
-    assert.ok(p.qa('.routine-block-title', tarjeta).length >= 2, 'los bloques con sus rondas');
+    assert.equal(p.qa('.routine-block-title', tarjeta).length, 0, 'antes de iniciar no se ven los ejercicios');
     const iniciar = p.q('[data-start-routine-timer]', tarjeta);
     assert.ok(iniciar, 'el cronómetro');
     p.clic(iniciar);
+    p.clic(await esperar(() => p.q('dialog [data-pregunta-si]'), { mensaje: 'avisa de que gasta un uso' }));
     await esperar(() => p.q('.portal-routine-card [data-timer-display]').textContent !== '00:00', { ms: 7000, mensaje: 'el cronómetro corre después de la cuenta regresiva' });
+    await esperar(() => p.qa('.portal-routine-card .routine-block-title').length >= 2, { mensaje: 'al iniciar, los bloques con sus rondas' });
     p.window.location.hash = '#portal-calendar'; await p.quieta(300);
     if (!p.q('.portal-col-dia.viaje')) { p.clic(p.q('[data-portal-semana="1"]')); await p.quieta(300); }
     assert.ok(p.q('.portal-col-dia.viaje'), 'los días de viaje en la agenda del cliente');
@@ -316,7 +318,13 @@ test('la página pública de la rutina (enlace) se abre sin sesión, muestra los
   try {
     await esperar(() => p.q('#public-routine .public-card h2') && !p.document.getElementById('public-routine').hidden, { mensaje: 'página pública' });
     assert.match(p.q('#public-routine').textContent, /Rutina del enlace/);
-    assert.match(p.q('#public-routine').textContent, /Bloque 1 · 3 rondas/);
+    assert.doesNotMatch(p.q('#public-routine').textContent, /Plancha/, 'sin iniciar no se ven los ejercicios');
+    assert.match(p.q('.routine-uses-note').textContent, /Te queda 1 uso/);
+    // Cerrar el aviso no inicia nada; aceptarlo sí.
+    p.clic(p.q('#public-toggle')); p.clic(await esperar(() => p.q('dialog [data-pregunta-no]'), { mensaje: 'aviso de uso' })); await p.quieta(200);
+    assert.equal((await db`SELECT count(*)::int AS n FROM routine_timer_sessions WHERE routine_id = ${rutinaViaje}`)[0].n, 0, '«Todavía no» no gasta el uso');
+    p.clic(p.q('#public-toggle')); p.clic(await esperar(() => p.q('dialog [data-pregunta-si]'), { mensaje: 'aviso de uso' }));
+    await esperar(() => /Bloque 1 · 3 rondas/.test(p.q('#public-routine').textContent), { mensaje: 'los bloques al iniciar' });
     assert.ok(p.q('.public-instrucciones.routine-descripcion'), 'la página pública conserva los saltos de la descripción');
     p.clic(p.q('#public-terminar'));
     await esperar(() => /Eileen ya sabe/.test(p.q('#public-final').textContent), { mensaje: 'confirmación' });
@@ -337,14 +345,13 @@ test('PORTAL: rutina ofrecida en lugar de la clase — cuenta regresiva, pausa y
     const boton = sel => p.q(sel, tarjeta());
     assert.match(boton('[data-start-routine-timer]').textContent, /Iniciar entrenamiento/);
     assert.ok(boton('[data-complete-routine]').disabled, 'no se puede completar sin iniciar');
-    assert.equal(p.qa('[data-portal-routine-exercise]', tarjeta()).length, 3);
-    // 1) marcar un ejercicio sin iniciar el cronómetro no se guarda
-    const caja0 = p.qa('[data-portal-routine-exercise]', tarjeta())[0]; caja0.checked = true; caja0.dispatchEvent(new p.window.Event('change', { bubbles: true }));
-    await p.quieta(300);
-    assert.equal(p.qa('[data-portal-routine-exercise]', tarjeta())[0].checked, false, 'sin cronómetro el ejercicio no queda marcado');
+    // 1) sin iniciar no hay ejercicios que marcar
+    assert.equal(p.qa('[data-portal-routine-exercise]', tarjeta()).length, 0);
+    assert.match(tarjeta().textContent, /0 de 3 ejercicios/);
     assert.equal((await db`SELECT count(*)::int AS n FROM routine_exercise_completions WHERE routine_id = ${rid}`)[0].n, 0);
     // 2) iniciar: cuenta regresiva 3-2-1 y luego corre
     p.clic(boton('[data-start-routine-timer]'));
+    p.clic(await esperar(() => p.q('dialog [data-pregunta-si]'), { mensaje: 'avisa de que gasta un uso' }));
     await esperar(() => !p.q('.routine-countdown', tarjeta()).hidden, { mensaje: 'se ve la cuenta regresiva' });
     await esperar(() => !boton('[data-pause-routine-timer]').hidden, { ms: 6000, mensaje: 'el cronómetro arranca tras la cuenta' });
     assert.ok(p.q('.routine-countdown', tarjeta()).hidden, 'la cuenta regresiva se oculta');

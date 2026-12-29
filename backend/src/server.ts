@@ -1,3 +1,4 @@
+import { exercisesForClient, publicUses, routineUses, routineUsesByAssignment, usesExhausted, type RoutineUses } from './routine-uses.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -3381,7 +3382,7 @@ const routineExerciseSchema = z.object({
   // Bloques o circuitos (J-113): el número de bloque y cuántas rondas se repite; sin ellos, el ejercicio va suelto con sus series.
   block: z.coerce.number().int().min(1).max(20).optional(), rounds: z.coerce.number().int().min(1).max(10).optional()
 });
-const routineSchema = z.object({ title: z.string().min(2), description: z.string().optional(), sessionsPerWeek: z.coerce.number().int().min(1).max(7), exercises: z.array(routineExerciseSchema).max(80).default([]), clientId: z.string().uuid().optional(), startsOn: z.string().date().nullable().optional(), dueOn: z.string().date().nullable().optional(), entitlementId: z.string().uuid().nullable().optional(), confirmRepeat: z.boolean().optional().default(false), confirmQuota: z.boolean().optional().default(false), confirmVersion: z.boolean().optional().default(false) });
+const routineSchema = z.object({ title: z.string().min(2), description: z.string().optional(), sessionsPerWeek: z.coerce.number().int().min(1).max(7), exercises: z.array(routineExerciseSchema).max(80).default([]), clientId: z.string().uuid().optional(), startsOn: z.string().date().nullable().optional(), dueOn: z.string().date().nullable().optional(), entitlementId: z.string().uuid().nullable().optional(), maxUses: z.coerce.number().int().min(1).max(99).nullable().default(1), confirmRepeat: z.boolean().optional().default(false), confirmQuota: z.boolean().optional().default(false), confirmVersion: z.boolean().optional().default(false) });
 
 type RoutineDeliveryKind = 'assignment' | 'link' | 'offer' | 'travel_link' | 'new_version';
 type RoutineDeliveryRoutine = {
@@ -3551,6 +3552,67 @@ async function resolveRoutineRunNumber(transaction: TransactionSql, input: {
   return { runNumber, suggested, latest, latestClosed };
 }
 
+/**
+ * Inicia la rutina: es lo que gasta un uso. Volver el mismo día a la que quedó en curso la continúa sin gastar otro.
+ * Bloquea la asignación para que dos toques (o el enlace y el portal a la vez) no gasten dos.
+ */
+async function startRoutineUse(transaction: TransactionSql, input: {
+  assignmentId: string | null; routineId: string; clientId: string; day: string; allowRepeat: boolean; requestedRunNumber?: number; elapsedSeconds?: number; viaLink?: boolean;
+}): Promise<{ completedOn: string; runNumber: number; isNew: boolean; uses: RoutineUses }> {
+  const today = fechaDeNegocioPanama();
+  if (input.assignmentId) await transaction`SELECT id FROM routine_assignments WHERE id = ${input.assignmentId} FOR UPDATE`;
+  const before = await routineUses(transaction, input.assignmentId, today);
+  const continues = before.active && (input.requestedRunNumber == null || input.requestedRunNumber === before.active.runNumber || before.active.completedOn !== input.day) ? before.active : null;
+  if (!continues && before.max != null) {
+    if (before.left === 0) sessionStateConflict(before.max === 1 ? 'Ya usaste esta rutina. Si necesitas hacerla otra vez, escríbele a Eileen.' : `Ya usaste las ${before.max} veces de esta rutina. Si necesitas otra, escríbele a Eileen.`);
+    if (!input.allowRepeat && before.completedToday) sessionStateConflict('Ya completaste esta rutina hoy. Puedes volver a usarla otro día.');
+  }
+  const completedOn = continues?.completedOn ?? input.day;
+  const runNumber = continues?.runNumber ?? (await resolveRoutineRunNumber(transaction, { routineId: input.routineId, clientId: input.clientId, completedOn, requestedRunNumber: input.requestedRunNumber, allowRepeat: input.allowRepeat })).runNumber;
+  const [row] = await transaction`
+    INSERT INTO routine_timer_sessions (routine_id, client_id, completed_on, run_number, started_at, elapsed_seconds, active, assignment_id, via_link)
+    VALUES (${input.routineId}, ${input.clientId}, ${completedOn}, ${runNumber}, now(), ${input.elapsedSeconds ?? 0}, true, ${input.assignmentId}, ${input.viaLink ?? false})
+    ON CONFLICT (routine_id, client_id, completed_on, run_number) DO UPDATE SET active = true, paused_at = null, assignment_id = COALESCE(routine_timer_sessions.assignment_id, EXCLUDED.assignment_id),
+      elapsed_seconds = GREATEST(routine_timer_sessions.elapsed_seconds, EXCLUDED.elapsed_seconds), updated_at = now()
+    RETURNING (xmax = 0) AS is_new`;
+  return { completedOn, runNumber, isNew: Boolean(row.is_new), uses: await routineUses(transaction, input.assignmentId, today) };
+}
+
+/** Cierra como hecha una ejecución que se inició y nadie marcó: la confirma el cliente, o Eileen desde el expediente. */
+async function finishStartedRun(transaction: TransactionSql, timerSessionId: string, options: { markedBy: string | null; viaLink?: boolean }) {
+  const [timer] = await transaction`
+    SELECT ts.*, ts.completed_on::text AS dia, r.exercises, COALESCE(ts.assignment_id, ra.id) AS effective_assignment_id
+    FROM routine_timer_sessions ts JOIN routines r ON r.id = ts.routine_id
+    LEFT JOIN routine_assignments ra ON ra.routine_id = ts.routine_id AND ra.client_id = ts.client_id AND ra.active = true
+    WHERE ts.id = ${timerSessionId} LIMIT 1`;
+  const total = Array.isArray(timer.exercises) ? timer.exercises.length : 0;
+  await transaction`
+    INSERT INTO routine_exercise_completions (routine_id, client_id, completed_on, run_number, exercise_index, completed, completed_at)
+    SELECT ${timer.routine_id}, ${timer.client_id}, ${timer.dia}::date, ${timer.run_number}, indexes, true, now() FROM generate_series(0, ${total - 1}) AS indexes
+    ON CONFLICT (routine_id, client_id, completed_on, run_number, exercise_index)
+    DO UPDATE SET completed = true, completed_at = COALESCE(routine_exercise_completions.completed_at, now()), updated_at = now()`;
+  await transaction`UPDATE routine_timer_sessions SET active = false, completed_at = now(), updated_at = now() WHERE id = ${timerSessionId}`;
+  // Sin tiempo conocido la duración queda vacía: no se inventa.
+  const seconds = Math.min(21600, Number(timer.elapsed_seconds || 0));
+  await transaction`
+    INSERT INTO routine_completions (routine_id, client_id, completed_on, run_number, completion_percent, completed_at, assignment_id, elapsed_seconds, duration_seconds, marked_by_user_id, via_link)
+    VALUES (${timer.routine_id}, ${timer.client_id}, ${timer.dia}::date, ${timer.run_number}, 100, now(), ${timer.effective_assignment_id}, ${seconds}, ${seconds || null}, ${options.markedBy}, ${options.viaLink ?? false})
+    ON CONFLICT (routine_id, client_id, completed_on, run_number) DO UPDATE SET
+      completion_percent = 100, completed_at = COALESCE(routine_completions.completed_at, now()), assignment_id = COALESCE(routine_completions.assignment_id, EXCLUDED.assignment_id),
+      elapsed_seconds = GREATEST(routine_completions.elapsed_seconds, EXCLUDED.elapsed_seconds), duration_seconds = COALESCE(routine_completions.duration_seconds, EXCLUDED.duration_seconds),
+      marked_by_user_id = EXCLUDED.marked_by_user_id, via_link = EXCLUDED.via_link, updated_at = now()`;
+  return { completedOn: String(timer.dia), runNumber: Number(timer.run_number) };
+}
+
+/** «Le quedan N»: el tope se guarda como lo ya usado más lo que le queda. null = sin límite. */
+async function setRoutineUsesLeft(transaction: TransactionSql, assignmentId: string, left: number | null) {
+  await transaction`SELECT id FROM routine_assignments WHERE id = ${assignmentId} FOR UPDATE`;
+  const { used } = await routineUses(transaction, assignmentId, fechaDeNegocioPanama());
+  if (left === 0 && used === 0) sessionStateConflict('Todavía no la ha usado. Para retirarla, usa «Quitar» en el envío.');
+  await transaction`UPDATE routine_assignments SET max_uses = ${left == null ? null : used + left} WHERE id = ${assignmentId}`;
+  return routineUses(transaction, assignmentId, fechaDeNegocioPanama());
+}
+
 async function enforceRoutineQuota(transaction: TransactionSql, ownerId: string, clientId: string, routineId: string, dates: RoutineAssignmentDates, confirmQuota: boolean | undefined) {
   if (dates.entitlement) {
     // El cupo del bono son las rutinas vendidas; pasarse se confirma igual que el cupo del ciclo.
@@ -3718,7 +3780,7 @@ app.get('/api/clients/:id/routine-deliveries', { preHandler: requireStaff }, asy
   const id = z.string().uuid().parse((request.params as { id: string }).id);
   const [client] = await sql`SELECT id FROM clients WHERE id = ${id} AND owner_id = ${auth.sub}`;
   if (!client) return reply.code(404).send({ error: 'Cliente no encontrado' });
-  return sql`
+  const rows = await sql`
     WITH raw AS (
       SELECT d.*, COALESCE(r.root_routine_id, r.id) AS root_id,
         (d.sent_at AT TIME ZONE 'America/Panama')::date AS sent_day,
@@ -3747,7 +3809,8 @@ app.get('/api/clients/:id/routine-deliveries', { preHandler: requireStaff }, asy
       rep.client_name, rep.summary_text, rep.exercises_snapshot, rep.summary_reconstructed,
       rep.repeat_confirmed, rep.backfilled, groups.sent_approx,
       completed.completed_on, completed.completion_percent,
-      (completed.completed_on IS NOT NULL) AS completed
+      (completed.completed_on IS NOT NULL) AS completed,
+      CASE WHEN groups.next_group_start IS NULL THEN asignada.id END AS current_assignment_id
     FROM representatives rep JOIN ordered_groups groups ON groups.group_key = rep.group_key
     LEFT JOIN LATERAL (
       SELECT rc.completed_on, rc.completion_percent
@@ -3763,8 +3826,14 @@ app.get('/api/clients/:id/routine-deliveries', { preHandler: requireStaff }, asy
         )
       ORDER BY rc.created_at DESC LIMIT 1
     ) completed ON true
+    LEFT JOIN LATERAL (
+      SELECT ra.id FROM routine_assignments ra JOIN routines rr ON rr.id = ra.routine_id
+      WHERE ra.client_id = rep.client_id AND ra.active = true AND COALESCE(rr.root_routine_id, rr.id) = rep.root_id ORDER BY ra.starts_on DESC LIMIT 1
+    ) asignada ON true
     ORDER BY sent_at DESC
   `;
+  const states = await routineUsesByAssignment(sql as unknown as TransactionSql, rows.map(row => row.current_assignment_id).filter(Boolean).map(String), fechaDeNegocioPanama());
+  return rows.map(row => ({ ...row, uses: states.get(String(row.current_assignment_id)) ?? null }));
 });
 
 // Quitar un envío hecho por error: retira la asignación (y con ella el cargo al ciclo o al bono), revoca el enlace, retira la oferta pendiente y borra el envío del historial.
@@ -4070,7 +4139,7 @@ app.post('/api/routines', { preHandler: requireStaff }, async (request, reply) =
         const dates = await routineAssignmentDates(transaction, auth.sub, input.clientId, input.startsOn, input.dueOn, input.entitlementId);
         await enforceRoutineQuota(transaction, auth.sub, input.clientId, created.id, dates, input.confirmQuota);
         const repeticionConfirmada = await rejectRecentRoutineRepeat(transaction, created as unknown as RoutineDeliveryRoutine, input.clientId, input.confirmRepeat, 'assignment');
-        const [assignment] = await transaction`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, entitlement_id) SELECT ${created.id}, id, ${dates.startsOn}::date, ${dates.dueOn}::date, ${dates.entitlement?.id ?? null}::uuid FROM clients WHERE id = ${input.clientId} AND owner_id = ${auth.sub} RETURNING *`;
+        const [assignment] = await transaction`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, entitlement_id, max_uses) SELECT ${created.id}, id, ${dates.startsOn}::date, ${dates.dueOn}::date, ${dates.entitlement?.id ?? null}::uuid, ${input.maxUses}::smallint FROM clients WHERE id = ${input.clientId} AND owner_id = ${auth.sub} RETURNING *`;
         if (assignment) await recordRoutineDelivery(transaction, { routine: created as unknown as RoutineDeliveryRoutine, clientId: assignment.client_id, kind: 'assignment', sentByUserId: auth.sub, dueOn: assignment.due_on, assignmentId: assignment.id, repeatConfirmed: repeticionConfirmada });
       }
       return created;
@@ -4171,9 +4240,11 @@ app.patch('/api/routines/:id', { preHandler: requireStaff }, async (request, rep
             : input.dueOn;
           const startsOn = new Date(asignacion.starts_on).toISOString().slice(0, 10);
           const dates = await routineAssignmentDates(transaction, auth.sub, String(asignacion.client_id), startsOn, originalDueOn, assignmentEntitlementId(asignacion));
+          // La versión nueva conserva los usos que quedaban; al menos uno, o el cliente nunca vería el cambio.
+          const usosPrevios = await routineUses(transaction, String(asignacion.id), fechaDeNegocioPanama());
           const [nuevaAsignacion] = await transaction`
-            INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, active, entitlement_id)
-            VALUES (${newId}, ${asignacion.client_id}, ${dates.startsOn}::date, ${dates.dueOn}::date, true, ${dates.entitlement?.id ?? null}::uuid)
+            INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, active, entitlement_id, max_uses)
+            VALUES (${newId}, ${asignacion.client_id}, ${dates.startsOn}::date, ${dates.dueOn}::date, true, ${dates.entitlement?.id ?? null}::uuid, ${usosPrevios.left == null ? null : Math.max(1, usosPrevios.left)}::smallint)
             RETURNING *
           `;
           await recordRoutineDelivery(transaction, { routine: versionada as unknown as RoutineDeliveryRoutine, clientId: nuevaAsignacion.client_id, kind: 'new_version', sentByUserId: auth.sub, dueOn: nuevaAsignacion.due_on, assignmentId: nuevaAsignacion.id });
@@ -4209,7 +4280,7 @@ app.patch('/api/routines/:id', { preHandler: requireStaff }, async (request, rep
           await enforceRoutineQuota(transaction, auth.sub, input.clientId, id, dates, input.confirmQuota);
           const repeticionConfirmada = await rejectRecentRoutineRepeat(transaction, updated as unknown as RoutineDeliveryRoutine, input.clientId, input.confirmRepeat, 'assignment');
           await transaction`UPDATE routine_assignments SET active = false, ends_on = current_date WHERE routine_id = ${id} AND active = true`;
-          const [assignment] = await transaction`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, entitlement_id) SELECT ${id}, c.id, ${dates.startsOn}::date, ${dates.dueOn}::date, ${dates.entitlement?.id ?? null}::uuid FROM clients c WHERE c.id = ${input.clientId} AND c.owner_id = ${auth.sub} ON CONFLICT (routine_id, client_id, starts_on) DO UPDATE SET active = true, ends_on = null, due_on = EXCLUDED.due_on, entitlement_id = EXCLUDED.entitlement_id RETURNING *`;
+          const [assignment] = await transaction`INSERT INTO routine_assignments (routine_id, client_id, starts_on, due_on, entitlement_id, max_uses) SELECT ${id}, c.id, ${dates.startsOn}::date, ${dates.dueOn}::date, ${dates.entitlement?.id ?? null}::uuid, ${input.maxUses}::smallint FROM clients c WHERE c.id = ${input.clientId} AND c.owner_id = ${auth.sub} ON CONFLICT (routine_id, client_id, starts_on) DO UPDATE SET active = true, ends_on = null, max_uses = EXCLUDED.max_uses + (SELECT count(*)::smallint FROM routine_timer_sessions ts WHERE ts.assignment_id = routine_assignments.id), due_on = EXCLUDED.due_on, entitlement_id = EXCLUDED.entitlement_id RETURNING *`;
           if (assignment) await recordRoutineDelivery(transaction, { routine: updated as unknown as RoutineDeliveryRoutine, clientId: assignment.client_id, kind: 'assignment', sentByUserId: auth.sub, dueOn: assignment.due_on, assignmentId: assignment.id, repeatConfirmed: repeticionConfirmada });
         } else {
           await transaction`UPDATE routine_assignments SET active = false, ends_on = current_date WHERE routine_id = ${id} AND active = true`;
@@ -4275,40 +4346,18 @@ app.post('/api/routines/complete-pending', { preHandler: requireStaff }, async (
   const { timerSessionId } = z.object({ timerSessionId: z.string().uuid() }).parse(request.body);
   const result = await sql.begin(async transaction => {
     const [timer] = await transaction`
-      SELECT ts.*, c.owner_id, c.full_name AS client_name, r.exercises, r.title AS routine_title, ra.id AS assignment_id
+      SELECT ts.*, c.owner_id, c.full_name AS client_name, r.exercises, r.title AS routine_title
       FROM routine_timer_sessions ts
       JOIN clients c ON c.id = ts.client_id
       JOIN routines r ON r.id = ts.routine_id
-      LEFT JOIN routine_assignments ra ON ra.routine_id = ts.routine_id AND ra.client_id = ts.client_id AND ra.active = true
       WHERE ts.id = ${timerSessionId} AND c.owner_id = ${auth.sub} AND ts.completed_at IS NULL
       FOR UPDATE OF ts
     `;
     if (!timer) return null;
-    const ejercicios = Array.isArray(timer.exercises) ? timer.exercises : [];
-    const totalExercises = ejercicios.length;
-    await transaction`
-      INSERT INTO routine_exercise_completions (routine_id, client_id, completed_on, run_number, exercise_index, completed, completed_at)
-      SELECT ${timer.routine_id}, ${timer.client_id}, ${timer.completed_on}, ${timer.run_number}, indexes, true, now()
-      FROM generate_series(0, ${totalExercises - 1}) AS indexes
-      ON CONFLICT (routine_id, client_id, completed_on, run_number, exercise_index)
-      DO UPDATE SET completed = true, completed_at = COALESCE(routine_exercise_completions.completed_at, now()), updated_at = now()
-    `;
-    await transaction`
-      UPDATE routine_timer_sessions SET active = false, completed_at = now(), updated_at = now()
-      WHERE id = ${timerSessionId}
-    `;
-    await transaction`
-      INSERT INTO routine_completions (routine_id, client_id, completed_on, run_number, completion_percent, completed_at, assignment_id, elapsed_seconds, duration_seconds, marked_by_user_id)
-      VALUES (${timer.routine_id}, ${timer.client_id}, ${timer.completed_on}, ${timer.run_number}, 100, now(), ${timer.assignment_id}, ${timer.elapsed_seconds}, ${timer.elapsed_seconds}, ${auth.sub})
-      ON CONFLICT (routine_id, client_id, completed_on, run_number) DO UPDATE SET
-        completion_percent = 100, completed_at = COALESCE(routine_completions.completed_at, now()),
-        elapsed_seconds = EXCLUDED.elapsed_seconds, duration_seconds = EXCLUDED.duration_seconds,
-        marked_by_user_id = EXCLUDED.marked_by_user_id, updated_at = now()
-      RETURNING *
-    `;
+    await finishStartedRun(transaction, timerSessionId, { markedBy: auth.sub });
     await transaction`INSERT INTO audit_log (user_id, user_email, action, route, target_id, detail, ip)
       VALUES (${auth.sub}, ${auth.email || null}, 'routine.completed_by_admin', '/api/routines/complete-pending', ${timer.routine_id},
-        ${transaction.json({ clientName: timer.client_name, routineTitle: timer.routine_title, completedOn: String(timer.completed_on).slice(0, 10), elapsedSeconds: timer.elapsed_seconds, exercises: totalExercises })}, ${request.ip || null})`;
+        ${transaction.json({ clientName: timer.client_name, routineTitle: timer.routine_title, completedOn: String(timer.completed_on).slice(0, 10), elapsedSeconds: timer.elapsed_seconds, exercises: Array.isArray(timer.exercises) ? timer.exercises.length : 0 })}, ${request.ip || null})`;
     return { completed: true, routineId: timer.routine_id, clientId: timer.client_id, completedOn: timer.completed_on, elapsedSeconds: timer.elapsed_seconds };
   });
   if (!result) return reply.code(404).send({ error: 'Sesión de cronómetro no encontrada o ya completada' });
@@ -6808,6 +6857,16 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
     WHERE owner_id = ${auth.sub} AND (read_at IS NULL OR (${withRead} AND read_at > now() - interval '7 days'))
     ORDER BY read_at IS NOT NULL, created_at DESC
     LIMIT 50`;
+  // Iniciadas otro día y nunca marcadas, de los últimos 7 días: siguen hasta que alguien las confirme o se envíen otra vez.
+  const sinCompletar = await sql`
+    SELECT ts.id::text AS id, ts.client_id::text AS client_id, ts.started_at, ts.completed_on::text AS dia, c.full_name, r.title
+    FROM routine_timer_sessions ts JOIN clients c ON c.id = ts.client_id JOIN routines r ON r.id = ts.routine_id JOIN routine_assignments ra ON ra.id = ts.assignment_id AND ra.active = true
+    WHERE c.owner_id = ${auth.sub} AND c.status = 'active' AND c.service_mode <> 'test' AND ts.completed_on < ${fechaDeNegocioPanama()}::date AND ts.completed_on >= ${fechaDeNegocioPanama()}::date - 7
+      AND ts.started_at < now() - interval '6 hours'
+      AND NOT EXISTS (SELECT 1 FROM routine_timer_sessions posterior WHERE posterior.assignment_id = ts.assignment_id AND posterior.started_at > ts.started_at)
+      AND NOT EXISTS (SELECT 1 FROM routine_completions rc WHERE rc.routine_id = ts.routine_id AND rc.client_id = ts.client_id AND rc.completed_on = ts.completed_on AND rc.run_number = ts.run_number
+        AND (rc.completed_at IS NOT NULL OR rc.completion_percent >= 100))
+    ORDER BY ts.started_at DESC LIMIT 30`;
   const huecosDeCobro = await billingGapNotices(auth.sub);
   const rutinasPorEnviar = await routineCyclePrep(fechaDeNegocioPanama(), auth.sub);
   // Cotizaciones enviadas que el cliente abrió en las últimas 48 horas: Eileen sabe que ya la vieron.
@@ -6829,6 +6888,10 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
     ...cotizacionesVistas.map(quote => ({
       type: 'quote_viewed', quoteId: quote.id, title: `Vieron tu cotización COT-${String(quote.number).padStart(4, '0')}`,
       body: `${quote.recipient} abrió «${quote.title}»${Number(quote.view_count) > 1 ? ` (${quote.view_count} veces)` : ''}.`, scheduledFor: quote.viewed_at
+    })),
+    ...sinCompletar.map(item => ({
+      type: 'routine_unfinished', clientId: item.client_id, title: `Iniciada, sin completar: ${item.full_name}`,
+      body: `Inició «${item.title}» el ${fechaDmy(String(item.dia))} y no la marcó. En su expediente, «Rutinas enviadas», puedes darla por hecha u ofrecerle otro uso.`, scheduledFor: item.started_at
     })),
     ...rutinasPorEnviar.map(prep => ({
       type: 'routine_prep', clientId: prep.clientId, title: routinePrepPayload(prep).title, body: routinePrepPayload(prep).body, scheduledFor: prep.cutoffDate
@@ -7115,6 +7178,15 @@ async function portalClient(userId: string) {
   return client;
 }
 
+/** Cada rutina del portal con su cuenta de usos; los ejercicios solo van si el cliente puede verlos ahora. */
+async function withRoutineUses<T extends Record<string, any>>(routines: T[]) {
+  const states = await routineUsesByAssignment(sql as unknown as TransactionSql, routines.map(item => String(item.assignment_id)), fechaDeNegocioPanama());
+  return routines.map(item => {
+    const uses = states.get(String(item.assignment_id))!;
+    return { ...item, exercise_count: Array.isArray(item.exercises) ? item.exercises.length : 0, description: usesExhausted(uses) ? null : item.description, exercises: exercisesForClient(item.exercises, uses), uses: publicUses(uses) };
+  });
+}
+
 async function portalDemoSummary(client: Record<string, any>) {
   const hoy = fechaDeNegocioPanama();
   const [settings] = await sql`SELECT contact_whatsapp FROM account_settings WHERE owner_id = ${client.owner_id}`;
@@ -7209,7 +7281,7 @@ async function portalDemoSummary(client: Record<string, any>) {
       demo_routine_limit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit),
       demo_routines_used: total, demo_days_remaining: daysRemaining, demo_ended: ended, whatsapp_url: whatsappUrl
     },
-    routines: numbered, routineHistory, routineCompletions, routineExerciseCompletions, exercises,
+    routines: await withRoutineUses(numbered), routineHistory, routineCompletions, routineExerciseCompletions, exercises,
     sessions: [], complianceSessions: [], busySlots: [], assessments: [], travel: [], invoices: [], weightLogs: [],
     billingNotice: null, contracts, demo: true
   };
@@ -7403,7 +7475,7 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
     credit_session_price: coveredByOther ? null : ownPlan?.kind === 'credit' ? ownPlan.price : profile.credit_session_price,
     sessions_included: ownPlan?.sessions_reference ?? profile.sessions_included };
   const bodyReports = await sharedBodyReports(client.id as string);
-  return { client: billedProfile, travel: viajes, bodyReports, invoices: fromNew.invoices, billingNotice: fromNew.notice, routines: visibleRoutines, sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, weightLogs, contracts, heroPhotoUrl };
+  return { client: billedProfile, travel: viajes, bodyReports, invoices: fromNew.invoices, billingNotice: fromNew.notice, routines: await withRoutineUses(visibleRoutines), sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, weightLogs, contracts, heroPhotoUrl };
 });
 
 const clientWeightLogSchema = z.object({
@@ -7890,7 +7962,7 @@ async function esPerfilDePrueba(clientId: string) {
 async function notifyRoutineActivity(input: {
   ownerId: string; clientId: string; routineId: string; completedOn: string; kind: 'started' | 'completed' | 'feedback' | 'expired' | 'viewed'; clientName: string; routineTitle: string;
   elapsedSeconds?: number; completedCount?: number; totalExercises?: number; completionPercent?: number; feeling?: string | null; difficulty?: string | null; feedback?: string | null;
-  countsAsClass?: boolean; expirationMessage?: string; demo?: boolean; runNumber?: number;
+  countsAsClass?: boolean; expirationMessage?: string; demo?: boolean; runNumber?: number; uses?: RoutineUses | null;
 }) {
   if (await esPerfilDePrueba(input.clientId)) return null;
   const feelingLabels: Record<string, string> = { muy_dificil: 'Muy difícil', dificil: 'Difícil', bien: 'Bien', excelente: 'Excelente' };
@@ -7905,7 +7977,7 @@ async function notifyRoutineActivity(input: {
   const body = input.kind === 'viewed'
     ? `${input.clientName} abrió el enlace de «${input.routineTitle}».`
     : input.kind === 'started'
-    ? `${input.clientName} inició «${input.routineTitle}».`
+    ? `${input.clientName} inició «${input.routineTitle}».${input.uses?.max ? ` Uso ${input.uses.used} de ${input.uses.max}.` : ''}`
     : input.kind === 'completed'
       ? `${input.clientName} completó «${input.routineTitle}»${durationText ? ` ·${durationText}` : ''} · ${input.completedCount != null && input.totalExercises != null ? `${input.completedCount}/${input.totalExercises} ejercicios` : `${input.completionPercent || 0}%`}${feedbackLine}.`
       : input.kind === 'expired'
@@ -7924,15 +7996,35 @@ app.post('/api/portal/routine-activity', { preHandler: requireAuth }, async (req
   const [routine] = await sql`SELECT ra.id AS assignment_id, ra.entitlement_id, r.title, c.id AS client_id, c.full_name, c.owner_id, c.service_mode, ra.starts_on, ra.due_on, c.billing_cutoff_day, c.monthly_session_target, p.service_type, p.routines_per_month FROM routine_assignments ra JOIN routines r ON r.id = ra.routine_id JOIN clients c ON c.id = ra.client_id LEFT JOIN service_plans p ON p.id = c.plan_id WHERE ra.routine_id = ${input.routineId} AND ra.client_id = ${client.id} AND ra.active = true AND (ra.ends_on IS NULL OR ra.ends_on >= (now() AT TIME ZONE 'America/Panama')::date)`;
   if (!routine || !routineAssignmentIsAvailable(routine as Record<string, unknown>)) return reply.code(404).send({ error: 'La rutina no está asignada a este cliente' });
   const state = await sql.begin(async transaction => {
-    const completedOn = routineRunDay(routine as Record<string, unknown>, input.completedOn);
-    const run = await resolveRoutineRunNumber(transaction, { routineId: input.routineId, clientId: String(client.id), completedOn, requestedRunNumber: input.runNumber, allowRepeat: isWindowedAssignment(routine as Record<string, unknown>) });
-    if (input.kind === 'started') await transaction`INSERT INTO routine_timer_sessions (routine_id, client_id, completed_on, run_number, started_at, elapsed_seconds, active) VALUES (${input.routineId}, ${client.id}, ${completedOn}, ${run.runNumber}, now(), ${input.elapsedSeconds}, true) ON CONFLICT (routine_id, client_id, completed_on, run_number) DO UPDATE SET active = true, paused_at = null, elapsed_seconds = GREATEST(routine_timer_sessions.elapsed_seconds, EXCLUDED.elapsed_seconds), updated_at = now()`;
-    else if (input.kind === 'paused') await transaction`UPDATE routine_timer_sessions SET active = false, paused_at = now(), elapsed_seconds = GREATEST(elapsed_seconds, ${input.elapsedSeconds}), updated_at = now() WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber}`;
-    else await transaction`UPDATE routine_timer_sessions SET active = true, paused_at = null, elapsed_seconds = GREATEST(elapsed_seconds, ${input.elapsedSeconds}), updated_at = now() WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber}`;
-    return { completedOn, runNumber: run.runNumber };
+    const allowRepeat = isWindowedAssignment(routine as Record<string, unknown>);
+    const day = routineRunDay(routine as Record<string, unknown>, input.completedOn);
+    if (input.kind === 'started') return startRoutineUse(transaction, { assignmentId: String(routine.assignment_id), routineId: input.routineId, clientId: String(client.id), day, allowRepeat, requestedRunNumber: input.runNumber, elapsedSeconds: input.elapsedSeconds });
+    const { active } = await routineUses(transaction, String(routine.assignment_id), fechaDeNegocioPanama());
+    const completedOn = active?.completedOn ?? day;
+    const { runNumber } = active ?? await resolveRoutineRunNumber(transaction, { routineId: input.routineId, clientId: String(client.id), completedOn, requestedRunNumber: input.runNumber, allowRepeat });
+    if (input.kind === 'paused') await transaction`UPDATE routine_timer_sessions SET active = false, paused_at = now(), elapsed_seconds = GREATEST(elapsed_seconds, ${input.elapsedSeconds}), updated_at = now() WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${runNumber}`;
+    else await transaction`UPDATE routine_timer_sessions SET active = true, paused_at = null, elapsed_seconds = GREATEST(elapsed_seconds, ${input.elapsedSeconds}), updated_at = now() WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${runNumber}`;
+    return { completedOn, runNumber, isNew: false, uses: null };
   });
-  if (input.kind === 'started') await notifyRoutineActivity({ ownerId: routine.owner_id, clientId: routine.client_id, routineId: input.routineId, completedOn: state.completedOn, runNumber: state.runNumber, kind: 'started', clientName: routine.full_name, routineTitle: routine.title, demo: routine.service_mode === 'demo' });
-  return reply.code(201).send({ recorded: true, runNumber: state.runNumber, completedOn: state.completedOn });
+  if (input.kind === 'started' && state.isNew) await notifyRoutineActivity({ ownerId: routine.owner_id, clientId: routine.client_id, routineId: input.routineId, completedOn: state.completedOn, runNumber: state.runNumber, kind: 'started', clientName: routine.full_name, routineTitle: routine.title, demo: routine.service_mode === 'demo', uses: state.uses });
+  return reply.code(201).send({ recorded: true, runNumber: state.runNumber, completedOn: state.completedOn, uses: state.uses && publicUses(state.uses) });
+});
+
+// «¿La terminaste?»: la inició otro día y no la marcó. Queda hecha en SU día; no gasta otro uso ni vuelve a mostrar los ejercicios.
+app.post('/api/portal/routine-finish-pending', { preHandler: requireAuth }, async (request, reply) => {
+  const auth = request.user as AuthUser; if (auth.role !== 'client') return reply.code(403).send({ error: 'Acceso exclusivo para clientes' });
+  const { routineId } = z.object({ routineId: z.string().uuid() }).parse(request.body);
+  const client = await portalClient(auth.sub); if (!client) return reply.code(404).send({ error: 'Portal de cliente no encontrado' });
+  const done = await sql.begin(async transaction => {
+    const [assignment] = await transaction`SELECT ra.id, r.title FROM routine_assignments ra JOIN routines r ON r.id = ra.routine_id WHERE ra.routine_id = ${routineId} AND ra.client_id = ${client.id} AND ra.active = true ORDER BY ra.starts_on DESC LIMIT 1 FOR UPDATE OF ra`;
+    if (!assignment) return null;
+    const { pending } = await routineUses(transaction, String(assignment.id), fechaDeNegocioPanama());
+    if (!pending) sessionStateConflict('Esta rutina ya no tiene nada por confirmar.');
+    return { title: String(assignment.title), ...await finishStartedRun(transaction, pending!.id, { markedBy: auth.sub }) };
+  });
+  if (!done) return reply.code(404).send({ error: 'La rutina no está asignada a este cliente' });
+  await avisarRutinaCumplida(client, done.title, 100, null, false, routineId, done.completedOn, done.runNumber);
+  return { completed: true, completedOn: done.completedOn };
 });
 
 app.post('/api/portal/routine-exercise-completions', { preHandler: requireAuth }, async (request, reply) => {
@@ -7941,7 +8033,9 @@ app.post('/api/portal/routine-exercise-completions', { preHandler: requireAuth }
   const result = await sql.begin(async transaction => {
     const [routine] = await transaction`SELECT ra.id AS assignment_id, ra.entitlement_id, r.exercises, ra.starts_on, ra.due_on, c.billing_cutoff_day, c.monthly_session_target, p.service_type, p.routines_per_month FROM routine_assignments ra JOIN routines r ON r.id = ra.routine_id JOIN clients c ON c.id = ra.client_id LEFT JOIN service_plans p ON p.id = c.plan_id WHERE ra.routine_id = ${input.routineId} AND ra.client_id = ${client.id} AND ra.active = true AND (ra.ends_on IS NULL OR ra.ends_on >= (now() AT TIME ZONE 'America/Panama')::date) FOR UPDATE OF ra`;
     if (!routine || !routineAssignmentIsAvailable(routine as Record<string, unknown>)) return null;
-    const completedOn = routineRunDay(routine as Record<string, unknown>, input.completedOn);
+    // Si empezó antes de medianoche, sus ejercicios siguen siendo de ese entrenamiento.
+    const { active } = await routineUses(transaction, String(routine.assignment_id), fechaDeNegocioPanama());
+    const completedOn = active?.completedOn ?? routineRunDay(routine as Record<string, unknown>, input.completedOn);
     const run = await resolveRoutineRunNumber(transaction, { routineId: input.routineId, clientId: String(client.id), completedOn, requestedRunNumber: input.runNumber, keepLatestWhenUnspecified: true, allowRepeat: isWindowedAssignment(routine as Record<string, unknown>) });
     if (input.completed || input.completeAll) { const [timer] = await transaction`SELECT id FROM routine_timer_sessions WHERE routine_id = ${input.routineId} AND client_id = ${client.id} AND completed_on = ${completedOn} AND run_number = ${run.runNumber}`; if (!timer) throw new Error('Inicia el cronómetro antes de marcar o completar ejercicios'); }
     const ejercicios = Array.isArray(routine.exercises) ? routine.exercises : [];
@@ -8762,6 +8856,8 @@ const enlaceSchema = z.object({
   hours: z.coerce.number().int().min(1).max(24 * 90).optional(),
   until: z.string().date().optional(),
   travelId: z.string().uuid().optional(),
+  // Usos que le quedan desde este envío. Si no viene, se respeta lo que ya tenía la asignación.
+  uses: z.coerce.number().int().min(1).max(99).nullable().optional(),
   confirmRepeat: z.boolean().optional().default(false)
 }).refine(valor => Boolean(valor.hours) !== Boolean(valor.until), { message: 'Indica la vigencia en horas o hasta una fecha' });
 
@@ -8770,7 +8866,7 @@ app.post('/api/routines/:id/share-links', { preHandler: requireStaff }, async (r
   const id = z.string().uuid().parse((request.params as { id: string }).id);
   const input = enlaceSchema.parse(request.body);
   const [rutina] = await sql`
-    SELECT r.id, r.owner_id, r.title, r.version, r.root_routine_id, r.exercises_hash, ra.starts_on, ra.due_on, r.sessions_per_week, r.exercises FROM routines r JOIN routine_assignments ra ON ra.routine_id = r.id AND ra.active = true AND ra.client_id = ${input.clientId}
+    SELECT r.id, r.owner_id, r.title, r.version, r.root_routine_id, r.exercises_hash, ra.id AS assignment_id, ra.starts_on, ra.due_on, r.sessions_per_week, r.exercises FROM routines r JOIN routine_assignments ra ON ra.routine_id = r.id AND ra.active = true AND ra.client_id = ${input.clientId}
     WHERE r.id = ${id} AND r.owner_id = ${auth.sub}`;
   if (!rutina) return reply.code(409).send({ error: 'La rutina debe estar asignada a ese cliente.' });
   if (input.travelId) {
@@ -8810,13 +8906,16 @@ app.post('/api/routines/:id/share-links', { preHandler: requireStaff }, async (r
         shareLinkId: created.id,
         repeatConfirmed: repeticionConfirmada
       });
-      return created;
+      const uses = input.uses === undefined
+        ? await routineUses(transaction, String(rutina.assignment_id), fechaDeNegocioPanama())
+        : await setRoutineUsesLeft(transaction, String(rutina.assignment_id), input.uses);
+      return { id: String(created.id), expires_at: created.expires_at as Date, uses };
     });
   } catch (error) {
     if (error instanceof RoutineRepeatError) return reply.code(409).send({ code: error.code, message: error.message, repeats: error.repeats });
     throw error;
   }
-  return reply.code(201).send({ id: enlace.id, url: new URL(`/#rutina=${token}`, config.APP_URL).toString(), expiresAt: enlace.expires_at, routineTitle: rutina.title, dueOn: rutina.due_on ?? null });
+  return reply.code(201).send({ usesLeft: enlace.uses.left, id: enlace.id, url: new URL(`/#rutina=${token}`, config.APP_URL).toString(), expiresAt: enlace.expires_at, routineTitle: rutina.title, dueOn: rutina.due_on ?? null });
 });
 app.get('/api/clients/:id/share-links', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
@@ -8828,6 +8927,24 @@ app.get('/api/clients/:id/share-links', { preHandler: requireStaff }, async (req
       (l.revoked_at IS NULL AND l.expires_at > now()) AS active
     FROM routine_share_links l JOIN routines r ON r.id = l.routine_id
     WHERE l.client_id = ${id} ORDER BY l.created_at DESC LIMIT 20`;
+});
+// Cambiar cuántas veces más puede usar una rutina ya enviada. Vale igual para el enlace que ya tiene y para su portal.
+app.patch('/api/routine-assignments/:id/uses', { preHandler: requireStaff }, async (request, reply) => {
+  const auth = request.user as AuthUser;
+  const id = z.string().uuid().parse((request.params as { id: string }).id);
+  const { left } = z.object({ left: z.coerce.number().int().min(0).max(99).nullable() }).parse(request.body);
+  const uses = await sql.begin(async transaction => {
+    const [assignment] = await transaction`
+      SELECT ra.id, r.title, c.full_name FROM routine_assignments ra JOIN routines r ON r.id = ra.routine_id JOIN clients c ON c.id = ra.client_id
+      WHERE ra.id = ${id} AND c.owner_id = ${auth.sub} AND ra.active = true`;
+    if (!assignment) return null;
+    const result = await setRoutineUsesLeft(transaction, id, left);
+    await transaction`INSERT INTO audit_log (user_id, user_email, action, route, target_id, detail, ip)
+      VALUES (${auth.sub}, ${auth.email || null}, 'routine.uses', '/api/routine-assignments/:id/uses', ${id}, ${transaction.json({ clientName: assignment.full_name, routineTitle: assignment.title, max: result.max, used: result.used })}, ${request.ip || null})`;
+    return result;
+  });
+  if (!uses) return reply.code(404).send({ error: 'Esa rutina ya no está asignada' });
+  return publicUses(uses);
 });
 app.delete('/api/share-links/:id', { preHandler: requireStaff }, async (request, reply) => {
   const auth = request.user as AuthUser;
@@ -8909,14 +9026,17 @@ app.get('/api/public/routine/:token', async (request, reply) => {
       AND EXISTS (SELECT 1 FROM client_travel t WHERE t.client_id = s.client_id
         AND (s.starts_at AT TIME ZONE 'America/Panama')::date BETWEEN t.starts_on AND COALESCE(t.ends_on, DATE '9999-12-31'))
     ORDER BY s.starts_at LIMIT 12`;
+  const uses = await routineUses(sql as unknown as TransactionSql, fila.assignment_id as string | null, hoy);
+  const visibles = exercisesForClient(fila.exercises, uses);
   return {
+    uses: publicUses(uses), exerciseCount: Array.isArray(fila.exercises) ? fila.exercises.length : 0,
     clientFirstName: String(fila.full_name).trim().split(/\s+/)[0],
     expiresAt: fila.expires_at, today: hoy, completedToday: Number(hecha?.count || 0) > 0,
     completedRunsToday: Number(hecha?.count || 0), nextRunNumber: Number(hecha?.latest_run || 0) + 1,
     repeatable: isWindowedAssignment(fila as Record<string, unknown>),
     serviceType: fila.service_type,
-    routine: { title: fila.title, description: fila.description, exercises: fila.exercises },
-    exercises: await ejerciciosDeLaRutina(String(fila.owner_id), fila.exercises),
+    routine: { title: fila.title, description: usesExhausted(uses) ? null : fila.description, exercises: visibles },
+    exercises: await ejerciciosDeLaRutina(String(fila.owner_id), visibles),
     classes: clases
   };
 });
@@ -8924,10 +9044,11 @@ app.get('/api/public/routine/:token', async (request, reply) => {
 app.get('/api/public/routine/:token/exercises/:exerciseId/video-urls', async (request, reply) => {
   void reply.header('Cache-Control', 'no-store');
   if (demasiadasVisitas(request)) return reply.code(429).send({ error: 'Demasiados intentos. Espera un minuto.' });
-  if (!storageReady) return reply.code(503).send({ error: 'El almacenamiento de video aún no está configurado' });
   const params = request.params as { token: string; exerciseId: string };
   const encontrado = await enlaceDeRutina(params.token);
   if (encontrado.estado !== 'ok') return reply.code(encontrado.estado === 'desconocido' ? 404 : encontrado.estado === 'inhabilitado' ? 403 : 410).send({ error: mensajeEnlace[encontrado.estado] });
+  if (!(await routineUses(sql as unknown as TransactionSql, encontrado.fila.assignment_id as string | null, fechaDeNegocioPanama())).visible) return reply.code(409).send({ error: 'Inicia la rutina para ver sus videos.' });
+  if (!storageReady) return reply.code(503).send({ error: 'El almacenamiento de video aún no está configurado' });
   const ejercicioId = z.string().uuid().parse(params.exerciseId);
   // Solo los ejercicios de ESTA rutina: el enlace no da acceso al resto del catálogo.
   const permitidos = await ejerciciosDeLaRutina(String(encontrado.fila.owner_id), encontrado.fila.exercises);
@@ -8947,23 +9068,46 @@ app.get('/api/public/routine/:token/exercises/:exerciseId/video-urls', async (re
   };
 });
 
+// Iniciar desde el enlace: gasta un uso y avisa a Eileen, igual que desde el portal.
+app.post('/api/public/routine/:token/start', async (request, reply) => {
+  void reply.header('Cache-Control', 'no-store');
+  if (demasiadasVisitas(request)) return reply.code(429).send({ error: 'Demasiados intentos. Espera un minuto.' });
+  const encontrado = await enlaceDeRutina(String((request.params as { token: string }).token));
+  if (encontrado.estado !== 'ok') return reply.code(encontrado.estado === 'desconocido' ? 404 : encontrado.estado === 'inhabilitado' ? 403 : 410).send({ error: mensajeEnlace[encontrado.estado] });
+  const fila = encontrado.fila;
+  const started = await sql.begin(transaction => startRoutineUse(transaction, {
+    assignmentId: fila.assignment_id as string | null, routineId: String(fila.routine_id), clientId: String(fila.client_id), day: fechaDeNegocioPanama(),
+    allowRepeat: isWindowedAssignment(fila as Record<string, unknown>), viaLink: true
+  }));
+  if (started.isNew) await notifyRoutineActivity({ ownerId: String(fila.owner_id), clientId: String(fila.client_id), routineId: String(fila.routine_id), completedOn: started.completedOn, runNumber: started.runNumber, kind: 'started', clientName: String(fila.full_name), routineTitle: String(fila.title), demo: fila.service_mode === 'demo', uses: started.uses });
+  return reply.code(201).send({ uses: publicUses(started.uses), runNumber: started.runNumber });
+});
+
 app.post('/api/public/routine/:token/complete', async (request, reply) => {
   void reply.header('Cache-Control', 'no-store');
   if (demasiadasVisitas(request)) return reply.code(429).send({ error: 'Demasiados intentos. Espera un minuto.' });
   const encontrado = await enlaceDeRutina(String((request.params as { token: string }).token));
   if (encontrado.estado !== 'ok') return reply.code(encontrado.estado === 'desconocido' ? 404 : encontrado.estado === 'inhabilitado' ? 403 : 410).send({ error: mensajeEnlace[encontrado.estado] });
   const fila = encontrado.fila;
-  const input = z.object({ completionPercent: z.coerce.number().int().min(1).max(100).default(100), durationSeconds: z.coerce.number().int().min(1).max(21600).optional(), runNumber: z.coerce.number().int().min(1).max(999).optional() }).parse(request.body ?? {});
+  const input = z.object({ completionPercent: z.coerce.number().int().min(1).max(100).default(100), durationSeconds: z.coerce.number().int().min(1).max(21600).optional(), runNumber: z.coerce.number().int().min(1).max(999).optional(), finishPending: z.boolean().default(false) }).parse(request.body ?? {});
   const [hoyFila] = await sql`SELECT (now() AT TIME ZONE 'America/Panama')::date::text AS hoy`;
   const hoy = String(hoyFila.hoy);
   // Los enlaces de un cliente de rutinas comparten la misma regla del portal:
   // pueden abrir una nueva realización sólo dentro de la asignación vigente.
   const registro = await sql.begin(async transaction => {
     const isRoutinePlan = isWindowedAssignment(fila as Record<string, unknown>);
-    const completedOn = isRoutinePlan ? fechaDeNegocioPanama() : hoy;
-    const run = isRoutinePlan
-      ? await resolveRoutineRunNumber(transaction, { routineId: String(fila.routine_id), clientId: String(fila.client_id), completedOn, requestedRunNumber: input.runNumber, allowRepeat: true })
-      : { runNumber: 1 };
+    const uses = await routineUses(transaction, fila.assignment_id as string | null, hoy);
+    if (input.finishPending) {
+      if (!uses.pending) sessionStateConflict('Esta rutina ya no tiene nada por confirmar.');
+      return { nueva: true, ...await finishStartedRun(transaction, uses.pending!.id, { markedBy: null, viaLink: true }) };
+    }
+    // Quien confirma sin haber iniciado (una página que quedó abierta de antes) gasta su uso aquí. Repetir la confirmación del día no gasta nada.
+    const run = uses.active ?? (!isRoutinePlan && uses.completedToday ? { completedOn: hoy, runNumber: 1 } : await startRoutineUse(transaction, {
+      assignmentId: fila.assignment_id as string | null, routineId: String(fila.routine_id), clientId: String(fila.client_id), day: hoy, allowRepeat: isRoutinePlan, requestedRunNumber: isRoutinePlan ? input.runNumber : undefined, viaLink: true
+    }));
+    const { completedOn } = run;
+    await transaction`UPDATE routine_timer_sessions SET active = false, completed_at = COALESCE(completed_at, now()), elapsed_seconds = GREATEST(elapsed_seconds, ${input.durationSeconds ?? 0}), updated_at = now()
+      WHERE routine_id = ${fila.routine_id} AND client_id = ${fila.client_id} AND completed_on = ${completedOn}::date AND run_number = ${run.runNumber}`;
     const [saved] = await transaction`
       INSERT INTO routine_completions (routine_id, client_id, completed_on, run_number, completion_percent, completed_at, assignment_id, marked_by_user_id, duration_seconds, via_link)
       VALUES (${fila.routine_id}, ${fila.client_id}, ${completedOn}::date, ${run.runNumber}, ${input.completionPercent}, now(), ${isRoutinePlan ? fila.assignment_id : null}::uuid, NULL, ${input.durationSeconds ?? null}, true)
@@ -8975,7 +9119,7 @@ app.post('/api/public/routine/:token/complete', async (request, reply) => {
   });
   // En un día de viaje, confirmar la rutina cuenta como su clase de ESE día (J-107). Solo ese día: las clases de días anteriores ya se resolvieron.
   let claseCerrada: Record<string, unknown> | null = null;
-  if (registro.nueva) {
+  if (registro.nueva && registro.completedOn === hoy) {
     const [clase] = await sql`
       SELECT s.id FROM sessions s
       WHERE s.client_id = ${fila.client_id} AND s.status = 'scheduled' AND NOT COALESCE(s.paused_hold, false)
@@ -8988,7 +9132,7 @@ app.post('/api/public/routine/:token/complete', async (request, reply) => {
     }
   }
   await avisarRutinaCumplida({ id: fila.client_id, owner_id: fila.owner_id, full_name: fila.full_name, service_mode: fila.service_mode }, String(fila.title), input.completionPercent, input.durationSeconds ?? null, Boolean(claseCerrada), String(fila.routine_id), registro.completedOn, registro.runNumber);
-  return { completed: true, sessionCompleted: Boolean(claseCerrada), runNumber: registro.runNumber };
+  return { completed: true, sessionCompleted: Boolean(claseCerrada), runNumber: registro.runNumber, completedOn: registro.completedOn };
 });
 
 // Dar por perdida una clase programada (J-104/J-107): es la consecuencia de "cancela el cliente y no reprograma": cuenta como incumplida y consume la clase del plan; a quien entrena
@@ -9279,15 +9423,15 @@ primeraAlertaRitmo.unref();
 alertaRitmoInterval.unref();
 
 // Auto-cierre de cronómetros huérfanos: si un cliente inició el cronómetro pero no completó la rutina,
-// después de 4 horas se cierra automáticamente con el último elapsed_seconds registrado.
+// después de 4 horas se detiene. No se da por terminada: queda «iniciada, sin completar» hasta que la confirme el cliente o Eileen.
 async function cerrarTimersHuerfanos() {
   const stale = await sql`
-    UPDATE routine_timer_sessions SET active = false, completed_at = now(), updated_at = now()
+    UPDATE routine_timer_sessions SET active = false, paused_at = now(), updated_at = now()
     WHERE active = true AND completed_at IS NULL
       AND started_at < now() - interval '4 hours'
     RETURNING id, routine_id, client_id, completed_on, run_number, elapsed_seconds
   `;
-  if (stale.length) app.log.info({ count: stale.length, ids: stale.map(s => s.id) }, 'Cronómetros huérfanos cerrados automáticamente');
+  if (stale.length) app.log.info({ count: stale.length, ids: stale.map(s => s.id) }, 'Cronómetros huérfanos detenidos');
   return stale.length;
 }
 const timersHuerfanosInterval = setInterval(() => cerrarTimersHuerfanos().catch(error => app.log.error(error, 'cerrarTimersHuerfanos falló')), 60 * 60_000);

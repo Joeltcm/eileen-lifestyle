@@ -68,6 +68,7 @@ test('C) un enlace emitido antes de bifurcar sigue funcionando con la versión q
   const token = String(enlace.datos.url).split('#rutina=')[1];
   const v2 = await cambiar(r, [E('Sentadilla'), E('Plancha'), E('Remo')], { confirmVersion: true });
   assert.equal(v2.estado, 200, JSON.stringify(v2.datos));
+  assert.equal((await cliente(servidor.base).post(`/api/public/routine/${token}/start`, {})).estado, 201);
   const publica = await cliente(servidor.base).get(`/api/public/routine/${token}`);
   assert.equal(publica.estado, 200, JSON.stringify(publica.datos));
   const nombres = JSON.stringify(publica.datos).includes('Puente');

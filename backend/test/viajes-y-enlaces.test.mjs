@@ -155,6 +155,7 @@ test('los bloques de una rutina (bloque y rondas por ejercicio) se guardan, se d
   const guardada = (await api.get('/api/routines')).datos.find(x => x.id === r.datos.id);
   assert.deepEqual(guardada.exercises.map(e => [e.block, e.rounds]), [[1, 3], [1, 3], [1, 3], [2, 3], [2, 3], [2, 3]]);
   const e = await api.post(`/api/routines/${r.datos.id}/share-links`, { clientId: c, hours: 24, confirmRepeat: true });
+  assert.equal((await publico.post(`/api/public/routine/${tokenDe(e.datos.url)}/start`, {})).estado, 201);
   const vista = await publico.get(`/api/public/routine/${tokenDe(e.datos.url)}`);
   assert.deepEqual(vista.datos.routine.exercises.map(x => x.block), [1, 1, 1, 2, 2, 2]);
   assert.equal((await api.post('/api/routines', { title: 'Mal', sessionsPerWeek: 3, exercises: [{ name: 'X', block: 0 }] })).estado, 400, 'el bloque 0 no existe');

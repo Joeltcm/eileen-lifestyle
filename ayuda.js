@@ -74,6 +74,14 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-28-v392-usos-de-rutina', version: 392, date: '28-12-2026', title: 'Tú decides cuántas veces se usa cada rutina',
+    items: [
+      { icon: '🔢', title: 'Usos por rutina', text: 'Al crear una rutina o enviar su enlace eliges cuántas veces puede usarla. Sale en **1** y puedes subirlo o dejarlo «Sin límite». Cada vez que toca «Iniciar» gasta un uso, desde el enlace o desde su portal. Las rutinas que ya habías enviado siguen sin límite.' },
+      { icon: '💬', title: 'El cliente queda avisado', text: 'El mensaje de WhatsApp y la propia rutina le dicen cuántos usos tiene antes de iniciar. Los ejercicios aparecen solo cuando inicia.' },
+      { icon: '⏳', title: 'Iniciada, sin completar', text: 'Si la inicia y no la marca, lo ves en su expediente, en «Rutinas enviadas», y te aviso al día siguiente. Ahí puedes tocar «Darla por hecha» o «Cambiar usos» para darle otro.', go: { label: 'Ver cómo funciona', help: 'rutinas' } }
+    ]
+  },
+  {
     id: '2026-12-28-v391-cuentas-claras', version: 391, date: '28-12-2026', title: 'Las cuentas dicen lo mismo en todas partes',
     items: [
       { icon: '💵', title: 'Cobrado y por cobrar, exactos', text: '«Cobrado este mes» ahora suma los pagos que recibiste este mes, también los parciales y los de facturas anteriores. Al registrar un cobro, el inicio y el expediente se actualizan al momento.' },
@@ -630,8 +638,15 @@ const helpTopics = [
       helpTip('Si ya la tenías guardada sin cliente, ábrela desde «Rutinas», elígele a la persona y fíjale fecha. Para una rutina nueva a partir de otra, usa duplicar y cámbiale lo que necesites.'),
       helpSteps('Enviar por enlace (sin cuenta)', [
         { text: 'Desde la rutina, genera un **enlace temporal**: sirve para alguien que está de viaje o que aún no tiene portal.' },
-        { text: 'Compártelo por WhatsApp. Quien lo abre ve la rutina con cronómetro y puede marcar que la terminó.' }
+        { text: 'Elige cuántas **veces puede usarla** y compártelo por WhatsApp: el mensaje ya le avisa de sus usos. Quien lo abre inicia la rutina con cronómetro y puede marcar que la terminó.' }
       ]),
+      helpSteps('Cuántas veces puede usarla', [
+        { text: 'Al crear la rutina eliges «Veces que puede usarla». Sale en **1**; puedes poner más o «Sin límite».' },
+        { text: 'Cada vez que toca «Iniciar» gasta un uso, desde el enlace o desde su portal: es la misma cuenta. Si cierra y vuelve el mismo día, continúa sin gastar otro.' },
+        { text: 'Sin usos ya no ve los ejercicios. Si la inició y no la marcó, puede confirmar que la terminó, pero no volver a verla.' },
+        { text: 'En su expediente, «Rutinas enviadas» muestra los usos y si quedó **iniciada, sin completar**. Con «Cambiar usos» le das más, y con «Darla por hecha» la cierras tú.' }
+      ]),
+      helpNote('Si cambias los ejercicios de una rutina ya enviada, la versión nueva conserva los usos que le quedaban, y siempre al menos uno.'),
       helpP('Si cambias, agregas o quitas un ejercicio de una rutina **ya enviada**, el sistema crea una **versión nueva** sin que el cliente note nada raro. Cambiar series, repeticiones o notas no crea versión.'),
       helpWarn('Si le envías a alguien una rutina que ya recibió hace menos de 30 días, la app te avisa para que no repitas por descuido. Puedes confirmar y enviarla igual.'),
       helpSteps('Ver si la hizo', [
@@ -641,7 +656,7 @@ const helpTopics = [
       helpFaq([
         { q: '¿Para qué sirve el catálogo de ejercicios?', a: 'Es tu biblioteca: cada ejercicio puede tener varios videos de demostración que ve el cliente. Lo abres con «Catálogo de ejercicios».' },
         { q: '¿Una rutina puede valer en lugar de una clase?', a: 'Sí: cuando un cliente cancela, puedes proponerle una rutina. Si la cumple el mismo día cuenta como clase dada.' },
-        { q: '¿Puede repetir una rutina?', a: 'Si tiene un plan de rutinas o la compró suelta, sí: cada repetición queda registrada con su fecha y hora.' }
+        { q: '¿Puede repetir una rutina?', a: 'Tantas veces como usos le des. Con un plan de rutinas o rutinas sueltas puede repetirla el mismo día; los demás, una vez por día. Cada repetición queda registrada con su fecha y hora.' }
       ]),
       helpGo([{ label: '+ Crear rutina', action: 'new-routine' }, { label: 'Ir a Rutinas', view: 'routines' }])
     ]
@@ -665,7 +680,7 @@ const helpTopics = [
         ['El día del corte', 'Un aviso si el cliente empieza el ciclo sin ninguna rutina.']
       ]),
       helpP('Lo que el cliente **no** hizo al cerrar el ciclo vence: no se acumula, no se cobra ni se descuenta nada. El ciclo nuevo solo abre con lo que tú le envíes; si no enviaste nada, el cliente ve un mensaje amable y nada del ciclo anterior.'),
-      helpP('Mientras el ciclo está vigente, el cliente puede **repetir** sus rutinas las veces que quiera. Cada realización queda con su fecha y hora y cuenta para su seguimiento, aunque supere el cupo.'),
+      helpP('Mientras el ciclo está vigente, el cliente puede **repetir** cada rutina hasta gastar los usos que le diste. Cada realización queda con su fecha y hora y cuenta para su seguimiento, aunque supere el cupo.'),
       helpSteps('Seguimiento', [
         { text: 'En su expediente, **«Rutinas del ciclo»** muestra: **enviadas** (las que tú asignaste) y **hechas** (las que él realizó, completas o parciales, con repeticiones). Son números distintos.' },
         { text: 'El **cumplimiento** es hechas ÷ cupo y puede pasar de 100 %. La **calidad** (promedio completado, tiempo, sensación) va aparte.' },
@@ -693,7 +708,7 @@ const helpTopics = [
         { text: 'También puedes hacerlo desde «+ Crear rutina»: si el cliente tiene ventas vigentes aparece **Con cargo a rutinas sueltas**.' },
         { text: 'Las rutinas empiezan cuando abre la ventana y valen hasta su último día. El cupo es lo que vendiste; si te pasas, te pregunta.' }
       ]),
-      helpP('Mientras la ventana está vigente, el cliente ve sus rutinas y puede repetirlas. Su portal muestra «Mis rutinas sueltas» con cuántas lleva, sin importes.'),
+      helpP('Mientras la ventana está vigente, el cliente ve sus rutinas y puede hacerlas hasta gastar los usos que le diste. Su portal muestra «Mis rutinas sueltas» con cuántas lleva, sin importes.'),
       helpSteps('Cambiar o anular', [
         { text: '«Cambiar ventana» amplía o recorta las fechas y mueve la fecha límite de las rutinas ya enviadas. La factura no cambia: si hace falta, anúlala y emite otra.' },
         { text: '«Anular» deja la venta sin efecto y las rutinas dejan de estar disponibles. Si anulas la factura de la venta, también se anula la venta.' }
@@ -903,6 +918,7 @@ const helpTopics = [
         ['🎂 Un cliente cumple años', '2 días antes (a las 8:00 de la mañana) y se queda en la campanita hasta el día del cumpleaños. Con un botón para felicitarle por WhatsApp.'],
         ['💳 Alguien puede quedarse sin factura', 'En la campanita y en el Resumen: un cliente activo sin plan de facturación vigente, una factura que no salió el día del corte o la primera factura por crear. Se quita sola al resolverlo.'],
         ['✈️ Un viaje empieza sin rutina enviada', 'Para que prepares su enlace.'],
+        ['⏳ Una rutina quedó iniciada, sin completar', 'Al día siguiente, en la campanita, durante 7 días o hasta que se resuelva.'],
         ['📝 Un cliente firma un contrato', 'Cuando lo firma en el portal.']
       ]),
       helpTip('Para que te avisemos del cumpleaños de un cliente, guarda su **fecha de nacimiento** en su expediente (la que ya pides para el contrato). Verás los próximos 30 días en la tarjeta «Próximos cumpleaños» del Resumen.'),
@@ -1056,8 +1072,8 @@ installHelpChips();
 
 // ── Guía rápida para el cliente (en su portal) ───────────────────────────────────────────────────────────────────
 const portalGuideItems = [
-  ['🏋️', '¿Cómo hago mi rutina?', 'Entra a «Mis rutinas», abre la rutina y toca ▶ para iniciar el cronómetro. Marca cada ejercicio cuando lo termines y, al final, toca el botón de terminar. Eileen recibe el aviso.'],
-  ['🔁', '¿Puedo repetir una rutina?', 'Si tienes un plan de rutinas o compraste rutinas sueltas, sí: puedes repetirlas cuantas veces quieras mientras estén vigentes. Cada vez queda registrada con su fecha y hora.'],
+  ['🏋️', '¿Cómo hago mi rutina?', 'Entra a «Mis rutinas», abre la rutina y toca ▶ cuando vayas a entrenar: cada inicio gasta un uso, y si cierras y vuelves el mismo día continúas sin gastar otro. Marca cada ejercicio cuando lo termines y, al final, toca el botón de terminar. Eileen recibe el aviso.'],
+  ['🔁', '¿Puedo repetir una rutina?', 'Tantas veces como usos te haya dado Eileen: la rutina te dice cuántos te quedan antes de iniciar. Si necesitas otro, escríbele.'],
   ['⏳', '¿Hasta cuándo puedo hacerlas?', 'Cada rutina muestra su fecha límite. En un plan de rutinas, las de cada ciclo valen hasta el día antes de tu siguiente corte; las nuevas se habilitan cuando Eileen las envía.'],
   ['📅', '¿Dónde veo mis clases?', 'En «Mi agenda» ves tus clases y los horarios libres. Si necesitas cambiar una, avísale a Eileen con tiempo.'],
   ['💳', '¿Dónde veo lo que he pagado?', 'En «Facturación» está lo pagado y lo pendiente. En «Mis informes» puedes descargar tu estado de cuenta.'],

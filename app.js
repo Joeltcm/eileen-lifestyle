@@ -1,4 +1,4 @@
-const APP_VERSION = '391';
+const APP_VERSION = '392';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -102,7 +102,6 @@ function startRoutineTimer(routineId, runNumber = 1, elapsedSeconds = 0) {
   localStorage.setItem(portalRoutineTimerStorage(routineId, runNumber), JSON.stringify(state));
   state.interval = window.setInterval(() => paintRoutineTimer(routineId, runNumber, elapsedSeconds), 1000);
   paintRoutineTimer(routineId, runNumber, elapsedSeconds);
-  void api('/api/portal/routine-activity', { method: 'POST', body: { routineId, runNumber, completedOn: dateKey(today), kind: 'started' } }).catch(() => {});
 }
 function persistRoutineTimer(routineId, runNumber, state) {
   localStorage.setItem(portalRoutineTimerStorage(routineId, runNumber), JSON.stringify({ startedAt: state.startedAt, elapsedBefore: state.elapsedBefore, paused: Boolean(state.paused) }));
@@ -129,6 +128,16 @@ function stopRoutineTimer(routineId, runNumber = 1, elapsedSeconds = 0) {
   portalRoutineTimers.delete(key);
   localStorage.removeItem(portalRoutineTimerStorage(routineId, runNumber));
   return elapsed;
+}
+// Iniciar gasta un uso: el servidor lo registra ANTES de mostrar nada. Reanudar un cronómetro en pausa no pasa por aquí.
+async function registrarInicio(routine, runNumber) {
+  if (!await confirmarInicio(routine.uses)) return null;
+  try { return (await api('/api/portal/routine-activity', { method: 'POST', body: { routineId: routine.id, runNumber, completedOn: dateKey(today), kind: 'started' } })).runNumber; }
+  catch (error) {
+    // Sin límite no hay nada que contar: un fallo de red no le impide entrenar.
+    if (routine.uses.max == null) return runNumber;
+    toast(error.message, true); void loadPortalData(); return null;
+  }
 }
 // Cuenta regresiva 3-2-1 antes de arrancar el cronómetro de la tarjeta; devuelve false si ya había una en marcha.
 async function runRoutineCountdown(card, routineId, runNumber = 1, elapsedSeconds = 0) {
@@ -1164,10 +1173,10 @@ const modal = document.getElementById('modal');
 let protegidoDelModal = null;
 function openModal(content, wide = false) { protegidoDelModal = null; modal.classList.toggle('modal-wide', wide); document.getElementById('modal-content').replaceChildren(content); if (!modal.open) modal.showModal(); }
 
-function preguntar({ etiqueta, titulo, texto, si, no }) {
+function preguntar({ etiqueta, titulo, texto, si, no, principal = 'no' }) {
   return new Promise(resolve => {
     const dialogo = document.createElement('dialog'); dialogo.className = 'routine-repeat-host'; let respuesta = false;
-    dialogo.innerHTML = `<div class="routine-repeat-dialog"><p class="eyebrow">${escapeHtml(etiqueta)}</p><h2>${escapeHtml(titulo)}</h2><p>${escapeHtml(texto)}</p><div class="routine-repeat-actions"><button type="button" class="secondary" data-pregunta-si>${escapeHtml(si)}</button><button type="button" class="primary" data-pregunta-no autofocus>${escapeHtml(no)}</button></div></div>`;
+    dialogo.innerHTML = `<div class="routine-repeat-dialog"><p class="eyebrow">${escapeHtml(etiqueta)}</p><h2>${escapeHtml(titulo)}</h2><p>${escapeHtml(texto)}</p><div class="routine-repeat-actions"><button type="button" class="${principal === 'si' ? 'primary' : 'secondary'}" data-pregunta-si>${escapeHtml(si)}</button><button type="button" class="${principal === 'si' ? 'secondary' : 'primary'}" data-pregunta-no autofocus>${escapeHtml(no)}</button></div></div>`;
     document.body.append(dialogo);
     // Cerrarla de cualquier otra forma equivale a la opción que no borra nada.
     dialogo.addEventListener('close', () => { dialogo.remove(); resolve(respuesta); });
@@ -1605,7 +1614,7 @@ async function exportCompliance(period = compliancePeriod) {
 async function notificationCenter(isPortal = false) {
   const [todos, preferences] = await Promise.all([api('/api/notifications?conLeidos=1'), api('/api/notification-preferences')]);
   const notifications = [...todos.filter(item => !item.read), ...todos.filter(item => item.read)]; const primerLeido = notifications.findIndex(item => item.read);
-  const box = document.createElement('div'); box.innerHTML = `<form id="notification-form"><p class="eyebrow">RECORDATORIOS</p><h2>Notificaciones</h2><div class="notification-list">${notifications.length ? notifications.map((item, i) => `${i === primerLeido ? '<p class="notification-vistos">Ya vistos (últimos 7 días)</p>' : ''}<div class="notification-item ${item.type}${item.read ? ' leido' : ''}"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.body)}${item.notificationId ? ` · ${fechaHoraPanama(item.scheduledFor)}` : ''}</span>${item.type === 'travel' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-viaje-aviso="${item.travelId}" data-viaje-cliente="${item.clientId}">Preparar rutina de viaje</button></div>` : ''}${item.type === 'quote_viewed' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-quote-notice="${item.quoteId}">Ver cotización</button></div>` : ''}${item.type === 'birthday' && !isPortal ? birthdayActions(item) : ''}${['routine_prep', 'billing_gap'].includes(item.type) && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-prep-cliente="${item.clientId}">Abrir expediente</button></div>` : ''}${item.type === 'pending' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-marcar="completed" data-sesion="${item.sessionId}">Cumplió</button><button type="button" class="secondary outcome-btn outcome-cancel" data-marcar="cancel" data-sesion="${item.sessionId}">Cancelar clase</button></div>` : ''}${item.type === 'late_credit' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-cobrar-tarde="${i}">Crear factura</button>${item.late.reason === 'facturado' ? `<button type="button" class="secondary outcome-btn" data-resolver-tarde="${i}">No cobrar</button>` : ''}</div>` : ''}</div>`).join('') : '<p class="empty">No hay recordatorios pendientes.</p>'}</div><div class="notification-settings"><label class="checkbox-line"><input name="inAppEnabled" type="checkbox" ${preferences.in_app_enabled ? 'checked' : ''} /> Mostrar dentro de la aplicación</label><label class="checkbox-line"><input name="browserEnabled" type="checkbox" ${preferences.browser_enabled ? 'checked' : ''} /> Notificaciones push en este dispositivo</label><p class="section-note">Hay que activarlas en cada teléfono o computadora por separado. En iPhone sólo funcionan con la aplicación instalada en la pantalla de inicio.</p>${preferences.browser_enabled ? '<button type="button" class="secondary wide-button" id="push-test">Enviar notificación de prueba</button>' : ''}<div class="form-row"><label>Avisar sesión con horas de anticipación<input name="sessionReminderHours" type="number" min="1" max="168" value="${preferences.session_reminder_hours}" /></label><label>Avisar pago con días de anticipación<input name="paymentReminderDays" type="number" min="0" max="30" value="${preferences.payment_reminder_days}" /></label></div></div><button class="primary wide-button">Guardar preferencias</button></form>`;
+  const box = document.createElement('div'); box.innerHTML = `<form id="notification-form"><p class="eyebrow">RECORDATORIOS</p><h2>Notificaciones</h2><div class="notification-list">${notifications.length ? notifications.map((item, i) => `${i === primerLeido ? '<p class="notification-vistos">Ya vistos (últimos 7 días)</p>' : ''}<div class="notification-item ${item.type}${item.read ? ' leido' : ''}"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.body)}${item.notificationId ? ` · ${fechaHoraPanama(item.scheduledFor)}` : ''}</span>${item.type === 'travel' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-viaje-aviso="${item.travelId}" data-viaje-cliente="${item.clientId}">Preparar rutina de viaje</button></div>` : ''}${item.type === 'quote_viewed' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-quote-notice="${item.quoteId}">Ver cotización</button></div>` : ''}${item.type === 'birthday' && !isPortal ? birthdayActions(item) : ''}${['routine_prep', 'billing_gap', 'routine_unfinished'].includes(item.type) && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-prep-cliente="${item.clientId}">Abrir expediente</button></div>` : ''}${item.type === 'pending' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-marcar="completed" data-sesion="${item.sessionId}">Cumplió</button><button type="button" class="secondary outcome-btn outcome-cancel" data-marcar="cancel" data-sesion="${item.sessionId}">Cancelar clase</button></div>` : ''}${item.type === 'late_credit' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-cobrar-tarde="${i}">Crear factura</button>${item.late.reason === 'facturado' ? `<button type="button" class="secondary outcome-btn" data-resolver-tarde="${i}">No cobrar</button>` : ''}</div>` : ''}</div>`).join('') : '<p class="empty">No hay recordatorios pendientes.</p>'}</div><div class="notification-settings"><label class="checkbox-line"><input name="inAppEnabled" type="checkbox" ${preferences.in_app_enabled ? 'checked' : ''} /> Mostrar dentro de la aplicación</label><label class="checkbox-line"><input name="browserEnabled" type="checkbox" ${preferences.browser_enabled ? 'checked' : ''} /> Notificaciones push en este dispositivo</label><p class="section-note">Hay que activarlas en cada teléfono o computadora por separado. En iPhone sólo funcionan con la aplicación instalada en la pantalla de inicio.</p>${preferences.browser_enabled ? '<button type="button" class="secondary wide-button" id="push-test">Enviar notificación de prueba</button>' : ''}<div class="form-row"><label>Avisar sesión con horas de anticipación<input name="sessionReminderHours" type="number" min="1" max="168" value="${preferences.session_reminder_hours}" /></label><label>Avisar pago con días de anticipación<input name="paymentReminderDays" type="number" min="0" max="30" value="${preferences.payment_reminder_days}" /></label></div></div><button class="primary wide-button">Guardar preferencias</button></form>`;
   openModal(box, true);
   // Resolver desde el propio aviso. Mandarla a buscar la sesión en la agenda
   // para marcar lo que el aviso ya le está preguntando es pedirle que haga dos
@@ -2652,7 +2661,7 @@ function renderCatalogList() {
 
 const routineDeliveryLabels = { assignment: 'Asignación', assignment_link: 'Asignación y enlace', assignment_travel_link: 'Asignación y enlace de viaje', link: 'Enlace', offer: 'Oferta por una clase', travel_link: 'Enlace de viaje', new_version: 'Nueva versión' };
 const routineCompletionLabel = item => item.completed
-  ? `Cumplida${item.completed_on ? ` · ${fechaHoraPanama(item.completed_on, false)}` : ''}${item.completion_percent != null ? ` · ${Number(item.completion_percent)}%` : ''}`
+  ? `Cumplida${item.completed_on ? ` · ${fechaCorta(item.completed_on)}` : ''}${item.completion_percent != null ? ` · ${Number(item.completion_percent)}%` : ''}`
   : 'Sin confirmar';
 function copiarTexto(texto, mensaje = 'Resumen copiado') {
   const fallback = () => {
@@ -2662,14 +2671,21 @@ function copiarTexto(texto, mensaje = 'Resumen copiado') {
   if (!navigator.clipboard?.writeText) { fallback(); return; }
   navigator.clipboard.writeText(texto).then(() => toast(mensaje)).catch(fallback);
 }
-function renderRoutineDeliveries(target, deliveries, onChange = null) {
+// En el expediente manda el nombre de la rutina; en la ficha de la rutina, el del cliente.
+function renderRoutineDeliveries(target, deliveries, onChange = null, titulo = 'client_name') {
   if (!target) return;
-  target.innerHTML = deliveries.length ? `<div class="routine-delivery-list">${deliveries.map((item, index) => `<article class="routine-delivery-item"><header><div><b>${escapeHtml(item.client_name || 'Cliente')}</b><small>${item.sent_approx ? fechaHoraPanama(item.sent_at, false) : fechaHoraPanama(item.sent_at)} · ${escapeHtml(routineDeliveryLabels[item.kind] || 'Envío')}</small></div><span class="routine-delivery-status ${item.completed ? 'done' : ''}">${routineCompletionLabel(item)}</span></header><div class="routine-delivery-actions"><button type="button" class="secondary" data-show-delivery-summary="${index}">Ver resumen</button><button type="button" class="secondary" data-copy-delivery-summary="${index}">Copiar</button>${item.completed ? '' : `<button type="button" class="secondary danger" data-retract-delivery="${index}">Quitar</button>`}</div><div class="routine-delivery-summary" data-delivery-summary="${index}" hidden>${escapeHtml(item.summary_text || 'No hay resumen guardado.')}</div></article>`).join('')}</div>` : '<p class="empty">Aún no hay envíos registrados.</p>';
+  target.innerHTML = deliveries.length ? `<div class="routine-delivery-list">${deliveries.map((item, index) => `<article class="routine-delivery-item"><header><div><b>${escapeHtml(item[titulo] || 'Rutina')}</b><small>${item.sent_approx ? fechaHoraPanama(item.sent_at, false) : fechaHoraPanama(item.sent_at)} · ${escapeHtml(routineDeliveryLabels[item.kind] || 'Envío')}</small></div><span class="routine-delivery-status ${item.completed ? 'done' : ''}">${routineCompletionLabel(item)}</span></header>${usosDeEnvio(item)}<div class="routine-delivery-actions">${accionesDeUsos(item, index)}<button type="button" class="secondary" data-show-delivery-summary="${index}">Ver resumen</button><button type="button" class="secondary" data-copy-delivery-summary="${index}">Copiar</button>${item.completed ? '' : `<button type="button" class="secondary danger" data-retract-delivery="${index}">Quitar</button>`}</div><div class="routine-delivery-summary" data-delivery-summary="${index}" hidden>${escapeHtml(item.summary_text || 'No hay resumen guardado.')}</div></article>`).join('')}</div>` : '<p class="empty">Aún no hay envíos registrados.</p>';
   target.querySelectorAll('[data-show-delivery-summary]').forEach(button => button.onclick = () => {
     const summary = target.querySelector(`[data-delivery-summary="${button.dataset.showDeliverySummary}"]`); if (!summary) return;
     summary.hidden = !summary.hidden; button.textContent = summary.hidden ? 'Ver resumen' : 'Ocultar resumen';
   });
   target.querySelectorAll('[data-copy-delivery-summary]').forEach(button => button.onclick = () => copiarTexto(deliveries[Number(button.dataset.copyDeliverySummary)]?.summary_text || ''));
+  target.querySelectorAll('[data-change-uses]').forEach(button => button.onclick = async () => { if (await cambiarUsosDialog(deliveries[Number(button.dataset.changeUses)])) onChange?.(); });
+  target.querySelectorAll('[data-finish-run]').forEach(button => button.onclick = async () => {
+    const { uses } = deliveries[Number(button.dataset.finishRun)]; button.disabled = true;
+    try { await api('/api/routines/complete-pending', { method: 'POST', body: { timerSessionId: (uses.active || uses.pending).id } }); toast('Rutina marcada como hecha'); await loadData(); renderAll(); onChange?.(); }
+    catch (error) { toast(error.message, true); button.disabled = false; }
+  });
   target.querySelectorAll('[data-retract-delivery]').forEach(button => button.onclick = async () => {
     const item = deliveries[Number(button.dataset.retractDelivery)]; if (!item) return;
     if (!confirm(`¿Quitar «${item.routine_title || 'esta rutina'}» enviada a ${item.client_name || 'este cliente'}?\n\nDeja de estar asignada, el enlace deja de funcionar y el envío sale del historial. Si ya le llegó el aviso al teléfono, no se puede retirar.`)) return;
@@ -2678,12 +2694,44 @@ function renderRoutineDeliveries(target, deliveries, onChange = null) {
     catch (error) { toast(error.message, true); button.disabled = false; }
   });
 }
+// Usos de una rutina: un uso es tocar «Iniciar», desde el enlace o desde el portal. Vacío = sin límite.
+const usosTexto = cantidad => `${cantidad} ${cantidad === 1 ? 'vez' : 'veces'}`;
+const opcionesDeUsos = (elegido = 1) => {
+  const cantidades = [...new Set([1, 2, 3, 4, 5, 6, 8, 10, ...(elegido ? [Number(elegido)] : [])])].sort((a, b) => a - b);
+  return `${cantidades.map(n => `<option value="${n}"${n === Number(elegido) ? ' selected' : ''}>${usosTexto(n)}</option>`).join('')}<option value=""${elegido ? '' : ' selected'}>Sin límite</option>`;
+};
+const usosDelCampo = valor => valor ? Number(valor) : null;
+// Lo que ve Eileen de cada rutina enviada: usos gastados y si quedó iniciada sin marcar.
+function usosDeEnvio(item) {
+  if (!item.uses) return '';
+  const { max, used } = item.uses; const abierta = item.uses.active || item.uses.pending;
+  return `<div class="routine-uses-row"><span>${max ? `Usos: ${used} de ${max}` : `Usos: ${used} · sin límite`}</span>${abierta ? `<b class="routine-uses-open">Iniciada el ${fechaCorta(abierta.completedOn)}, sin completar</b>` : ''}</div>`;
+}
+const accionesDeUsos = (item, index) => item.uses ? `${item.uses.active || item.uses.pending ? `<button type="button" class="secondary" data-finish-run="${index}">Darla por hecha</button>` : ''}<button type="button" class="secondary" data-change-uses="${index}">Cambiar usos</button>` : '';
+function cambiarUsosDialog(item) {
+  return new Promise(resolve => {
+    const quedan = item.uses.max ? item.uses.left : null; let guardado = false;
+    const dialogo = document.createElement('dialog'); dialogo.className = 'routine-repeat-host';
+    dialogo.innerHTML = `<form class="routine-repeat-dialog"><p class="eyebrow">USOS DE LA RUTINA</p><h2>${escapeHtml(item.routine_title || 'Rutina')}</h2><p>La ha iniciado ${usosTexto(item.uses.used)}. Vale igual para el enlace que ya tiene y para su portal.</p>
+      <label>Veces más que puede usarla<select name="left">${item.uses.used ? `<option value="0"${quedan === 0 ? ' selected' : ''}>Ninguna más</option>` : ''}${opcionesDeUsos(quedan === 0 ? -1 : quedan).replace('<option value="-1" selected>-1 veces</option>', '')}</select></label>
+      <div class="routine-repeat-actions"><button class="primary">Guardar</button><button type="button" class="secondary" data-cerrar>Cancelar</button></div></form>`;
+    document.body.append(dialogo);
+    dialogo.addEventListener('close', () => { dialogo.remove(); resolve(guardado); });
+    dialogo.querySelector('[data-cerrar]').onclick = () => dialogo.close();
+    dialogo.querySelector('form').onsubmit = async evento => {
+      evento.preventDefault(); const valor = new FormData(evento.target).get('left');
+      try { await api(`/api/routine-assignments/${item.current_assignment_id}/uses`, { method: 'PATCH', body: { left: valor === '' ? null : Number(valor) } }); guardado = true; dialogo.close(); toast('Usos actualizados'); }
+      catch (error) { toast(error.message, true); }
+    };
+    dialogo.showModal();
+  });
+}
 function routineDeliveriesSection(target, path) {
   if (!target) return;
   target.innerHTML = '<p class="empty">Cargando envíos de rutinas…</p>';
   api(path).then(deliveries => {
     if (!target.isConnected || !modal.open) return;
-    renderRoutineDeliveries(target, Array.isArray(deliveries) ? deliveries : [], () => routineDeliveriesSection(target, path));
+    renderRoutineDeliveries(target, Array.isArray(deliveries) ? deliveries : [], () => routineDeliveriesSection(target, path), path.startsWith('/api/clients/') ? 'routine_title' : 'client_name');
   }).catch(error => { if (target.isConnected) target.innerHTML = `<p class="empty">${escapeHtml(error.message)}</p>`; });
 }
 
@@ -2955,6 +3003,8 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
     clientSelect.disabled = true;
     clientSelect.closest('label')?.insertAdjacentHTML('beforeend', '<small>El cliente asignado se conserva al editar; puedes cambiar la fecha límite.</small>');
   }
+  document.getElementById('routine-uses').innerHTML = opcionesDeUsos();
+  document.getElementById('routine-uses-wrap').hidden = editing;
   if (editing && routine?.dueOn) document.getElementById('routine-due').value = dateOnly(routine.dueOn);
   if (editing && routine?.startsOn) document.getElementById('routine-starts').value = dateOnly(routine.startsOn);
   if (editing && !routine?.assignedClientIds?.length) {
@@ -3411,6 +3461,7 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
       if (!editing || startsOn !== initialStartsOn) cuerpo.startsOn = startsOn || null;
       const dueOn = String(form.get('dueOn') || '');
       if (!editing || dueOn !== initialDueOn) cuerpo.dueOn = dueOn || null;
+      if (!editing) cuerpo.maxUses = usosDelCampo(form.get('maxUses'));
       if (!editing && form.get('entitlementId')) cuerpo.entitlementId = String(form.get('entitlementId'));
       const rutaGuardado = editing ? `/api/routines/${routine.id}` : '/api/routines';
       let guardada;
@@ -3427,7 +3478,7 @@ function newRoutine(routine = null, duplicate = false, propuesta = null) {
         terminarBorrador(); await loadData(); renderAll(); modal.close();
         const clienteViaje = data.clients.find(item => item.id === propuesta.clientId);
         const viajeActual = (data.travel || []).find(item => item.id === propuesta.enlaceViajeId) || null;
-        enviarEnlaceRutina({ id: guardada.id, title: String(form.get('title')) }, clienteViaje, viajeActual);
+        enviarEnlaceRutina({ id: guardada.id, title: String(form.get('title')) }, clienteViaje, viajeActual, cuerpo.maxUses);
         return;
       }
       if (propuesta?.ofertaSesionId) {
@@ -4826,8 +4877,10 @@ function prepararRutinaDeViaje(client, viaje) {
   });
 }
 
+// Lo mismo que verá en la página antes de iniciar, para que llegue avisado desde el mensaje.
+const avisoDeUsosMensaje = quedan => quedan == null ? '' : `\n\n⚠️ Puedes usarla ${usosTexto(quedan)}. Cada vez que tocas «Iniciar rutina» gastas un uso, así que iníciala cuando vayas a entrenar y, al terminar, toca «Terminé mi rutina».`;
 // Enviar una rutina por enlace temporal: sin cuenta ni contraseña para el cliente, con la vigencia que elija Eileen.
-function enviarEnlaceRutina(rutina, client, viaje = null) {
+function enviarEnlaceRutina(rutina, client, viaje = null, usos = 1) {
   const nombre = primerNombre(client.name);
   const box = document.createElement('div');
   const hastaRegreso = viaje?.ends_on && viaje.ends_on >= dateKey(today);
@@ -4841,13 +4894,14 @@ function enviarEnlaceRutina(rutina, client, viaje = null) {
       <label class="checkbox-line"><input type="radio" name="vigencia" value="168" /> 7 días</label>
       <label class="checkbox-line"><input type="radio" name="vigencia" value="fecha" /> Hasta una fecha <input type="date" name="hasta" min="${dateKey(today)}" /></label>
     </fieldset>
+    <label>Veces que puede usarla<select name="usos">${opcionesDeUsos(usos)}</select><small>Cuenta desde este envío. Cada vez que toca «Iniciar» gasta un uso; si vuelve el mismo día, continúa sin gastar otro.</small></label>
     ${viaje ? '<div class="aviso-reprogramar">Recuerda: durante el viaje, confirmar la rutina <b>el día de su clase</b> es lo que hace que esa clase cuente.</div>' : ''}
     <button class="primary wide-button">Crear enlace</button></form>`;
   openModal(box);
   document.getElementById('enlace-form').addEventListener('submit', async evento => {
     evento.preventDefault();
     const valores = new FormData(evento.target); const vigencia = valores.get('vigencia');
-    const cuerpo = { clientId: client.id, travelId: viaje?.id };
+    const cuerpo = { clientId: client.id, travelId: viaje?.id, uses: usosDelCampo(valores.get('usos')) };
     if (vigencia === 'regreso') cuerpo.until = viaje.ends_on;
     else if (vigencia === 'fecha') { if (!valores.get('hasta')) { toast('Elige la fecha hasta la que vale', true); return; } cuerpo.until = valores.get('hasta'); }
     else cuerpo.hours = Number(vigencia);
@@ -4855,7 +4909,7 @@ function enviarEnlaceRutina(rutina, client, viaje = null) {
       evento.target.classList.add('loading-state');
       const enlace = await apiConAvisoDeRepetido(`/api/routines/${rutina.id}/share-links`, { method: 'POST', body: cuerpo });
       if (!enlace) { evento.target.classList.remove('loading-state'); return; }
-      const mensaje = `Hola ${nombre}, te dejé tu rutina${viaje ? ' para el viaje' : ''}: ${enlace.url}\n\nÁbrela, mira los videos y confirma al terminar${viaje ? ' (confírmala el día de tu clase para que cuente)' : ''}.${enlace.dueOn ? ` Tienes hasta el ${fechaCorta(enlace.dueOn)} para completarla.` : ''}`;
+      const mensaje = `Hola ${nombre}, te dejé tu rutina${viaje ? ' para el viaje' : ''}: ${enlace.url}\n\nÁbrela, mira los videos y confirma al terminar${viaje ? ' (confírmala el día de tu clase para que cuente)' : ''}.${enlace.dueOn ? ` Tienes hasta el ${fechaCorta(enlace.dueOn)} para completarla.` : ''}${avisoDeUsosMensaje(enlace.usesLeft)}`;
       box.innerHTML = `<p class="eyebrow">RUTINA POR ENLACE</p><h2>Enlace listo</h2>
         <p class="form-summary">Vale hasta el <b>${venceTexto(enlace.expiresAt)}</b> (hora de Panamá).</p>
         <label>Enlace<input id="enlace-url" readonly value="${escapeHtml(enlace.url)}" /></label>
@@ -6864,6 +6918,8 @@ function portalRoutineCard(routine) {
   const todayCompletion = portalRoutineCompletion(routine.id, runNumber);
   const oferta = ofertaDeRutina(routine.id);
   const exercises = Array.isArray(routine.exercises) ? routine.exercises : [];
+  const uses = routine.uses; const total = routine.exercise_count;
+  const repeatable = portalData?.client?.service_type === 'rutinas' || Boolean(routine.entitlement_id);
   const elapsedBase = Number(todayCompletion?.elapsed_seconds || 0);
   const timer = routineTimerState(routine.id, runNumber, elapsedBase);
   const elapsed = routineElapsed(routine.id, runNumber, elapsedBase);
@@ -6874,9 +6930,11 @@ function portalRoutineCard(routine) {
   const demoPosition = portalData?.demo ? `<span class="demo-routine-position">Rutina ${routine.demo_routine_index} de ${routine.demo_routine_total}</span>` : '';
   const repetition = runNumber > 1 ? `<span class="routine-run-label">Repetición n.º ${runNumber}</span>` : '';
   const feedback = completed ? `<form data-portal-routine-feedback="${routine.id}" data-run-number="${runNumber}" class="routine-feedback-form"><strong>¿Cómo te sentiste?</strong><div class="routine-feedback-options"><label>Sensación<select name="feeling"><option value="">Selecciona</option><option value="excelente" ${todayCompletion?.feeling === 'excelente' ? 'selected' : ''}>Excelente</option><option value="bien" ${todayCompletion?.feeling === 'bien' ? 'selected' : ''}>Bien</option><option value="dificil" ${todayCompletion?.feeling === 'dificil' ? 'selected' : ''}>Difícil</option><option value="muy_dificil" ${todayCompletion?.feeling === 'muy_dificil' ? 'selected' : ''}>Muy difícil</option></select></label><label>Dificultad<select name="difficulty"><option value="">Selecciona</option><option value="facil" ${todayCompletion?.difficulty === 'facil' ? 'selected' : ''}>Fácil</option><option value="bien" ${todayCompletion?.difficulty === 'bien' ? 'selected' : ''}>Bien</option><option value="dificil" ${todayCompletion?.difficulty === 'dificil' ? 'selected' : ''}>Difícil</option></select></label></div><label>Comentario <textarea name="feedback" maxlength="500" placeholder="Cuéntale a Eileen cómo fue tu entrenamiento">${escapeHtml(todayCompletion?.feedback || '')}</textarea></label><button type="submit" class="secondary">${todayCompletion?.feedback || todayCompletion?.feeling || todayCompletion?.difficulty ? 'Actualizar feedback' : 'Enviar feedback (opcional)'}</button></form>` : '';
-  const startLabel = timer && !timer.paused ? 'Cronómetro activo' : started ? '▶ Reanudar entrenamiento' : '▶ Iniciar entrenamiento';
-  const repeat = completed ? `<button type="button" class="secondary routine-repeat-button" data-start-routine-timer="${routine.id}" data-run-number="${nextRunNumber}" data-repeat-routine="true">▶ Repetir hoy</button><p class="section-note">Inicia una nueva ejecución sin alterar la que ya completaste.</p>` : '';
-  return `<article class="card portal-routine-card" data-portal-routine-card="${routine.id}" data-routine-run="${runNumber}"><div class="card-head"><div>${demoPosition}${repetition}<h3>${escapeHtml(routine.title)}</h3><p><span class="routine-descripcion">${escapeHtml(routine.description || '')}</span> · ${routine.sessions_per_week} veces por semana</p>${routine.due_on ? `<p class="routine-due${dateOnly(routine.due_on) < hoyIso ? ' overdue' : ''}">${dateOnly(routine.due_on) < hoyIso ? 'Venció el' : 'Para cumplirla antes del'} ${fechaCorta(routine.due_on)}</p>` : ''}</div></div>${oferta ? `<p class="portal-offer-inline">Rutina de hoy en lugar de tu clase: si la cumples hoy, cuenta como clase${oferta.origin === 'client' ? '; si no, la clase se da por perdida' : ''}.</p>` : ''}<div class="routine-round-summary"><strong>${completedCount} de ${exercises.length} ejercicios</strong><span>${completed ? 'Rutina completada hoy' : 'Marca cada ejercicio al terminarlo'}</span></div><div class="routine-timer-row${timer && !timer.paused && timer.startedAt ? ' is-running' : ''}" data-routine-timer="${routine.id}"><span>Tiempo activo <b class="routine-timer-clock" data-timer-display>${formatRoutineElapsed(elapsed)}</b></span><div class="routine-timer-actions"><button type="button" class="primary routine-timer-button${!started && !completed ? ' routine-start-cta' : ''}" data-start-routine-timer="${routine.id}" data-run-number="${runNumber}" data-timer-toggle ${completed ? 'disabled' : ''}>${startLabel}</button><button type="button" class="secondary" data-pause-routine-timer="${routine.id}" data-run-number="${runNumber}" ${timer && !timer.paused ? '' : 'hidden'}>⏸ Pausar</button></div></div><div class="routine-countdown" hidden><span>Prepárate</span><strong>3</strong><small>El cronómetro comenzará después de la cuenta regresiva</small></div><div class="routine-gate${started || completed ? ' routine-gate--open' : ''}"><div class="routine-gate-cta">Toca el botón para iniciar tu entrenamiento y desbloquear los ejercicios</div><div class="exercise-preview routine-exercise-checks">${portalExerciseRows(exercises, routine.id, runNumber, todayCompletion)}</div><button type="button" class="primary routine-complete-button" data-complete-routine="${routine.id}" data-run-number="${runNumber}" data-completed="${completed}" ${!started || completed ? 'disabled' : ''}>${completed ? 'Rutina completada' : 'Completar rutina'}</button></div>${repeat}${runNumber > 1 && !completed ? '<p class="section-note">Esta es una nueva repetición de hoy.</p>' : ''}${feedback}</article>`;
+  const startLabel = timer && !timer.paused ? 'Cronómetro activo' : uses.active && !timer ? '▶ Continuar entrenamiento' : started ? '▶ Reanudar entrenamiento' : '▶ Iniciar entrenamiento';
+  const repeat = completed && uses.left !== 0 && (uses.max == null || repeatable) ? `${usosAviso(uses)}<button type="button" class="secondary routine-repeat-button" data-start-routine-timer="${routine.id}" data-run-number="${nextRunNumber}" data-repeat-routine="true">▶ Repetir hoy</button><p class="section-note">Inicia una nueva ejecución sin alterar la que ya completaste.</p>` : '';
+  const pendiente = pendienteMarkup(uses, `data-finish-pending-routine="${routine.id}"`);
+  if (usosAgotados(uses) && !completed) return `<article class="card portal-routine-card" data-portal-routine-card="${routine.id}"><div class="card-head"><div>${demoPosition}<h3>${escapeHtml(routine.title)}</h3></div></div>${pendiente}<p class="routine-uses-note">${usosAgotadosTexto(uses)}</p></article>`;
+  return `<article class="card portal-routine-card" data-portal-routine-card="${routine.id}" data-routine-run="${runNumber}"><div class="card-head"><div>${demoPosition}${repetition}<h3>${escapeHtml(routine.title)}</h3><p>${routine.description ? `<span class="routine-descripcion">${escapeHtml(routine.description)}</span> · ` : ''}${routine.sessions_per_week} veces por semana</p>${routine.due_on ? `<p class="routine-due${dateOnly(routine.due_on) < hoyIso ? ' overdue' : ''}">${dateOnly(routine.due_on) < hoyIso ? 'Venció el' : 'Para cumplirla antes del'} ${fechaCorta(routine.due_on)}</p>` : ''}</div></div>${oferta ? `<p class="portal-offer-inline">Rutina de hoy en lugar de tu clase: si la cumples hoy, cuenta como clase${oferta.origin === 'client' ? '; si no, la clase se da por perdida' : ''}.</p>` : ''}<div class="routine-round-summary"><strong>${completed && !exercises.length ? total : completedCount} de ${total} ejercicios</strong><span>${completed ? 'Rutina completada hoy' : 'Marca cada ejercicio al terminarlo'}</span></div>${pendiente}${completed ? '' : usosAviso(uses)}<div class="routine-timer-row${timer && !timer.paused && timer.startedAt ? ' is-running' : ''}" data-routine-timer="${routine.id}"><span>Tiempo activo <b class="routine-timer-clock" data-timer-display>${formatRoutineElapsed(elapsed)}</b></span><div class="routine-timer-actions"><button type="button" class="primary routine-timer-button${!started && !completed ? ' routine-start-cta' : ''}" data-start-routine-timer="${routine.id}" data-run-number="${runNumber}" data-timer-toggle ${completed ? 'disabled' : ''}>${startLabel}</button><button type="button" class="secondary" data-pause-routine-timer="${routine.id}" data-run-number="${runNumber}" ${timer && !timer.paused ? '' : 'hidden'}>⏸ Pausar</button></div></div><div class="routine-countdown" hidden><span>Prepárate</span><strong>3</strong><small>El cronómetro comenzará después de la cuenta regresiva</small></div><div class="routine-gate${started || completed ? ' routine-gate--open' : ''}"><div class="routine-gate-cta">Toca el botón para iniciar tu entrenamiento y desbloquear los ejercicios</div>${exercises.length ? `<div class="exercise-preview routine-exercise-checks">${portalExerciseRows(exercises, routine.id, runNumber, todayCompletion)}</div>` : ''}<button type="button" class="primary routine-complete-button" data-complete-routine="${routine.id}" data-run-number="${runNumber}" data-completed="${completed}" ${!started || completed ? 'disabled' : ''}>${completed ? 'Rutina completada' : 'Completar rutina'}</button></div>${repeat}${completed && usosAgotados(uses) ? `<p class="routine-uses-note">${usosAgotadosTexto(uses)}</p>` : ''}${runNumber > 1 && !completed ? '<p class="section-note">Esta es una nueva repetición de hoy.</p>' : ''}${feedback}</article>`;
 }
 
 function renderOfertasRutina() {
@@ -7099,20 +7157,32 @@ async function savePortalRoutineExercise(card, routineId, runNumber, exerciseInd
     toast(error.message, true);
   }
 }
+async function iniciarRutinaPortal(start, card, routine, requestedRun) {
+  if (start.disabled) return; start.disabled = true;
+  try {
+    const paused = routineTimerState(routine.id, requestedRun);
+    const runNumber = paused ? requestedRun : await registrarInicio(routine, requestedRun);
+    if (runNumber == null) return;
+    // Los ejercicios llegan mientras corre la cuenta regresiva; la tarjeta se vuelve a dibujar con ellos.
+    if (await runRoutineCountdown(card, routine.id, runNumber)) await loadPortalData();
+  } catch (error) { toast(error.message, true); }
+  finally { start.disabled = false; }
+}
 document.addEventListener('click', event => {
   const start = event.target.closest('[data-start-routine-timer]');
   if (start) {
     const card = start.closest('[data-portal-routine-card]');
     const runNumber = Number(start.dataset.runNumber || 1);
-    if (card) void runRoutineCountdown(card, start.dataset.startRoutineTimer, runNumber, Number(start.dataset.elapsedSeconds || 0)).then(started => {
-      if (started) {
-        if (start.dataset.repeatRoutine) { void loadPortalData(); return; }
-        start.disabled = true; start.textContent = 'Cronómetro activo'; start.classList.remove('routine-start-cta'); card.querySelector('.routine-timer-row')?.classList.add('is-running');
-        const pausa = card.querySelector('[data-pause-routine-timer]'); if (pausa) { pausa.hidden = false; pausa.disabled = false; }
-        const completar = card.querySelector('[data-complete-routine]'); if (completar && completar.dataset.completed !== 'true') completar.disabled = false;
-        card.querySelector('.routine-gate')?.classList.add('routine-gate--open');
-      }
-    });
+    const routine = (portalData?.routines || []).find(item => item.id === start.dataset.startRoutineTimer);
+    if (card && routine) void iniciarRutinaPortal(start, card, routine, runNumber);
+    return;
+  }
+  const finishPending = event.target.closest('[data-finish-pending-routine]');
+  if (finishPending) {
+    finishPending.disabled = true;
+    void api('/api/portal/routine-finish-pending', { method: 'POST', body: { routineId: finishPending.dataset.finishPendingRoutine } })
+      .then(async () => { await loadPortalData(); toast('Rutina marcada como completada'); })
+      .catch(error => { toast(error.message, true); finishPending.disabled = false; });
     return;
   }
   const pause = event.target.closest('[data-pause-routine-timer]');
@@ -7574,6 +7644,15 @@ async function showAccessLink(token) {
   }, { once: false });
 }
 
+// ── Usos vistos por el cliente: los mismos textos en el enlace y en el portal ──────────────────────
+const usosAviso = uses => uses.max == null || uses.active || !uses.left ? '' : `<p class="routine-uses-note">${uses.left === 1 ? `Te queda <b>1 uso</b>${uses.max > 1 ? ` de ${uses.max}` : ''}` : `Te quedan <b>${uses.left} usos</b>${uses.max > uses.left ? ` de ${uses.max}` : ''}`}. Al tocar «Iniciar» gastas uno: hazlo cuando vayas a entrenar. Si cierras y vuelves hoy, continúas donde ibas.</p>`;
+const usosAgotados = uses => uses.max != null && uses.left === 0 && !uses.active;
+const usosAgotadosTexto = uses => `Ya usaste ${uses.max === 1 ? 'esta rutina' : `las ${uses.max} veces de esta rutina`}. Si necesitas hacerla otra vez, escríbele a Eileen.`;
+const pendienteMarkup = (uses, atributo) => uses.pending ? `<div class="routine-pending"><strong>¿Terminaste esta rutina?</strong><p>La iniciaste el ${fechaCorta(uses.pending.completedOn)} y quedó sin marcar.</p><button type="button" class="primary" ${atributo}>Sí, la terminé</button></div>` : '';
+async function confirmarInicio(uses) {
+  if (uses.max == null || uses.active) return true;
+  return preguntar({ etiqueta: 'ANTES DE INICIAR', titulo: uses.left === 1 ? 'Es tu último uso' : `Te quedan ${uses.left} usos`, texto: `Al iniciar gastas ${uses.left === 1 ? 'el que te queda' : 'uno'}. Hoy puedes cerrar y volver sin gastar otro. Al terminar, márcala como completada.`, si: 'Iniciar ahora', no: 'Todavía no', principal: 'si' });
+}
 // ── Rutina por enlace (página pública, sin cuenta) ──────────────────────────────────────────────
 const rutinaPublicaDelHash = () => (location.hash.match(/^#rutina=([A-Za-z0-9_-]{30,80})$/) || [])[1] || null;
 async function mostrarRutinaPublica(token) {
@@ -7586,6 +7665,11 @@ async function mostrarRutinaPublica(token) {
     const vista = await api(`/api/public/routine/${token}`, { auth: false });
     const rutina = vista.routine; const ejercicios = Array.isArray(rutina.exercises) ? rutina.exercises : [];
     const catalogo = (vista.exercises || []).map(item => ({ ...item, hasVideo: item.has_video }));
+    const uses = vista.uses; const agotada = usosAgotados(uses);
+    const repite = vista.repeatable || vista.serviceType === 'rutinas';
+    // El reloj de este teléfono solo vale para la ejecución en curso: uno viejo no abre un entrenamiento nuevo.
+    if (!uses.active) localStorage.removeItem(claveReloj);
+    const hecha = vista.completedToday && !uses.active;
     const hoyClase = (vista.classes || []).find(item => item.dia === vista.today && item.status === 'scheduled');
     const proximas = (vista.classes || []).filter(item => item.status === 'scheduled' && item.dia !== vista.today);
     raiz.innerHTML = `${marca}
@@ -7593,37 +7677,51 @@ async function mostrarRutinaPublica(token) {
         ${rutina.description ? `<p class="public-instrucciones routine-descripcion">${escapeHtml(rutina.description)}</p>` : ''}
         ${hoyClase ? `<p class="portal-offer-inline">Hoy tienes clase a las ${escapeHtml(hoyClase.hora)}: <b>si confirmas esta rutina hoy, cuenta como tu clase</b>.</p>`
           : proximas.length ? `<p class="portal-offer-inline">Tus próximas clases durante el viaje: ${proximas.slice(0, 4).map(item => `${fechaCorta(`${item.dia}T12:00:00-05:00`)} ${escapeHtml(item.hora)}`).join(' · ')}. Confirma tu rutina <b>el día de cada clase</b> para que cuente.</p>` : ''}
-        <div class="routine-timer" id="public-timer"><span class="routine-timer-display" id="public-reloj">00:00</span><button type="button" class="primary routine-timer-button routine-start-cta" id="public-toggle">▶ Iniciar rutina</button></div>
-        <div class="routine-gate${vista.completedToday ? ' routine-gate--open' : ''}" id="public-gate"><div class="routine-gate-cta">Toca el botón para iniciar tu rutina y desbloquear los ejercicios</div><div class="exercise-preview">${exerciseRows(ejercicios, catalogo, 'pub')}</div>
-        <div id="public-final">${vista.completedToday ? `<p class="portal-payment-ok">Ya completaste esta rutina hoy. ${(vista.repeatable || vista.serviceType === 'rutinas') ? `Puedes hacer la repetición n.º ${vista.nextRunNumber}.` : '¡Gracias!'}</p>` : ''}
+        ${pendienteMarkup(uses, 'id="public-pendiente"')}
+        ${agotada || (hecha && !repite) ? '' : `${usosAviso(uses)}<div class="routine-timer" id="public-timer"><span class="routine-timer-display" id="public-reloj">00:00</span><button type="button" class="primary routine-timer-button routine-start-cta" id="public-toggle"></button></div>`}
+        ${agotada || hecha ? '' : `<div class="routine-gate" id="public-gate"><div class="routine-gate-cta">Toca el botón para iniciar tu rutina y desbloquear ${vista.exerciseCount === 1 ? 'su ejercicio' : `sus ${vista.exerciseCount} ejercicios`}</div><div class="exercise-preview">${exerciseRows(ejercicios, catalogo, 'pub')}</div>
           <label class="completion-percent public-porcentaje"><input id="public-pct" type="number" min="1" max="100" value="100" /><span>% completado</span></label>
-          <button type="button" class="primary wide-button" id="public-terminar" ${!vista.completedToday ? 'disabled' : ''}>${vista.completedToday && (vista.repeatable || vista.serviceType === 'rutinas') ? `Completar repetición n.º ${vista.nextRunNumber}` : 'Terminé mi rutina'}</button></div></div>
+          <button type="button" class="primary wide-button" id="public-terminar">Terminé mi rutina</button></div>`}
+        ${hecha ? `<p class="portal-payment-ok">Ya completaste esta rutina hoy. ${repite && !agotada ? 'Si quieres repetirla, toca «Iniciar rutina».' : '¡Gracias!'}</p>` : ''}
+        ${agotada ? `<p class="routine-uses-note">${usosAgotadosTexto(uses)}</p>` : ''}
+        <div id="public-final"></div>
         <small class="public-vigencia">Este enlace vale hasta el ${venceTexto(vista.expiresAt)}</small>
       </article>`;
     const reloj = () => { try { return JSON.parse(localStorage.getItem(claveReloj) || 'null'); } catch { return null; } };
+    const iniciarReloj = () => localStorage.setItem(claveReloj, JSON.stringify({ startedAt: Date.now() }));
     const pintar = () => {
-      const r = reloj(); const caja = document.getElementById('public-timer'); if (!caja) return;
+      const r = reloj(); const caja = document.getElementById('public-timer'); if (!caja) return clearInterval(reloj1);
       document.getElementById('public-reloj').textContent = r ? relojTexto((Date.now() - r.startedAt) / 1000) : '00:00';
-      const boton = document.getElementById('public-toggle'); boton.textContent = r ? '■ Detener cronómetro' : '▶ Iniciar rutina';
+      const boton = document.getElementById('public-toggle'); boton.textContent = r ? '■ Detener cronómetro' : uses.active ? '▶ Continuar rutina' : '▶ Iniciar rutina';
       boton.classList.toggle('en-marcha', Boolean(r)); caja.classList.toggle('corriendo', Boolean(r));
     };
-    pintar(); if (reloj()) { const g = document.getElementById('public-gate'); if (g) { g.classList.add('routine-gate--open'); document.getElementById('public-terminar').disabled = false; document.getElementById('public-toggle').classList.remove('routine-start-cta'); } }
-    const reloj1 = setInterval(pintar, 1000);
-    document.getElementById('public-toggle').onclick = () => {
-      if (reloj()) localStorage.removeItem(claveReloj); else localStorage.setItem(claveReloj, JSON.stringify({ startedAt: Date.now() }));
-      pintar();
-      const gate = document.getElementById('public-gate');
-      if (reloj() && gate) { gate.classList.add('routine-gate--open'); document.getElementById('public-terminar').disabled = false; document.getElementById('public-toggle').classList.remove('routine-start-cta'); }
-    };
-    document.getElementById('public-terminar').onclick = async event => {
+    const reloj1 = setInterval(pintar, 1000); pintar();
+    if (uses.active) { document.getElementById('public-gate').classList.add('routine-gate--open'); document.getElementById('public-toggle').classList.remove('routine-start-cta'); }
+    document.getElementById('public-toggle')?.addEventListener('click', async event => {
+      if (uses.active) { if (reloj()) localStorage.removeItem(claveReloj); else iniciarReloj(); pintar(); return; }
+      const boton = event.currentTarget; boton.disabled = true;
+      try {
+        if (!await confirmarInicio(uses)) return;
+        await api(`/api/public/routine/${token}/start`, { method: 'POST', auth: false, body: {} });
+        iniciarReloj(); clearInterval(reloj1); await mostrarRutinaPublica(token);
+      } catch (error) { toast(error.message, true); }
+      finally { boton.disabled = false; }
+    });
+    document.getElementById('public-pendiente')?.addEventListener('click', async event => {
+      const boton = event.currentTarget; boton.disabled = true;
+      try { await api(`/api/public/routine/${token}/complete`, { method: 'POST', auth: false, body: { finishPending: true } }); clearInterval(reloj1); await mostrarRutinaPublica(token); toast('Rutina marcada como completada'); }
+      catch (error) { toast(error.message, true); boton.disabled = false; }
+    });
+    const terminar = document.getElementById('public-terminar'); if (terminar) terminar.disabled = !uses.active;
+    if (terminar) terminar.onclick = async event => {
       const boton = event.currentTarget; boton.disabled = true;
       const r = reloj(); const segundos = r ? Math.min(21600, Math.max(1, Math.floor((Date.now() - r.startedAt) / 1000))) : undefined;
       try {
-        const resultado = await api(`/api/public/routine/${token}/complete`, { method: 'POST', auth: false, body: { completionPercent: Number(document.getElementById('public-pct').value) || 100, durationSeconds: segundos, ...(vista.serviceType === 'rutinas' ? { runNumber: vista.nextRunNumber } : {}) } });
+        const resultado = await api(`/api/public/routine/${token}/complete`, { method: 'POST', auth: false, body: { completionPercent: Number(document.getElementById('public-pct').value) || 100, durationSeconds: segundos, ...(uses.active ? { runNumber: uses.active.runNumber } : {}) } });
         localStorage.removeItem(claveReloj); clearInterval(reloj1);
-        document.getElementById('public-timer').hidden = true;
+        document.getElementById('public-timer').hidden = true; document.getElementById('public-gate').hidden = true;
         document.getElementById('public-final').innerHTML = `<p class="portal-payment-ok"><b>¡Listo!</b> Eileen ya sabe que terminaste${segundos ? ` en ${duracionLegible(segundos)}` : ''}.${resultado.sessionCompleted ? ' Cuenta como tu clase de hoy.' : ''}</p>`;
-      } catch (error) { toast(error.message, true); boton.disabled = false; }
+      } catch (error) { toast(error.message, true); clearInterval(reloj1); await mostrarRutinaPublica(token); }
     };
   } catch (error) {
     raiz.innerHTML = `${marca}<article class="public-card"><p class="eyebrow">ENLACE</p><h2>No se puede abrir la rutina</h2><p class="public-instrucciones">${escapeHtml(error.message)}</p></article>`;

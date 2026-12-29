@@ -140,7 +140,7 @@ test('S4) el enlace público de una rutina suelta respeta la ventana y permite r
   await venta(clientId, { quantity: 1 });
   const e = (await api.get(`/api/clients/${clientId}/routine-entitlements`)).datos[0].id;
   const rutina = (await asignar(clientId, 'Enlace suelta', { entitlementId: e })).datos.id;
-  const enlace = await api.post(`/api/routines/${rutina}/share-links`, { clientId, hours: 48, confirmRepeat: true });
+  const enlace = await api.post(`/api/routines/${rutina}/share-links`, { clientId, hours: 48, confirmRepeat: true, uses: 2 });
   assert.equal(enlace.estado, 201, JSON.stringify(enlace.datos));
   const token = String(enlace.datos.url).split('#rutina=')[1];
   const publico = cliente(server.base);

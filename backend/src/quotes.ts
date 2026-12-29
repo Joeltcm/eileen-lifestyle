@@ -63,7 +63,7 @@ export const DEFAULT_QUOTE_CLAUSES: Array<{ title: string; body: string; categor
   { title: 'Vigencia de los paquetes', icon: '🎟️', category: 'servicio', defaultOn: false,
     body: 'Las clases de un paquete se usan dentro de su plazo de vigencia (por defecto, 6 semanas desde el pago). Las clases no tomadas al vencer el paquete se pierden.' },
   { title: 'Rutinas personalizadas', icon: '🏋️', category: 'servicio', defaultOn: false,
-    body: 'Las rutinas se entregan en tu portal o por un enlace personal, cada una con su fecha límite. Los videos son de uso personal y sirven de guía. Puedes repetir cada rutina las veces que quieras mientras esté vigente.' },
+    body: 'Las rutinas se entregan en tu portal o por un enlace personal, cada una con su fecha límite. Los videos son de uso personal y sirven de guía. Cada rutina puede usarse la cantidad de veces que se indique al enviarla.' },
   { title: 'Salud y seguridad', icon: '❤️‍🩹', category: 'salud', defaultOn: true,
     body: 'Declaras haber informado tus condiciones de salud y lesiones, y te comprometes a avisar cualquier cambio. El entrenamiento no sustituye la atención médica; detente ante cualquier dolor o malestar.' },
   { title: 'Viajes y ausencias', icon: '✈️', category: 'servicio', defaultOn: false,

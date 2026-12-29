@@ -30,7 +30,7 @@ async function portalFor(clientId) {
 
 async function createRoutine(label, routinesPerMonth = 1, serviceType = 'rutinas') {
   const clientId = await routineClient(label, routinesPerMonth, serviceType);
-  const routine = await api.post('/api/routines', { title: `Rutina ${label}`, sessionsPerWeek: 2, clientId, startsOn: panamaToday(), exercises: [exercise('Sentadilla'), exercise('Remo')] });
+  const routine = await api.post('/api/routines', { title: `Rutina ${label}`, sessionsPerWeek: 2, maxUses: null, clientId, startsOn: panamaToday(), exercises: [exercise('Sentadilla'), exercise('Remo')] });
   assert.equal(routine.estado, 201, JSON.stringify(routine.datos));
   return { clientId, routine: routine.datos, portal: await portalFor(clientId) };
 }
