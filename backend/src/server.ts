@@ -263,7 +263,8 @@ const billingInvoiceListQuery = z.object({
   details: z.enum(['1']).optional(),
   from: z.string().date().optional(),
   to: z.string().date().optional(),
-  limit: z.coerce.number().int().min(1).max(500).default(200)
+  // Sin límite por defecto: los totales de la pantalla se suman sobre esta lista y un recorte los dejaría cortos.
+  limit: z.coerce.number().int().min(1).max(500).optional()
 });
 
 const billingCode = (number: unknown) => `FAC-${String(number).padStart(4, '0')}`;
@@ -318,8 +319,8 @@ app.get('/api/billing/invoices', { preHandler: requireStaff }, async request => 
       AND ($8::text IS NULL OR to_char(i.issued_on, 'YYYY-MM') = $8)
       AND ($9::int IS NULL OR i.cut_day = $9)
       AND ($10::uuid IS NULL OR i.payer_client_id = $10 OR EXISTS (SELECT 1 FROM billing_invoice_lines l0 WHERE l0.invoice_id = i.id AND l0.beneficiary_client_id = $10))
-    ORDER BY i.number DESC LIMIT $7`,
-    [auth.sub, query.status, query.kind ?? null, query.payerId ?? null, query.from ?? null, query.to ?? null, query.limit, query.month ?? null, query.cutDay ?? null, query.clientId ?? null]
+    ORDER BY i.number DESC LIMIT $7::int`,
+    [auth.sub, query.status, query.kind ?? null, query.payerId ?? null, query.from ?? null, query.to ?? null, query.limit ?? null, query.month ?? null, query.cutDay ?? null, query.clientId ?? null]
   ) as unknown as Record<string, any>[];
   let invoices: Record<string, any>[] = rows.map(row => billingInvoiceValue(row, hoy));
   if (query.status === 'vencida') invoices = invoices.filter(invoice => invoice.overdue);
@@ -334,7 +335,7 @@ app.get('/api/billing/invoices', { preHandler: requireStaff }, async request => 
   // Panel: líneas y cobros aplicados de cada factura, totales y los meses/cortes que existen (sin filtros).
   const ids = invoices.map(invoice => invoice.id as string);
   const lineRows = ids.length ? await sql`
-    SELECT l.invoice_id::text AS invoice_id, l.beneficiary_client_id::text AS beneficiary_id, c.full_name AS beneficiary_name, l.amount::text AS amount
+    SELECT l.invoice_id::text AS invoice_id, l.beneficiary_client_id::text AS beneficiary_id, c.full_name AS beneficiary_name, l.line_type, l.amount::text AS amount
     FROM billing_invoice_lines l JOIN clients c ON c.id = l.beneficiary_client_id
     WHERE l.invoice_id IN ${sql(ids)} ORDER BY c.full_name, l.line_type` : [];
   const paymentRows = ids.length ? await sql`
@@ -343,7 +344,7 @@ app.get('/api/billing/invoices', { preHandler: requireStaff }, async request => 
     WHERE a.invoice_id IN ${sql(ids)} AND a.reversed_at IS NULL ORDER BY p.paid_on, a.created_at` : [];
   const detailed: Record<string, any>[] = invoices.map(invoice => ({
     ...invoice,
-    lines: lineRows.filter(row => row.invoice_id === invoice.id).map(row => ({ beneficiaryClientId: row.beneficiary_id as string, beneficiaryName: row.beneficiary_name as string, amount: Number(row.amount) })),
+    lines: lineRows.filter(row => row.invoice_id === invoice.id).map(row => ({ beneficiaryClientId: row.beneficiary_id as string, beneficiaryName: row.beneficiary_name as string, lineType: row.line_type as string, amount: Number(row.amount) })),
     payments: paymentRows.filter(row => row.invoice_id === invoice.id).map(row => ({ paymentId: row.payment_id as string, paidOn: row.paid_on as string, method: row.method as string, amount: Number(row.amount) }))
   }));
   const active = detailed.filter(invoice => invoice.status !== 'anulada');
@@ -538,6 +539,7 @@ app.post('/api/billing/invoices/:id/void', { preHandler: requireStaff }, async (
 });
 
 // Corrige el REPARTO por persona de una factura ya emitida (aunque esté pagada) sin cambiar su total: en una sola transacción revierte las aplicaciones de cobro,
+// (solo se reparten las líneas del plan: las clases sueltas o de una reserva y los ajustes pasan a la nueva tal como estaban)
 // anula la factura vieja con motivo, emite una nueva con el mismo ciclo, fechas y pagador y las líneas corregidas, y vuelve a aplicar los mismos cobros. Si algo falla no queda nada a medias.
 const billingRedistributeInput = z.object({
   reason: z.string().trim().min(3, 'Indique el motivo').max(300),
@@ -555,15 +557,18 @@ app.post('/api/billing/invoices/:id/redistribute', { preHandler: requireStaff },
       if (!old) throw new BillingNotFound('Factura no encontrada');
       if (old.status === 'anulada') throw new BillingConflict('La factura está anulada');
       if (!['mensual', 'paquete'].includes(old.kind as string)) throw new BillingConflict('Solo se corrige el reparto de mensualidades y paquetes');
+      const allLines = await transaction`SELECT beneficiary_client_id::text AS beneficiary, plan_id, line_type, description, quantity, unit_amount, amount, sessions_reference, reservation_id
+        FROM billing_invoice_lines WHERE invoice_id = ${id}`;
+      const oldLines = allLines.filter(line => line.line_type === 'plan'); const otherLines = allLines.filter(line => line.line_type !== 'plan');
+      const aRepartir = desdeCentavos(oldLines.reduce((sum, line) => sum + centavos(Number(line.amount)), 0));
       const total = desdeCentavos(input.lines.reduce((sum, line) => sum + centavos(line.amount), 0));
-      if (centavos(total) !== centavos(Number(old.total))) {
-        throw Object.assign(new Error(`El reparto debe seguir sumando ${dinero(Number(old.total))} (suma ${dinero(total)}); si el total cambia, anula la factura y crea otra`), { statusCode: 400 });
+      if (centavos(total) !== centavos(aRepartir)) {
+        throw Object.assign(new Error(`El reparto debe seguir sumando ${dinero(aRepartir)} (suma ${dinero(total)}); si el total cambia, anula la factura y crea otra`), { statusCode: 400 });
       }
       const beneficiaries = input.lines.map(line => line.beneficiaryClientId);
       if (new Set(beneficiaries).size !== beneficiaries.length) throw Object.assign(new Error('Una persona solo puede aparecer una vez'), { statusCode: 400 });
       const owned = await transaction`SELECT id FROM clients WHERE owner_id = ${auth.sub} AND id IN ${transaction(beneficiaries)}`;
       if (owned.length !== beneficiaries.length) throw new BillingNotFound('Cliente no encontrado');
-      const oldLines = await transaction`SELECT beneficiary_client_id::text AS beneficiary, plan_id, description, sessions_reference, amount FROM billing_invoice_lines WHERE invoice_id = ${id} AND line_type = 'plan'`;
       const applications = await transaction`
         SELECT id, payment_id::text AS payment_id, amount, applied_on::text AS applied_on FROM billing_payment_applications
         WHERE invoice_id = ${id} AND reversed_at IS NULL ORDER BY created_at FOR UPDATE`;
@@ -575,7 +580,7 @@ app.post('/api/billing/invoices/:id/redistribute', { preHandler: requireStaff },
       const [{ n }] = await transaction`SELECT billing_next_number(${auth.sub}) AS n`;
       const [created] = await transaction`
         INSERT INTO billing_invoices (owner_id, number, payer_client_id, kind, origin, cycle_start, cycle_end, cut_day, issued_on, due_on, total, notes, created_by)
-        VALUES (${auth.sub}, ${n}, ${old.payer_client_id}, ${old.kind}, 'manual', ${old.cycle_start}, ${old.cycle_end}, ${old.cut_day}, ${old.issued_on}, ${old.due_on}, ${total},
+        VALUES (${auth.sub}, ${n}, ${old.payer_client_id}, ${old.kind}, 'manual', ${old.cycle_start}, ${old.cycle_end}, ${old.cut_day}, ${old.issued_on}, ${old.due_on}, ${old.total},
           ${`Reemplaza a ${oldCode}: reparto por persona corregido. ${input.reason}`}, ${auth.sub})
         RETURNING id, number`;
       for (const line of input.lines) {
@@ -583,8 +588,13 @@ app.post('/api/billing/invoices/:id/redistribute', { preHandler: requireStaff },
         const baseDesc = old.kind === 'paquete' ? 'Paquete' : 'Mensualidad';
         const lineDesc = previous?.description ?? (previous?.sessions_reference ? `${baseDesc} (${previous.sessions_reference} clases)` : baseDesc);
         await transaction`
-          INSERT INTO billing_invoice_lines (invoice_id, beneficiary_client_id, plan_id, line_type, description, quantity, unit_amount, amount, sessions_reference)
-          VALUES (${created.id}, ${line.beneficiaryClientId}, ${previous?.plan_id ?? null}, 'plan', ${lineDesc}, 1, ${line.amount}, ${line.amount}, ${previous?.sessions_reference ?? null})`;
+          INSERT INTO billing_invoice_lines (invoice_id, beneficiary_client_id, plan_id, line_type, description, quantity, unit_amount, amount, sessions_reference, reservation_id)
+          VALUES (${created.id}, ${line.beneficiaryClientId}, ${previous?.plan_id ?? null}, 'plan', ${lineDesc}, 1, ${line.amount}, ${line.amount}, ${previous?.sessions_reference ?? null}, ${previous?.reservation_id ?? null})`;
+      }
+      for (const line of otherLines) {
+        await transaction`
+          INSERT INTO billing_invoice_lines (invoice_id, beneficiary_client_id, plan_id, line_type, description, quantity, unit_amount, amount, sessions_reference, reservation_id)
+          VALUES (${created.id}, ${line.beneficiary}, ${line.plan_id}, ${line.line_type}, ${line.description}, ${line.quantity}, ${line.unit_amount}, ${line.amount}, ${line.sessions_reference}, ${line.reservation_id})`;
       }
       const byPayment = new Map<string, { amount: number; appliedOn: string }>();
       for (const application of applications) {
@@ -594,10 +604,10 @@ app.post('/api/billing/invoices/:id/redistribute', { preHandler: requireStaff },
       for (const [paymentId, item] of byPayment) await applyBillingPayment(transaction, auth.sub, auth.sub, paymentId, [{ invoiceId: created.id as string, amount: item.amount }], item.appliedOn);
       const newCode = billingCode(created.number);
       await auditBilling(transaction, auth.sub, auth.sub, 'REDISTRIBUTE_INVOICE', 'invoice', created.id as string, {
-        replaced: oldCode, replacement: newCode, reason: input.reason, total,
+        replaced: oldCode, replacement: newCode, reason: input.reason, total: Number(old.total),
         before: oldLines.map(item => ({ beneficiary: item.beneficiary, amount: Number(item.amount) })), after: input.lines, reappliedPayments: byPayment.size
       });
-      return { oldCode, newCode, newId: created.id as string, total, reappliedPayments: byPayment.size };
+      return { oldCode, newCode, newId: created.id as string, total: Number(old.total), reappliedPayments: byPayment.size };
     });
     return reply.code(201).send(result);
   } catch (error) { throw billingDbError(error); }
@@ -648,7 +658,8 @@ const billingPaymentListQuery = z.object({
   payerId: z.string().uuid().optional(),
   from: z.string().date().optional(),
   to: z.string().date().optional(),
-  limit: z.coerce.number().int().min(1).max(500).default(200)
+  // Sin límite por defecto: los totales de la pantalla se suman sobre esta lista y un recorte los dejaría cortos.
+  limit: z.coerce.number().int().min(1).max(500).optional()
 });
 
 const billingPaymentColumns = `p.id, p.payer_client_id, pc.full_name AS payer_name, p.paid_on::text AS paid_on, p.amount, p.method,
@@ -739,8 +750,8 @@ app.get('/api/billing/payments', { preHandler: requireStaff }, async request => 
       AND ($3::date IS NULL OR p.paid_on >= $3)
       AND ($4::date IS NULL OR p.paid_on <= $4)
       AND ($5::text <> 'voided' OR p.voided_at IS NOT NULL)
-    ORDER BY p.paid_on DESC, p.created_at DESC LIMIT $6`,
-    [auth.sub, query.payerId ?? null, query.from ?? null, query.to ?? null, query.status, query.limit]
+    ORDER BY p.paid_on DESC, p.created_at DESC LIMIT $6::int`,
+    [auth.sub, query.payerId ?? null, query.from ?? null, query.to ?? null, query.status, query.limit ?? null]
   ) as unknown as Record<string, any>[];
   let payments = rows.map(billingPaymentValue);
   if (query.status === 'available') payments = payments.filter(payment => payment.available > 0);
@@ -1064,6 +1075,56 @@ app.post('/api/billing/cutover/proposed-lines/apply', { preHandler: requireStaff
   return reply.code(201).send({ created, count: created.length });
 });
 
+// Clientes activos con precio y sin un plan vigente: el generador no les emite nada (un plan que terminó y nadie renovó).
+async function clientesSinPlan(ownerId: string, today: string) {
+  return sql`
+    SELECT c.id::text AS id, c.full_name AS name, c.standard_price::text AS price, c.payment_mode, c.billing_model,
+      NOT EXISTS (SELECT 1 FROM billing_subscriptions s0 WHERE s0.beneficiary_client_id = c.id
+        AND s0.starts_on <= ${today}::date AND (s0.ends_on IS NULL OR s0.ends_on >= ${today}::date)) AS sin_ninguno
+    FROM clients c
+    WHERE c.owner_id = ${ownerId} AND c.status = 'active' AND c.service_mode = 'standard' AND c.billing_model IN ('monthly', 'package')
+      AND (c.standard_price > 0 OR c.payment_mode = 'no_anticipado')
+      AND NOT EXISTS (SELECT 1 FROM billing_subscriptions s WHERE s.beneficiary_client_id = c.id AND s.payer_client_id = COALESCE(c.billing_responsible_client_id, c.id)
+        AND s.starts_on <= ${today}::date AND (s.ends_on IS NULL OR s.ends_on >= ${today}::date))
+    ORDER BY c.full_name`;
+}
+// Personas de la última factura de un pagador que ya no tienen plan con él: su parte no saldría en la próxima.
+// Vale un plan de cualquier modalidad: quien pasó de mensualidad a paquete se sigue facturando.
+async function lineasSinPlan(ownerId: string, today: string) {
+  return sql`
+    SELECT DISTINCT p.full_name AS payer, b.id::text AS beneficiary_id, b.full_name AS beneficiary, l.amount::text AS amount, i.kind, i.number
+    FROM billing_invoices i
+    JOIN (SELECT payer_client_id, kind, max(cycle_start) AS cycle_start FROM billing_invoices
+          WHERE owner_id = ${ownerId} AND kind IN ('mensual', 'paquete') AND status <> 'anulada' GROUP BY payer_client_id, kind) last
+      ON last.payer_client_id = i.payer_client_id AND last.kind = i.kind AND last.cycle_start = i.cycle_start
+    JOIN billing_invoice_lines l ON l.invoice_id = i.id AND l.line_type = 'plan'
+    JOIN clients p ON p.id = i.payer_client_id JOIN clients b ON b.id = l.beneficiary_client_id
+    WHERE i.owner_id = ${ownerId} AND i.status <> 'anulada'
+      AND EXISTS (SELECT 1 FROM billing_subscriptions s0 WHERE s0.payer_client_id = i.payer_client_id AND s0.auto_generate AND s0.starts_on <= ${today}::date AND (s0.ends_on IS NULL OR s0.ends_on >= ${today}::date))
+      AND NOT EXISTS (SELECT 1 FROM billing_subscriptions s WHERE s.payer_client_id = i.payer_client_id AND s.beneficiary_client_id = l.beneficiary_client_id
+        AND s.starts_on <= ${today}::date AND (s.ends_on IS NULL OR s.ends_on >= ${today}::date))
+    ORDER BY p.full_name, b.full_name`;
+}
+// Lo que dejaría a alguien sin su factura, para la campanita y el Resumen. Antes solo se veía en Facturación → Próximas.
+async function billingGapNotices(ownerId: string) {
+  const today = fechaDeNegocioPanama();
+  // Quien tiene un plan con otro pagador sí se factura: solo se avisa de quien no tiene ninguno.
+  const missing = (await clientesSinPlan(ownerId, today)).filter(row => row.sin_ninguno);
+  const dropped = await lineasSinPlan(ownerId, today);
+  const plan = await sql.begin('isolation level repeatable read read only', tx => planBillingGeneration(tx as any, ownerId, today, 0));
+  const sinPlan = new Set(missing.map(row => row.name));
+  return [
+    ...missing.map(row => ({ clientId: row.id as string, title: `Sin plan de facturación: ${row.name}`,
+      body: 'Está activo y tiene precio, pero no tiene un plan vigente: no se le emitirá factura. Agrégale su plan en el expediente o márcalo inactivo si ya no entrena.' })),
+    ...dropped.filter(row => !sinPlan.has(row.beneficiary)).map(row => ({ clientId: row.beneficiary_id as string, title: `Falta en la próxima factura: ${row.beneficiary}`,
+      body: `Su plan con ${row.payer} terminó: la próxima factura saldría sin sus ${dinero(Number(row.amount))}. Agrega su plan en el expediente si continúa.` })),
+    ...plan.filter(item => item.status === 'omitida').map(item => ({ clientId: item.payerId, title: `Factura por crear a mano: ${item.payerName}`,
+      body: `Ciclo ${fechaDmy(item.cycleStart)} → ${fechaDmy(item.cycleEnd)}. ${item.reason} Mientras no exista, las siguientes tampoco salen.` })),
+    ...plan.filter(item => item.status === 'sin_referencia').map(item => ({ clientId: item.payerId, title: `Falta la primera factura: ${item.payerName}`,
+      body: 'Tiene plan, pero la primera factura se crea a mano. Desde la segunda salen solas.' }))
+  ].map(item => ({ type: 'billing_gap', scheduledFor: `${today}T12:00:00-05:00`, ...item }));
+}
+
 // Lista de comprobación antes del corte: qué falta para que apagar el generador viejo sea seguro.
 app.get('/api/billing/cutover/readiness', { preHandler: requireStaff }, async request => {
   const auth = request.user as AuthUser;
@@ -1075,14 +1136,7 @@ app.get('/api/billing/cutover/readiness', { preHandler: requireStaff }, async re
     ? { key: 'import', label: 'La carga inicial está aplicada', status: 'ok', detail: `${(batch.totals as any)?.invoices ?? 0} facturas y ${(batch.totals as any)?.payments ?? 0} cobros cargados` }
     : { key: 'import', label: 'La carga inicial está aplicada', status: 'fail', detail: 'Aún no se aplicó la carga inicial (Facturación → Carga inicial).' });
 
-  const missing = await sql`
-    SELECT c.id::text AS id, c.full_name AS name, c.standard_price::text AS price, c.payment_mode, c.billing_model
-    FROM clients c
-    WHERE c.owner_id = ${auth.sub} AND c.status = 'active' AND c.billing_model IN ('monthly', 'package')
-      AND (c.standard_price > 0 OR c.payment_mode = 'no_anticipado')
-      AND NOT EXISTS (SELECT 1 FROM billing_subscriptions s WHERE s.beneficiary_client_id = c.id AND s.payer_client_id = COALESCE(c.billing_responsible_client_id, c.id)
-        AND s.starts_on <= ${today}::date AND (s.ends_on IS NULL OR s.ends_on >= ${today}::date))
-    ORDER BY c.full_name`;
+  const missing = await clientesSinPlan(auth.sub, today);
   checks.push(missing.length
     ? { key: 'plans', label: 'Todos los clientes con cobro tienen su Plan de facturación', status: 'fail', detail: `${missing.length} cliente(s) activos con cobro no tienen plan de facturación declarado: sin él el generador nuevo no los facturaría.`,
         items: missing.map(row => ({ name: row.name, price: Number(row.price), mode: row.payment_mode })) }
@@ -1096,19 +1150,7 @@ app.get('/api/billing/cutover/readiness', { preHandler: requireStaff }, async re
     : { key: 'reference', label: 'Cada pagador tiene su factura de referencia', status: 'ok', detail: 'Todos los pagadores con plan tienen una factura previa.' });
   // La factura de un pagador se repite con las líneas de sus planes: quien figura en la última factura y ya no tiene plan con ESE pagador
   // dejaría de facturarse (p. ej. la parte familiar de Ernesto en la factura de Riccardo). Se compara con la última factura de cada pagador.
-  const dropped = await sql`
-    SELECT DISTINCT p.full_name AS payer, b.full_name AS beneficiary, l.amount::text AS amount, i.kind, i.number
-    FROM billing_invoices i
-    JOIN (SELECT payer_client_id, kind, max(cycle_start) AS cycle_start FROM billing_invoices
-          WHERE owner_id = ${auth.sub} AND kind IN ('mensual', 'paquete') AND status <> 'anulada' GROUP BY payer_client_id, kind) last
-      ON last.payer_client_id = i.payer_client_id AND last.kind = i.kind AND last.cycle_start = i.cycle_start
-    JOIN billing_invoice_lines l ON l.invoice_id = i.id AND l.line_type = 'plan'
-    JOIN clients p ON p.id = i.payer_client_id JOIN clients b ON b.id = l.beneficiary_client_id
-    WHERE i.owner_id = ${auth.sub} AND i.status <> 'anulada'
-      AND EXISTS (SELECT 1 FROM billing_subscriptions s0 WHERE s0.payer_client_id = i.payer_client_id AND s0.auto_generate AND s0.starts_on <= ${today}::date AND (s0.ends_on IS NULL OR s0.ends_on >= ${today}::date))
-      AND NOT EXISTS (SELECT 1 FROM billing_subscriptions s WHERE s.payer_client_id = i.payer_client_id AND s.beneficiary_client_id = l.beneficiary_client_id
-        AND s.kind = CASE i.kind WHEN 'mensual' THEN 'monthly' ELSE 'package' END AND s.starts_on <= ${today}::date AND (s.ends_on IS NULL OR s.ends_on >= ${today}::date))
-    ORDER BY p.full_name, b.full_name`;
+  const dropped = await lineasSinPlan(auth.sub, today);
   checks.push(dropped.length
     ? { key: 'dropped-lines', label: 'La próxima factura de cada pagador conserva todas sus líneas', status: 'fail',
         detail: 'Estas personas figuran en la última factura de su pagador pero no tienen un plan vigente con ese pagador: la próxima factura saldría con menos importe. Agrégales su plan en el expediente ("Agregar concepto a facturar", con ese pagador).',
@@ -1786,12 +1828,22 @@ app.get('/api/clients', { preHandler: requireStaff }, async request => {
       (SELECT count(*)::int FROM sessions s
         WHERE s.client_id = c.id AND s.status = 'cancelled' AND s.cancelled_by = 'trainer'
           AND s.starts_at >= inicio_ciclo(c.billing_cutoff_day)) AS canceladas_por_ella_ciclo,
-      -- Lo que se debe por las clases de esta persona, aunque la factura salga a nombre de quien paga: lo que falta
-      -- pagar de sus líneas en facturas abiertas (su parte proporcional del saldo).
+      -- Lo que se debe por esta persona, aunque la factura salga a nombre de quien paga: su parte proporcional del saldo de
+      -- cada factura abierta. Quien paga lleva lo que resta de las partes ajenas, para que la familia sume el saldo al centavo.
       COALESCE((
-        SELECT sum(l.amount * (GREATEST(bi.total - COALESCE((SELECT sum(a.amount) FROM billing_payment_applications a WHERE a.invoice_id = bi.id AND a.reversed_at IS NULL), 0), 0) / NULLIF(bi.total, 0)))
-        FROM billing_invoice_lines l JOIN billing_invoices bi ON bi.id = l.invoice_id
-        WHERE l.beneficiary_client_id = c.id AND bi.status IN ('pendiente', 'parcial') AND l.line_type = 'plan'
+        SELECT sum(CASE WHEN f.payer_client_id = c.id THEN f.saldo - f.ajeno ELSE f.propio END) FROM (
+          SELECT bi.payer_client_id, deuda.saldo,
+            COALESCE(sum(parte.monto) FILTER (WHERE parte.beneficiary_client_id = c.id), 0) AS propio,
+            COALESCE(sum(parte.monto) FILTER (WHERE parte.beneficiary_client_id <> bi.payer_client_id), 0) AS ajeno
+          FROM billing_invoices bi
+          CROSS JOIN LATERAL (SELECT GREATEST(bi.total - COALESCE(sum(a.amount), 0), 0) AS saldo
+            FROM billing_payment_applications a WHERE a.invoice_id = bi.id AND a.reversed_at IS NULL) deuda
+          CROSS JOIN LATERAL (SELECT l.beneficiary_client_id, round(sum(l.amount) * deuda.saldo / NULLIF(bi.total, 0), 2) AS monto
+            FROM billing_invoice_lines l WHERE l.invoice_id = bi.id GROUP BY l.beneficiary_client_id) parte
+          WHERE bi.owner_id = c.owner_id AND bi.status IN ('pendiente', 'parcial')
+            AND EXISTS (SELECT 1 FROM billing_invoice_lines mia WHERE mia.invoice_id = bi.id AND mia.beneficiary_client_id = c.id)
+          GROUP BY bi.id, bi.payer_client_id, deuda.saldo
+        ) f
       ), 0)::numeric(12,2) AS deuda_pendiente
       ,(SELECT json_build_object('id', r.id, 'startsOn', r.starts_on, 'endsOn', r.ends_on, 'releasedOn', r.released_on, 'percent', r.percent) FROM schedule_reservations r
         WHERE r.client_id = c.id AND r.cancelled_at IS NULL AND r.ends_on >= (now() AT TIME ZONE 'America/Panama')::date ORDER BY r.starts_on LIMIT 1) AS schedule_reservation
@@ -5704,7 +5756,8 @@ async function newBillingInvoicesAsLegacy(ownerId: string) {
     SELECT i.id::text AS id, i.payer_client_id::text AS client_id, i.number, i.kind, i.origin, i.cycle_start::text AS cycle_start, i.cycle_end::text AS cycle_end,
       i.issued_on::text AS issued_on, i.due_on::text AS due_on, i.total::text AS total, i.status, i.notes, i.created_at, p.full_name,
       COALESCE((SELECT sum(a.amount) FROM billing_payment_applications a WHERE a.invoice_id = i.id AND a.reversed_at IS NULL), 0)::text AS paid,
-      (SELECT pm.method FROM billing_payment_applications a JOIN billing_payments pm ON pm.id = a.payment_id WHERE a.invoice_id = i.id AND a.reversed_at IS NULL ORDER BY a.created_at DESC LIMIT 1) AS method
+      (SELECT pm.method FROM billing_payment_applications a JOIN billing_payments pm ON pm.id = a.payment_id WHERE a.invoice_id = i.id AND a.reversed_at IS NULL ORDER BY a.created_at DESC LIMIT 1) AS method,
+      (SELECT json_agg(DISTINCT l.beneficiary_client_id) FROM billing_invoice_lines l WHERE l.invoice_id = i.id) AS beneficiary_ids
     FROM billing_invoices i JOIN clients p ON p.id = i.payer_client_id
     WHERE i.owner_id = ${ownerId} AND i.status <> 'anulada' ORDER BY i.created_at DESC`;
   return rows.map(row => {
@@ -5715,7 +5768,7 @@ async function newBillingInvoicesAsLegacy(ownerId: string) {
       confirmed_at: null, created_at: row.created_at, source_system: 'billing_new', external_id: null, invoice_number: billingCode(row.number), issued_on: row.issued_on,
       subtotal: total, tax_total: 0, balance, line_items: [], external_status: null, notes: row.notes ?? null, billing_period: null, auto_generated: row.origin === 'auto',
       billed_for_client_id: null, full_name: row.full_name, billed_for_name: null, credit_invoice: row.kind === 'credito', coverage_applied: 0,
-      paid_amount: paid, balance_amount: balance, coverage_start: row.issued_on
+      paid_amount: paid, balance_amount: balance, coverage_start: row.issued_on, beneficiary_ids: row.beneficiary_ids ?? []
     };
   });
 }
@@ -6673,7 +6726,7 @@ async function openNewInvoiceNotices(ownerId: string, paymentDays: number, clien
       GREATEST(i.total - COALESCE((SELECT sum(a.amount) FROM billing_payment_applications a WHERE a.invoice_id = i.id AND a.reversed_at IS NULL), 0), 0)::text AS balance,
       (i.due_on < current_date) AS atrasada, (current_date - i.due_on) AS dias_atraso
     FROM billing_invoices i JOIN clients p ON p.id = i.payer_client_id
-    WHERE i.owner_id = ${ownerId} AND i.status IN ('pendiente', 'parcial') AND p.status <> 'paused' AND p.service_mode <> 'demo'
+    WHERE i.owner_id = ${ownerId} AND i.status IN ('pendiente', 'parcial') AND i.total > 0 AND p.status <> 'paused' AND p.service_mode <> 'demo'
       AND (${clientId ?? null}::uuid IS NULL OR i.payer_client_id = ${clientId ?? null}::uuid)
       AND i.due_on <= current_date + (${paymentDays})::integer ORDER BY i.due_on`;
   return rows.map(row => ({ due_on: row.due_on, amount: row.amount, balance: row.balance, full_name: row.full_name, atrasada: row.atrasada, dias_atraso: row.dias_atraso,
@@ -6697,7 +6750,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
     const invoices = await openNewInvoiceNotices(client.owner_id as string, paymentDays, client.id as string);
     return [
       ...sessions.map(session => ({ type: 'session', title: 'Próximo entrenamiento', body: `Tienes una sesión el ${new Date(session.starts_at).toLocaleString('es-PA', { timeZone: 'America/Panama' })}.`, scheduledFor: session.starts_at })),
-      ...invoices.map(invoice => ({ type: 'payment', title: 'Recordatorio de pago', body: `${invoice.concept}: $${Number(invoice.balance).toFixed(2)} pendientes de $${Number(invoice.amount).toFixed(2)} · vence ${invoice.due_on}.`, scheduledFor: invoice.due_on }))
+      ...invoices.map(invoice => ({ type: 'payment', title: 'Recordatorio de pago', body: `${invoice.concept}: $${Number(invoice.balance).toFixed(2)} pendientes de $${Number(invoice.amount).toFixed(2)} · vence ${fechaDmy(invoice.due_on)}.`, scheduledFor: invoice.due_on }))
     ];
   }
   const sessions = await sql`
@@ -6755,6 +6808,7 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
     WHERE owner_id = ${auth.sub} AND (read_at IS NULL OR (${withRead} AND read_at > now() - interval '7 days'))
     ORDER BY read_at IS NOT NULL, created_at DESC
     LIMIT 50`;
+  const huecosDeCobro = await billingGapNotices(auth.sub);
   const rutinasPorEnviar = await routineCyclePrep(fechaDeNegocioPanama(), auth.sub);
   // Cotizaciones enviadas que el cliente abrió en las últimas 48 horas: Eileen sabe que ya la vieron.
   const cotizacionesVistas = await sql`
@@ -6801,14 +6855,15 @@ app.get('/api/notifications', { preHandler: requireAuth }, async (request, reply
       body: `${new Date(session.starts_at).toLocaleString('es-PA', { timeZone: 'America/Panama', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })} · ya terminó y sigue sin marcar.`,
       scheduledFor: session.starts_at
     })),
+    ...huecosDeCobro,
     ...clasesTarde.map(late => ({ type: 'late_credit', ...lateCreditText(late), late, scheduledFor: late.cycleEnd })),
     ...sessions.map(session => ({ type: 'session', title: `Sesión con ${session.full_name}`, body: new Date(session.starts_at).toLocaleString('es-PA', { timeZone: 'America/Panama' }), scheduledFor: session.starts_at })),
     // El pago atrasado se separa del recordatorio: es un aviso, no un bloqueo.
     // Las clases siguen —hay clientes que pagan unos días tarde por temas
     // personales—, pero la entrenadora ve que ese cobro ya venció.
     ...invoices.map(invoice => invoice.atrasada
-      ? ({ type: 'overdue', title: `Pago atrasado: ${invoice.full_name}`, body: `${invoice.concept}: $${Number(invoice.balance).toFixed(2)} pendientes de $${Number(invoice.amount).toFixed(2)} · venció ${invoice.due_on}${Number(invoice.dias_atraso) > 0 ? ` (${invoice.dias_atraso} día${Number(invoice.dias_atraso) === 1 ? '' : 's'})` : ''}. Las clases siguen; sólo falta el pago.`, scheduledFor: invoice.due_on })
-      : ({ type: 'payment', title: `Pago de ${invoice.full_name}`, body: `${invoice.concept}: $${Number(invoice.balance).toFixed(2)} pendientes de $${Number(invoice.amount).toFixed(2)} · vence ${invoice.due_on}.`, scheduledFor: invoice.due_on }))
+      ? ({ type: 'overdue', title: `Pago atrasado: ${invoice.full_name}`, body: `${invoice.concept}: $${Number(invoice.balance).toFixed(2)} pendientes de $${Number(invoice.amount).toFixed(2)} · venció ${fechaDmy(invoice.due_on)}${Number(invoice.dias_atraso) > 0 ? ` (${invoice.dias_atraso} día${Number(invoice.dias_atraso) === 1 ? '' : 's'})` : ''}. Las clases siguen; sólo falta el pago.`, scheduledFor: invoice.due_on })
+      : ({ type: 'payment', title: `Pago de ${invoice.full_name}`, body: `${invoice.concept}: $${Number(invoice.balance).toFixed(2)} pendientes de $${Number(invoice.amount).toFixed(2)} · vence ${fechaDmy(invoice.due_on)}.`, scheduledFor: invoice.due_on }))
   ];
 });
 
@@ -6940,7 +6995,7 @@ async function dispatchReminders() {
       JOIN clients c ON (u.role = 'client' AND c.portal_user_id = u.id)
         OR (u.role IN ('admin', 'trainer', 'superadmin') AND c.owner_id = u.id)
       JOIN billing_invoices i ON i.payer_client_id = c.id
-      WHERE np.browser_enabled = true AND i.status IN ('pendiente', 'parcial') AND c.status <> 'paused' AND c.service_mode <> 'demo'
+      WHERE np.browser_enabled = true AND i.status IN ('pendiente', 'parcial') AND i.total > 0 AND c.status <> 'paused' AND c.service_mode <> 'demo'
         AND i.due_on BETWEEN current_date - 30 AND current_date + np.payment_reminder_days
         AND EXISTS (SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id AND ps.active = true)
         AND NOT EXISTS (
@@ -7183,6 +7238,10 @@ async function portalBillingFromNewSource(clientId: string, ownerId: string) {
   });
   // Aviso al beneficiario: cubierto por OTRO pagador; "pago pendiente" desde el DÍA SIGUIENTE al vencimiento, sin gracia (O-1).
   const today = fechaDeNegocioPanama();
+  const [ownPlan] = await sql`
+    SELECT s.kind, s.price::float AS price, s.sessions_reference FROM billing_subscriptions s
+    WHERE s.owner_id = ${ownerId} AND s.beneficiary_client_id = ${clientId} AND s.payer_client_id = ${clientId}
+      AND s.starts_on <= ${today}::date AND (s.ends_on IS NULL OR s.ends_on >= ${today}::date) ORDER BY s.starts_on DESC LIMIT 1`;
   const covered = await sql`
     SELECT 1 FROM billing_subscriptions s WHERE s.owner_id = ${ownerId} AND s.beneficiary_client_id = ${clientId} AND s.payer_client_id <> ${clientId}
       AND s.starts_on <= ${today}::date AND (s.ends_on IS NULL OR s.ends_on >= ${today}::date) LIMIT 1`;
@@ -7190,11 +7249,11 @@ async function portalBillingFromNewSource(clientId: string, ownerId: string) {
   if (covered.length) {
     const [overdue] = await sql`
       SELECT 1 FROM billing_invoices i JOIN billing_invoice_lines l ON l.invoice_id = i.id
-      WHERE i.owner_id = ${ownerId} AND l.beneficiary_client_id = ${clientId} AND i.payer_client_id <> ${clientId} AND l.line_type = 'plan'
-        AND i.status IN ('pendiente', 'parcial') AND i.due_on < ${today}::date LIMIT 1`;
+      WHERE i.owner_id = ${ownerId} AND l.beneficiary_client_id = ${clientId} AND i.payer_client_id <> ${clientId}
+        AND i.total > 0 AND i.status IN ('pendiente', 'parcial') AND i.due_on < ${today}::date LIMIT 1`;
     notice = overdue ? { kind: 'pago_pendiente', message: 'La cuenta de quien paga tu plan tiene un pago pendiente.' } : { kind: 'cubierta', message: 'Tu mensualidad está cubierta.' };
   }
-  return { invoices: asLegacy, notice };
+  return { invoices: asLegacy, notice, ownPlan, coveredByOther: covered.length > 0 && !ownPlan };
 }
 
 app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, reply) => {
@@ -7337,8 +7396,14 @@ app.get('/api/portal/summary', { preHandler: requireAuth }, async (request, repl
   const heroPhotoUrl = heroSettings?.hero_photo_key ? await createDownloadUrl(heroSettings.hero_photo_key) : null;
   // El portal lee la facturación nueva; no hay saldos de clases (D-14).
   const fromNew = await portalBillingFromNewSource(client.id as string, client.owner_id as string);
+  // La tarjeta del plan muestra lo que de verdad se factura. A quien le paga otra persona no le llega ningún precio.
+  const { ownPlan, coveredByOther } = fromNew;
+  const billedProfile = { ...profile, covered_by_other: coveredByOther,
+    standard_price: coveredByOther ? null : ownPlan && ownPlan.kind !== 'credit' ? ownPlan.price : profile.standard_price,
+    credit_session_price: coveredByOther ? null : ownPlan?.kind === 'credit' ? ownPlan.price : profile.credit_session_price,
+    sessions_included: ownPlan?.sessions_reference ?? profile.sessions_included };
   const bodyReports = await sharedBodyReports(client.id as string);
-  return { client: profile, travel: viajes, bodyReports, invoices: fromNew.invoices, billingNotice: fromNew.notice, routines: visibleRoutines, sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, weightLogs, contracts, heroPhotoUrl };
+  return { client: billedProfile, travel: viajes, bodyReports, invoices: fromNew.invoices, billingNotice: fromNew.notice, routines: visibleRoutines, sessions, complianceSessions, busySlots: privateBusySlots, assessments, routineCompletions: completions, routineExerciseCompletions: exerciseCompletions, routineHistory, exercises, weightLogs, contracts, heroPhotoUrl };
 });
 
 const clientWeightLogSchema = z.object({

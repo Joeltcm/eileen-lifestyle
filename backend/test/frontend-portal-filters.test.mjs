@@ -38,14 +38,13 @@ test('Pagos del portal reutiliza los filtros de mes y corte y la frontera inclus
   assert.match(html, /Facturas del período seleccionado/);
   assert.match(app, /portalPeriodControlsMarkup\('portal-billing-period'\)/);
   assert.match(app, /bindPortalPeriodControls\('portal-billing-period'\)/);
-  assert.match(app, /const historyInvoices = periodInvoices\.slice\(\)/);
-  assert.match(app, /const periodInvoices = portalPeriodInvoices\(period\)/);
+  assert.match(app, /const historyInvoices = portalPeriodInvoices\(period\)/);
   assert.match(app, /from: cycle\.inicio/);
 });
 
 test('el aviso de deuda del portal no se recorta al período y las fechas de pagos son dd-mm-aaaa', async () => {
   const app = await leer('app.js');
-  assert.match(app, /const pendingInvoices = \(portalData\.invoices \|\| \[\]\)\.filter\(invoice => invoice\.status === 'pending'\)/);
+  assert.match(app, /const pendingInvoices = \(portalData\.invoices \|\| \[\]\)\.filter\(item => item\.status === 'pending' && Number\(item\.balance\) > 0\)/);
   assert.match(app, /const invoiceDate = invoice => \{ const raw = invoice\.issued_on \|\| invoice\.due_on; return raw \? fechaCorta\(raw\) : '—'; \}/);
 });
 

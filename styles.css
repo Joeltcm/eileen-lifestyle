@@ -483,11 +483,12 @@ button.active-filter{background:#2f6f4f;color:#fff;border-color:#2f6f4f}
 .billing-flow-note{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 18px;padding:17px 20px;background:linear-gradient(120deg,#fff,#f8f1f5)}
 .billing-flow-note h3{margin:0;font-size:17px}
 .billing-flow-note p:not(.eyebrow){max-width:760px;line-height:1.5}
-.client-billing-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:11px;background:#fbf7f8}
+.client-billing-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:11px;background:#fbf7f8}
 .client-billing-summary article{display:grid;gap:4px;padding:4px 8px;border-left:1px solid var(--line)}
 .client-billing-summary article:first-child{border-left:0}
 .client-billing-summary span{color:var(--muted);font-size:10px}
 .client-billing-summary strong{font:600 18px Fraunces}
+.client-billing-summary small{color:var(--muted);font-size:11px;line-height:1.4}
 .client-billing-summary .due{color:#9a6011}
 .client-billing-summary .credit{color:#31745b}
 .declarative-billing{margin-top:18px;padding:14px;border:1px solid #eadfe4;border-radius:11px;background:#fffafb}.declarative-billing-lines,.declarative-billing-proposals{display:grid;gap:8px;margin-top:10px}.declarative-billing-line{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-radius:9px;background:#fff}.declarative-billing-line strong,.declarative-billing-line small{display:block}.declarative-billing-line small{margin-top:4px;color:var(--muted);font-size:11px}.declarative-billing-line.proposal{border-style:dashed;background:#fffdfc}.declarative-billing-auto{display:flex!important;align-items:center;gap:6px;margin-top:8px!important;color:var(--muted);font-size:11px}.declarative-billing-auto input{width:auto;min-height:auto}.declarative-billing-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.declarative-billing-actions .secondary{padding:7px 9px;font-size:11px}.declarative-billing-summary{display:grid;gap:4px;margin:10px 0;padding:12px;border-radius:9px;background:#f5efeF}.declarative-billing-summary small{color:var(--muted)}

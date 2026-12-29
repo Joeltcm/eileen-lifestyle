@@ -1,4 +1,4 @@
-const APP_VERSION = '390';
+const APP_VERSION = '391';
 const markPwaVersion = () => document.querySelectorAll('.topbar-actions').forEach(actions => {
   if (actions.querySelector('[data-pwa-version]')) return;
   const indicator = document.createElement('span');
@@ -459,6 +459,12 @@ const sessionFromApi = item => {
     routineOfferStatus: item.routine_offer_status || '', routineOfferExpired: Boolean(item.routine_offer_expired), routineOfferOrigin: item.routine_offer_origin || '', cancelledTravelId: item.cancelled_travel_id || '', cancellationReason: item.cancellation_reason || '', routineOfferDuration: item.routine_offer_duration_seconds ? Number(item.routine_offer_duration_seconds) : null
   };
 };
+// Tras crear, cobrar o anular algo se vuelve a leer todo: el Resumen y los expedientes muestran ese mismo dinero.
+// La operación ya se guardó: si esta lectura falla no se presenta como un error de la operación.
+async function refrescarDinero(repintar) {
+  await loadData().then(renderAll).catch(() => {});
+  await repintar?.();
+}
 async function refreshSessions() {
   data.sessions = (await api('/api/sessions')).map(sessionFromApi);
 }
@@ -466,7 +472,7 @@ async function refreshGoogleCalendarState() {
   data.googleCalendar = await api('/api/integrations/google-calendar/status').catch(() => ({ configured: false, connected: false, sessions: { synced: 0, pending: 0, failed: 0 } }));
 }
 async function loadData() {
-  const [clients, invoices, sessions, routines, plans, compliance, notifications, googleCalendar, catalog, allInbody, travel, demoSummary, contractSummary] = await Promise.all([
+  const [clients, invoices, sessions, routines, plans, compliance, notifications, googleCalendar, catalog, allInbody, travel, demoSummary, contractSummary, collections] = await Promise.all([
     api('/api/clients'), api('/api/invoices'), api('/api/sessions'), api('/api/routines'),
     api('/api/plans'),
     api(`/api/compliance/summary?period=${compliancePeriod}`).catch(() => ({ compliancePercent: 0, activities: 0, clients: [] })),
@@ -478,7 +484,9 @@ async function loadData() {
     api('/api/inbody').catch(() => []),
     api('/api/travel').catch(() => []),
     api('/api/demo/summary').catch(() => null),
-    api('/api/contracts/pending-summary').catch(() => ({ contracts: [] }))
+    api('/api/contracts/pending-summary').catch(() => ({ contracts: [] })),
+    // Lo cobrado sale del mismo reporte que «Cobrado por mes y método»: pagos recibidos, no facturas emitidas.
+    api('/api/billing/reports/collections').catch(() => null)
   ]);
   data.travel = Array.isArray(travel) ? travel : [];
   exerciseCatalog = catalog ? catalog.map(ejercicioDelCatalogoApi) : fallbackCatalog;
@@ -496,11 +504,11 @@ async function loadData() {
     const serviceMode = client.service_mode || 'standard';
     return { id: client.id, name: client.full_name, cicloClases: client.ciclo_clases || null, goal: client.goal || 'Sin meta definida', billingModel: client.billing_model, plan: Number(client.standard_price), catalogPlan: client.plan_catalog_price == null ? null : Number(client.plan_catalog_price), planId: client.plan_id, planName: client.plan_name, serviceType: client.service_type || 'presencial', routinesPerMonth: client.routines_per_month == null ? null : Number(client.routines_per_month), cutoffDay: Number(client.billing_cutoff_day || 1), sessionsIncluded: Number(client.sessions_included || 0), creditSessionPrice: client.payment_mode === 'no_anticipado' ? Number(client.credit_session_price || 25) : null, reprogramaciones: Number(client.reprogramaciones_ciclo || 0), canceladas: Number(client.canceladas_ciclo || 0), canceladasPorElla: Number(client.canceladas_por_ella_ciclo || 0), deudaPendiente: Number(client.deuda_pendiente || 0), validityDays: Number(client.validity_days || 0), email: client.email || '', phone: client.phone || '', idDocument: client.id_document || '', sex: client.sex || '', heightCm: client.height_cm == null ? '' : Number(client.height_cm), inbodyEveryWeeks: client.inbody_every_weeks || '', weightUnit: client.weight_unit || 'kg', birthDate: client.birth_date ? String(client.birth_date).slice(0, 10) : '', emergencyContactName: client.emergency_contact_name || '', emergencyContactPhone: client.emergency_contact_phone || '', address: client.address || '', notes: client.notes || '', monthlySessionTarget: client.monthly_session_target ?? null, paymentMode: client.payment_mode || 'anticipado', paysForMeId: client.billing_responsible_client_id || null, portalActive: Boolean(client.portal_user_id), pauseId: client.active_pause_id || null, reserva: client.schedule_reservation || null, pauseStartedOn: client.pause_started_on || null, pauseReason: client.pause_reason || '', serviceMode, demoStartedOn: client.demo_started_on || null, demoEndsOn: client.demo_ends_on || null, demoRoutineLimit: client.demo_routine_limit == null ? null : Number(client.demo_routine_limit), demoNote: client.demo_note || '', demoRoutinesUsed: Number(client.demo_routines_used || 0), status: serviceMode === 'demo' ? 'Demo' : ({ active: 'Activo', paused: 'En pausa', inactive: 'Inactivo' }[client.status] || 'Inactivo'), statusRaw: serviceMode === 'demo' ? 'demo' : client.status, inbodyReviews, inbody: latest ? { ...latest, history } : null };
   });
-  data.invoices = invoices.map(item => ({ id: item.id, clientId: item.client_id, client: item.full_name, billedForSpecified: Boolean(item.auto_generated && item.billed_for_client_id != null), billedForClientId: item.billed_for_client_id || item.client_id, billedFor: item.billed_for_name || item.full_name, packageId: item.package_id || null, coverageApplied: Number(item.coverage_applied || 0), lineItems: Array.isArray(item.line_items) ? item.line_items : [], concept: item.concept, amount: Number(item.amount), paidAmount: Number(item.paid_amount || 0), balance: Number(item.balance_amount ?? (item.source_system ? item.balance : item.status === 'pending' ? item.amount : 0)), due: dateOnly(item.due_on), issued: dateOnly(item.issued_on || item.due_on), billingPeriod: item.billing_period ? dateOnly(item.billing_period) : dateOnly(item.due_on), paidOn: item.confirmed_at ? String(item.confirmed_at).slice(0, 10) : '', method: item.payment_method || 'pending', reference: item.payment_reference, status: item.status, source: item.source_system || 'eileen', invoiceNumber: item.invoice_number || '', externalStatus: item.external_status || '', autoGenerated: item.auto_generated || false, creditInvoice: Boolean(item.credit_invoice), coverageStart: item.coverage_start ? dateOnly(item.coverage_start) : '' }));
+  data.invoices = invoices.map(item => ({ id: item.id, clientId: item.client_id, client: item.full_name, beneficiaryIds: item.beneficiary_ids || [], billedForSpecified: Boolean(item.auto_generated && item.billed_for_client_id != null), billedForClientId: item.billed_for_client_id || item.client_id, billedFor: item.billed_for_name || item.full_name, packageId: item.package_id || null, coverageApplied: Number(item.coverage_applied || 0), lineItems: Array.isArray(item.line_items) ? item.line_items : [], concept: item.concept, amount: Number(item.amount), paidAmount: Number(item.paid_amount || 0), balance: Number(item.balance_amount ?? (item.source_system ? item.balance : item.status === 'pending' ? item.amount : 0)), due: dateOnly(item.due_on), issued: dateOnly(item.issued_on || item.due_on), billingPeriod: item.billing_period ? dateOnly(item.billing_period) : dateOnly(item.due_on), paidOn: item.confirmed_at ? String(item.confirmed_at).slice(0, 10) : '', method: item.payment_method || 'pending', reference: item.payment_reference, status: item.status, source: item.source_system || 'eileen', invoiceNumber: item.invoice_number || '', externalStatus: item.external_status || '', autoGenerated: item.auto_generated || false, creditInvoice: Boolean(item.credit_invoice), coverageStart: item.coverage_start ? dateOnly(item.coverage_start) : '' }));
   data.sessions = sessions.map(sessionFromApi);
   data.routines = routines.map(item => ({ id: item.id, title: item.title, description: item.description || '', clients: (item.assigned_client_ids || []).length, assignedClientIds: item.assigned_client_ids || [], sessions: item.sessions_per_week, startsOn: item.starts_on || null, dueOn: item.due_on || null, exercises: item.exercises || [], version: Number(item.version || 1), rootRoutineId: item.root_routine_id || item.id, archivedAt: item.archived_at || null, deliveryCount: Number(item.deliveries_count || 0), deliveryClients: Number(item.delivery_clients_count || 0), lastSentAt: item.last_sent_at || null, lastCompletedAt: item.last_completed_at || null }));
   data.plans = plans.map(item => ({ id: item.id, name: item.name, description: item.description || '', billingModel: item.billing_model, serviceType: item.service_type || 'presencial', routinesPerMonth: item.routines_per_month == null ? null : Number(item.routines_per_month), price: Number(item.price), sessionsIncluded: Number(item.sessions_included || 0), validityDays: Number(item.validity_days || 0), zone: item.zone || '', specialFor: item.special_for || '', active: item.active }));
-  data.compliance = compliance; data.demoSummary = demoSummary; data.contractSummary = contractSummary; data.notifications = notifications; data.googleCalendar = googleCalendar; showPendingBrowserNotification(notifications);
+  data.compliance = compliance; data.demoSummary = demoSummary; data.contractSummary = contractSummary; data.collections = collections; data.notifications = notifications; data.googleCalendar = googleCalendar; showPendingBrowserNotification(notifications);
   api('/api/account-settings/hero-photo').then(result => applyHeroPhoto(result.url)).catch(() => {});
 }
 const initials = name => name.split(' ').slice(0, 2).map(word => word[0]).join('').toUpperCase();
@@ -530,7 +538,10 @@ const navigate = (id, { replace = false } = {}) => {
   const hash = `#${target}`;
   if (window.location.hash !== hash) window.history[replace ? 'replaceState' : 'pushState'](null, '', hash);
 };
-const monthInvoices = () => data.invoices.filter(invoice => { const date = new Date(`${invoice.issued || invoice.due}T12:00:00`); return date.getMonth() === today.getMonth() && date.getFullYear() === today.getFullYear(); });
+// Facturas que se deben de verdad: abiertas y con saldo (una de $0 no es un cobro pendiente).
+const facturasPorCobrar = () => data.invoices.filter(invoice => invoice.status === 'pending' && invoice.balance > 0);
+const facturaVencida = invoice => invoice.due < dateKey(new Date());
+const sumaSaldos = facturas => facturas.reduce((sum, invoice) => sum + Math.round(invoice.balance * 100), 0) / 100;
 // Movimientos del ciclo, en la ficha. Un cliente que mueve la clase cuatro
 // veces al mes y otro que la pierde cuatro veces no son el mismo problema, y
 // hasta ahora los dos se veían igual: como una agenda con huecos.
@@ -637,8 +648,8 @@ function applyHeroPhoto(url) {
 function renderDashboard() {
   const reales = data.clients.filter(client => client.serviceMode !== 'test');
   loadBirthdays();
-  const confirmed = monthInvoices().filter(item => item.status === 'confirmed').reduce((sum, item) => sum + item.amount, 0);
-  const pending = data.invoices.filter(item => item.status === 'pending').reduce((sum, item) => sum + item.balance, 0);
+  const cobradoDelMes = data.collections?.months?.find(item => item.month === dateKey(today).slice(0, 7));
+  const porCobrar = facturasPorCobrar(); const vencidas = porCobrar.filter(facturaVencida);
   const weekSessions = sessionsThisWeek();
   const completedThisWeek = weekSessions.filter(session => session.completionPercent > 0).length;
   document.getElementById('active-clients').textContent = reales.filter(client => client.status === 'Activo').length;
@@ -648,9 +659,10 @@ function renderDashboard() {
   document.getElementById('hero-adherence').textContent = data.compliance.compliancePercent;
   document.getElementById('hero-session-count').textContent = weekSessions.length;
   document.getElementById('hero-completed-count').textContent = completedThisWeek;
-  document.getElementById('month-collected').textContent = money.format(confirmed);
-  document.getElementById('pending-amount').textContent = money.format(pending);
-  document.getElementById('pending-count').textContent = `${data.invoices.filter(item => item.status === 'pending').length} factura pendiente`;
+  document.getElementById('month-collected').textContent = data.collections ? money.format(cobradoDelMes?.total || 0) : '—';
+  document.getElementById('collection-trend').textContent = data.collections ? plural(cobradoDelMes?.count || 0, 'pago recibido', 'pagos recibidos') : 'no se pudo cargar';
+  document.getElementById('pending-amount').textContent = money.format(sumaSaldos(porCobrar));
+  document.getElementById('pending-count').textContent = plural(porCobrar.length, 'factura pendiente', 'facturas pendientes');
   const monitored = reales.filter(client => client.inbody);
   document.getElementById('progress-list').innerHTML = monitored.length ? monitored.map(client => {
     const history = client.inbody.history;
@@ -663,9 +675,12 @@ function renderDashboard() {
   document.getElementById('today-sessions').innerHTML = todaySessions.length ? todaySessions.map(session => `<div class="agenda-item"><span class="agenda-time">${session.time}</span><div><b>${escapeHtml(session.client)}</b><span>${escapeHtml(session.routine)} · ${escapeHtml(session.mode.toLowerCase())}</span></div><span class="session-state ${estadoSesion(session)}">${sessionStateLabel(session)}</span></div>`).join('') : '<p class="empty">No hay sesiones para hoy.</p>';
   const clientesActivos = new Set(reales.filter(client => client.statusRaw === 'active').map(client => client.id));
   const alertasInbody = avisosInbody(reales.filter(client => clientesActivos.has(client.id)));
-  const cobrosPendientes = data.invoices.filter(item => item.status === 'pending' && item.source !== 'zoho_invoice' && clientesActivos.has(item.clientId)).length;
+  const cobrosAlerta = porCobrar.length
+    ? `<div class="alert-item"><b>${plural(porCobrar.length, 'factura por cobrar', 'facturas por cobrar')} · ${money.format(sumaSaldos(porCobrar))}</b><span>${vencidas.length ? `${plural(vencidas.length, 'vencida', 'vencidas')} · ${money.format(sumaSaldos(vencidas))}` : 'Ninguna vencida.'}</span></div>`
+    : '<div class="alert-item"><b>Sin cobros pendientes</b><span>Todas las facturas están pagadas.</span></div>';
+  const huecosAlerta = data.notifications.filter(item => item.type === 'billing_gap').map(item => `<button type="button" class="alert-item alert-boton contract-overdue" data-hueco-cliente="${item.clientId}"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.body)}</span></button>`).join('');
   const contratoAlerta = (data.contractSummary?.contracts || []).map(contrato => { const dias = Math.floor((Date.now() - new Date(contrato.sent_at)) / 86400000); return `<button type="button" class="alert-item alert-boton${contrato.overdue ? ' contract-overdue' : ''}" data-contrato-cliente="${contrato.client_id}"><b>Contrato por firmar · ${escapeHtml(contrato.full_name)}</b><span>Enviado el ${fechaHoraPanama(contrato.sent_at, false)}${dias ? ` (hace ${plural(dias, 'día', 'días')})` : ''}. Toca para verlo.</span></button>`; }).join('');
-  document.getElementById('alerts').innerHTML = `${alertasInbody || '<div class="alert-item"><b>Todo al día</b><span>No hay alertas de seguimiento.</span></div>'}<div class="alert-item"><b>${cobrosPendientes} ${cobrosPendientes === 1 ? 'cobro pendiente' : 'cobros pendientes'}</b><span>Revisa pagos y comprobantes.</span></div>${contratoAlerta}`;
+  document.getElementById('alerts').innerHTML = `${huecosAlerta}${alertasInbody || (huecosAlerta ? '' : '<div class="alert-item"><b>Todo al día</b><span>No hay alertas de seguimiento.</span></div>')}${cobrosAlerta}${contratoAlerta}`;
   document.getElementById('compliance-list').innerHTML = data.compliance.clients.length ? data.compliance.clients.map(client => `<div class="compliance-row"><span class="initials">${escapeHtml(initials(client.name))}</span><div><b>${escapeHtml(client.name)}</b><small>${client.completed} de ${client.activities} clases${client.missed ? ` · ${client.missed} perdida${client.missed === 1 ? '' : 's'}` : ''}</small><span class="compliance-track"><i style="width:${client.compliancePercent}%"></i></span></div><strong>${client.compliancePercent}%</strong></div>`).join('') : '<p class="empty">Aún no hay clases vencidas en este período.</p>';
   renderDemoSummary();
   pintarContadorAvisos();
@@ -1590,7 +1605,7 @@ async function exportCompliance(period = compliancePeriod) {
 async function notificationCenter(isPortal = false) {
   const [todos, preferences] = await Promise.all([api('/api/notifications?conLeidos=1'), api('/api/notification-preferences')]);
   const notifications = [...todos.filter(item => !item.read), ...todos.filter(item => item.read)]; const primerLeido = notifications.findIndex(item => item.read);
-  const box = document.createElement('div'); box.innerHTML = `<form id="notification-form"><p class="eyebrow">RECORDATORIOS</p><h2>Notificaciones</h2><div class="notification-list">${notifications.length ? notifications.map((item, i) => `${i === primerLeido ? '<p class="notification-vistos">Ya vistos (últimos 7 días)</p>' : ''}<div class="notification-item ${item.type}${item.read ? ' leido' : ''}"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.body)}${item.notificationId ? ` · ${fechaHoraPanama(item.scheduledFor)}` : ''}</span>${item.type === 'travel' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-viaje-aviso="${item.travelId}" data-viaje-cliente="${item.clientId}">Preparar rutina de viaje</button></div>` : ''}${item.type === 'quote_viewed' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-quote-notice="${item.quoteId}">Ver cotización</button></div>` : ''}${item.type === 'birthday' && !isPortal ? birthdayActions(item) : ''}${item.type === 'routine_prep' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-prep-cliente="${item.clientId}">Abrir expediente</button></div>` : ''}${item.type === 'pending' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-marcar="completed" data-sesion="${item.sessionId}">Cumplió</button><button type="button" class="secondary outcome-btn outcome-cancel" data-marcar="cancel" data-sesion="${item.sessionId}">Cancelar clase</button></div>` : ''}${item.type === 'late_credit' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-cobrar-tarde="${i}">Crear factura</button>${item.late.reason === 'facturado' ? `<button type="button" class="secondary outcome-btn" data-resolver-tarde="${i}">No cobrar</button>` : ''}</div>` : ''}</div>`).join('') : '<p class="empty">No hay recordatorios pendientes.</p>'}</div><div class="notification-settings"><label class="checkbox-line"><input name="inAppEnabled" type="checkbox" ${preferences.in_app_enabled ? 'checked' : ''} /> Mostrar dentro de la aplicación</label><label class="checkbox-line"><input name="browserEnabled" type="checkbox" ${preferences.browser_enabled ? 'checked' : ''} /> Notificaciones push en este dispositivo</label><p class="section-note">Hay que activarlas en cada teléfono o computadora por separado. En iPhone sólo funcionan con la aplicación instalada en la pantalla de inicio.</p>${preferences.browser_enabled ? '<button type="button" class="secondary wide-button" id="push-test">Enviar notificación de prueba</button>' : ''}<div class="form-row"><label>Avisar sesión con horas de anticipación<input name="sessionReminderHours" type="number" min="1" max="168" value="${preferences.session_reminder_hours}" /></label><label>Avisar pago con días de anticipación<input name="paymentReminderDays" type="number" min="0" max="30" value="${preferences.payment_reminder_days}" /></label></div></div><button class="primary wide-button">Guardar preferencias</button></form>`;
+  const box = document.createElement('div'); box.innerHTML = `<form id="notification-form"><p class="eyebrow">RECORDATORIOS</p><h2>Notificaciones</h2><div class="notification-list">${notifications.length ? notifications.map((item, i) => `${i === primerLeido ? '<p class="notification-vistos">Ya vistos (últimos 7 días)</p>' : ''}<div class="notification-item ${item.type}${item.read ? ' leido' : ''}"><b>${escapeHtml(item.title)}</b><span>${escapeHtml(item.body)}${item.notificationId ? ` · ${fechaHoraPanama(item.scheduledFor)}` : ''}</span>${item.type === 'travel' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-viaje-aviso="${item.travelId}" data-viaje-cliente="${item.clientId}">Preparar rutina de viaje</button></div>` : ''}${item.type === 'quote_viewed' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-quote-notice="${item.quoteId}">Ver cotización</button></div>` : ''}${item.type === 'birthday' && !isPortal ? birthdayActions(item) : ''}${['routine_prep', 'billing_gap'].includes(item.type) && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-prep-cliente="${item.clientId}">Abrir expediente</button></div>` : ''}${item.type === 'pending' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-marcar="completed" data-sesion="${item.sessionId}">Cumplió</button><button type="button" class="secondary outcome-btn outcome-cancel" data-marcar="cancel" data-sesion="${item.sessionId}">Cancelar clase</button></div>` : ''}${item.type === 'late_credit' && !isPortal ? `<div class="notification-actions"><button type="button" class="secondary outcome-btn outcome-done outcome-solid" data-cobrar-tarde="${i}">Crear factura</button>${item.late.reason === 'facturado' ? `<button type="button" class="secondary outcome-btn" data-resolver-tarde="${i}">No cobrar</button>` : ''}</div>` : ''}</div>`).join('') : '<p class="empty">No hay recordatorios pendientes.</p>'}</div><div class="notification-settings"><label class="checkbox-line"><input name="inAppEnabled" type="checkbox" ${preferences.in_app_enabled ? 'checked' : ''} /> Mostrar dentro de la aplicación</label><label class="checkbox-line"><input name="browserEnabled" type="checkbox" ${preferences.browser_enabled ? 'checked' : ''} /> Notificaciones push en este dispositivo</label><p class="section-note">Hay que activarlas en cada teléfono o computadora por separado. En iPhone sólo funcionan con la aplicación instalada en la pantalla de inicio.</p>${preferences.browser_enabled ? '<button type="button" class="secondary wide-button" id="push-test">Enviar notificación de prueba</button>' : ''}<div class="form-row"><label>Avisar sesión con horas de anticipación<input name="sessionReminderHours" type="number" min="1" max="168" value="${preferences.session_reminder_hours}" /></label><label>Avisar pago con días de anticipación<input name="paymentReminderDays" type="number" min="0" max="30" value="${preferences.payment_reminder_days}" /></label></div></div><button class="primary wide-button">Guardar preferencias</button></form>`;
   openModal(box, true);
   // Resolver desde el propio aviso. Mandarla a buscar la sesión en la agenda
   // para marcar lo que el aviso ya le está preguntando es pedirle que haga dos
@@ -4044,24 +4059,36 @@ async function viewDocument(item) {
   }
 }
 
+// Cuenta de la persona en su expediente. Quien paga ve lo que debe completo (igual que sus facturas) y cuánto es suyo;
+// quien tiene pagador ve su parte y a nombre de quién está. «Vencido» empieza al día siguiente del vencimiento.
 function clientBillingSection(client) {
-  const deuda = Number(client.deudaPendiente || 0);
-  const facturas = data.invoices
-    .filter(invoice => invoice.status !== 'void' && (invoice.clientId === client.id || invoice.billedForClientId === client.id))
-    .sort((a, b) => String(b.due || b.issued || '').localeCompare(String(a.due || a.issued || '')))
-    .slice(0, 6);
-  const estado = deuda > 0
-    ? `<span class="payment-status pending">Morosidad · ${money.format(deuda)}</span>`
+  const suyas = invoice => invoice.clientId === client.id || invoice.billedForClientId === client.id || invoice.beneficiaryIds.includes(client.id);
+  const abiertas = facturasPorCobrar().filter(suyas);
+  const comoPagador = abiertas.filter(invoice => invoice.clientId === client.id);
+  const deOtros = abiertas.filter(invoice => invoice.clientId !== client.id);
+  const parte = Number(client.deudaPendiente || 0);
+  const deuda = comoPagador.length ? sumaSaldos(comoPagador) : parte;
+  const vencidas = abiertas.filter(facturaVencida);
+  const proxima = abiertas.map(invoice => invoice.due).sort()[0];
+  const estado = vencidas.length
+    ? `<span class="payment-status pending">Vencido desde el ${fechaCorta(proxima)}</span>`
+    : abiertas.length
+    ? `<span class="payment-status pending">Pendiente · vence ${fechaCorta(proxima)}</span>`
     : '<span class="payment-status confirmed">Al día</span>';
+  const pagadores = [...new Set(deOtros.map(invoice => invoice.client))].join(' y ');
+  const notas = [];
+  if (comoPagador.length && Math.abs(parte - deuda) > 0.009) notas.push(`Suma sus facturas completas. Por sus propias clases: ${money.format(parte)}`);
+  if (deOtros.length) notas.push(comoPagador.length ? `Además tiene su parte en la factura de ${pagadores}` : `Es su parte; la factura está a nombre de ${pagadores}`);
+  const facturas = data.invoices.filter(invoice => invoice.status !== 'void' && suyas(invoice))
+    .sort((a, b) => String(b.due || b.issued || '').localeCompare(String(a.due || a.issued || ''))).slice(0, 6);
   const filas = facturas.length ? facturas.map(invoice => {
-    const saldo = Number(invoice.balance || 0);
-    const etiqueta = estadoDeFactura(invoice.status, invoice.paidAmount).texto;
-    const detalle = invoice.billedForClientId === client.id && invoice.clientId !== client.id
-      ? `Pagador: ${invoice.client}`
-      : invoice.clientId !== client.id ? `Cubre a ${client.name}` : '';
-    return `<div class="client-invoice-row"><div><b>${escapeHtml(invoice.concept)}</b><small>${fechaCorta(invoice.due)} · ${money.format(invoice.amount)}${saldo > 0 ? ` · saldo ${money.format(saldo)}` : ''}${detalle ? ` · ${escapeHtml(detalle)}` : ''}</small></div><span class="payment-status ${invoice.status === 'confirmed' ? 'confirmed' : 'pending'}">${etiqueta}</span></div>`;
+    const debe = invoice.balance > 0;
+    const detalle = [`${debe ? (facturaVencida(invoice) ? 'venció ' : 'vence ') : ''}${fechaCorta(invoice.due)}`, money.format(invoice.amount)];
+    if (debe && invoice.balance < invoice.amount) detalle.push(`saldo ${money.format(invoice.balance)}`);
+    if (invoice.clientId !== client.id) detalle.push(`Pagador: ${invoice.client}`);
+    return `<div class="client-invoice-row"><div><b>${escapeHtml(invoice.concept)}</b><small>${escapeHtml(detalle.join(' · '))}</small></div><span class="payment-status ${invoice.status === 'confirmed' ? 'confirmed' : 'pending'}">${estadoDeFactura(invoice.status, invoice.paidAmount).texto}</span></div>`;
   }).join('') : '<p class="empty">No hay cobros registrados para este cliente.</p>';
-  return `<p class="eyebrow" style="margin-top:20px">FACTURACIÓN Y COBROS</p><div class="client-billing-summary"><article><span>Estado</span><strong>${estado}</strong></article><article><span>Saldo pendiente</span><strong class="${deuda > 0 ? 'due' : ''}">${money.format(deuda)}</strong></article></div><div class="client-invoice-list">${filas}</div>`;
+  return `<p class="eyebrow" style="margin-top:20px">FACTURACIÓN Y COBROS</p><div class="client-billing-summary"><article><span>Estado</span><strong>${estado}</strong></article><article><span>Saldo pendiente</span><strong class="${deuda > 0 ? 'due' : ''}">${money.format(deuda)}</strong>${notas.length ? `<small>${escapeHtml(notas.join('. '))}.</small>` : ''}</article></div><div class="client-invoice-list">${filas}</div>`;
 }
 
 const billingKindLabels = { monthly: 'Mensualidad', credit: 'A crédito', package: 'Paquete' };
@@ -4091,7 +4118,7 @@ function billingCorrectDialog(client, line) {
     event.preventDefault(); const values = new FormData(event.target);
     try {
       const result = await api(`/api/billing-subscriptions/${line.id}/correct-price`, { method: 'POST', body: { price: Number(values.get('price')), reason: values.get('reason') } });
-      modal.close(); await loadBillingSubscriptionsEditor(client); toast(result.merged ? 'Monto corregido y unido al tramo siguiente' : 'Monto corregido');
+      modal.close(); await planCambiado(client); toast(result.merged ? 'Monto corregido y unido al tramo siguiente' : 'Monto corregido');
     } catch (error) { toast(error.message, true); }
   };
 }
@@ -4102,7 +4129,7 @@ function billingCloseDialog(client, line) {
   box.querySelector('form').onsubmit = async event => {
     event.preventDefault();
     const endsOn = new FormData(event.target).get('endsOn');
-    try { await api(`/api/billing-subscriptions/${line.id}`, { method: 'PATCH', body: { endsOn } }); modal.close(); await loadBillingSubscriptionsEditor(client); toast('Concepto cerrado'); } catch (error) { toast(error.message, true); }
+    try { await api(`/api/billing-subscriptions/${line.id}`, { method: 'PATCH', body: { endsOn } }); modal.close(); await planCambiado(client); toast('Concepto cerrado'); } catch (error) { toast(error.message, true); }
   };
 }
 function renderBillingSubscriptions(target, payload, client, editable = false) {
@@ -4114,7 +4141,7 @@ function renderBillingSubscriptions(target, payload, client, editable = false) {
     const line = payload.lines.find(item => item.id === button.dataset.reopenBilling);
     if (!line) return;
     if (!confirm(`¿Reabrir la línea de ${line.beneficiaryName}? Se eliminará la fecha de fin y la facturación continuará indefinidamente.`)) return;
-    try { await api(`/api/billing-subscriptions/${line.id}`, { method: 'PATCH', body: { endsOn: null } }); toast('Línea reabierta'); loadBillingSubscriptionsEditor(client); } catch (error) { toast(error.message, true); }
+    try { await api(`/api/billing-subscriptions/${line.id}`, { method: 'PATCH', body: { endsOn: null } }); toast('Línea reabierta'); await planCambiado(client); } catch (error) { toast(error.message, true); }
   });
   target.querySelectorAll('[data-correct-billing]').forEach(button => button.onclick = () => { const line = payload.lines.find(item => item.id === button.dataset.correctBilling); if (line) billingCorrectDialog(client, line); });
   target.querySelectorAll('[data-close-billing]').forEach(button => button.onclick = async () => {
@@ -4132,6 +4159,8 @@ function renderBillingSubscriptions(target, payload, client, editable = false) {
     const line = proposal[Number(button.dataset.confirmBillingProposal)]; if (line) billingSubscriptionDialog(client, line);
   });
 }
+// Un plan que empieza, termina o se reabre cambia quién se queda sin factura: se repinta el plan y se releen los avisos.
+async function planCambiado(client) { await loadBillingSubscriptionsEditor(client); await refrescarAvisos().catch(() => {}); }
 async function loadBillingSubscriptionsEditor(client) {
   const target = document.getElementById('client-billing-subscriptions-editor');
   if (!target) return;
@@ -4168,7 +4197,7 @@ function billingSubscriptionDialog(client, initial = null) {
   togglePackage(); refreshReferenceOptions();
   form.onsubmit = async event => {
     event.preventDefault(); const values = new FormData(form); const body = { beneficiaryClientId: values.get('beneficiaryClientId'), payerClientId: values.get('payerClientId'), kind: values.get('kind'), price: Number(values.get('price')), startsOn: values.get('startsOn'), endsOn: values.get('endsOn') || null, cycleDays: values.get('cycleDays') ? Number(values.get('cycleDays')) : null, sessionsReference: values.get('sessionsReference') ? Number(values.get('sessionsReference')) : null, autoGenerate: values.get('autoGenerate') === 'on' };
-    try { await api(editingAmount ? `/api/billing-subscriptions/${initial.id}` : `/api/clients/${client.id}/billing-subscriptions`, { method: editingAmount ? 'PATCH' : 'POST', body: editingAmount ? { price: body.price, startsOn: body.startsOn, endsOn: body.endsOn, cycleDays: body.cycleDays, sessionsReference: body.sessionsReference, autoGenerate: body.autoGenerate } : body }); modal.close(); toast(editingAmount ? 'Monto del concepto actualizado' : 'Concepto a facturar confirmado'); await loadBillingSubscriptionsEditor(client); } catch (error) { toast(error.message, true); }
+    try { await api(editingAmount ? `/api/billing-subscriptions/${initial.id}` : `/api/clients/${client.id}/billing-subscriptions`, { method: editingAmount ? 'PATCH' : 'POST', body: editingAmount ? { price: body.price, startsOn: body.startsOn, endsOn: body.endsOn, cycleDays: body.cycleDays, sessionsReference: body.sessionsReference, autoGenerate: body.autoGenerate } : body }); modal.close(); toast(editingAmount ? 'Monto del concepto actualizado' : 'Concepto a facturar confirmado'); await planCambiado(client); } catch (error) { toast(error.message, true); }
   };
 }
 
@@ -5390,7 +5419,7 @@ async function newBillingInvoices() {
       <td data-label="Total">${money.format(invoice.total)}</td>
       <td data-label="Cobro">${invoice.payments.length ? invoice.payments.map(payment => `${money.format(payment.amount)} · ${escapeHtml(payment.method)}<br><small>${fechaCorta(payment.paidOn)}</small>`).join('<br>') : 'Sin cobro'}${invoice.balance > 0 && invoice.paid > 0 ? `<br><small>saldo ${money.format(invoice.balance)}</small>` : ''}</td>
       <td data-label="Estado">${newBillingStatusChip(invoice)}${invoice.status === 'anulada' && invoice.voidReason ? `<br><small>${escapeHtml(invoice.voidReason)}</small>` : ''}</td>
-      <td data-label="">${invoice.status !== 'anulada' && invoice.balance > 0 ? `<button class="primary" type="button" data-new-invoice-pay="${invoice.id}">Registrar cobro</button> ` : ''}${invoice.status !== 'anulada' && ['mensual', 'paquete'].includes(invoice.kind) && invoice.lines.length > 1 ? `<button class="secondary" type="button" data-new-invoice-split="${invoice.id}">Corregir reparto</button> ` : ''}<button class="secondary" type="button" data-new-invoice-pdf="${invoice.id}" data-code="${escapeHtml(invoice.code)}">Ver PDF</button>${invoice.status === 'anulada' || invoice.paid > 0 ? '' : ` <button class="secondary" type="button" data-new-invoice-void="${invoice.id}" data-code="${escapeHtml(invoice.code)}">Anular</button>`}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No hay facturas con estos filtros.</p>'}</div></article>`;
+      <td data-label="">${invoice.status !== 'anulada' && invoice.balance > 0 ? `<button class="primary" type="button" data-new-invoice-pay="${invoice.id}">Registrar cobro</button> ` : ''}${invoice.status !== 'anulada' && ['mensual', 'paquete'].includes(invoice.kind) && invoice.lines.filter(line => line.lineType === 'plan').length > 1 ? `<button class="secondary" type="button" data-new-invoice-split="${invoice.id}">Corregir reparto</button> ` : ''}<button class="secondary" type="button" data-new-invoice-pdf="${invoice.id}" data-code="${escapeHtml(invoice.code)}">Ver PDF</button>${invoice.status === 'anulada' || invoice.paid > 0 ? '' : ` <button class="secondary" type="button" data-new-invoice-void="${invoice.id}" data-code="${escapeHtml(invoice.code)}">Anular</button>`}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No hay facturas con estos filtros.</p>'}</div></article>`;
   document.getElementById('new-billing-create').onclick = () => newBillingInvoiceDialog();
   const bind = (id, key) => { document.getElementById(id).onchange = event => { f[key] = event.target.value; newBillingInvoices(); }; };
   bind('new-billing-month', 'month'); bind('new-billing-cut', 'cutDay'); bind('new-billing-client', 'clientId'); bind('new-billing-status', 'status');
@@ -5400,7 +5429,7 @@ async function newBillingInvoices() {
   list.querySelectorAll('[data-new-invoice-pay]').forEach(button => button.onclick = () => { const invoice = invoices.find(item => item.id === button.dataset.newInvoicePay); newBillingPaymentDialog({ payerId: invoice.payerClientId, amount: invoice.balance, invoiceId: invoice.id }); });
   list.querySelectorAll('[data-new-invoice-split]').forEach(button => button.onclick = () => newBillingSplitDialog(invoices.find(item => item.id === button.dataset.newInvoiceSplit)));
   list.querySelectorAll('[data-new-invoice-pdf]').forEach(button => button.onclick = () => previewProtectedPdf(`/api/billing/invoices/${button.dataset.newInvoicePdf}/pdf`, `Factura ${button.dataset.code}`, `factura-${button.dataset.code}.pdf`));
-  list.querySelectorAll('[data-new-invoice-void]').forEach(button => button.onclick = () => newBillingVoidDialog(button.dataset.newInvoiceVoid, button.dataset.code));
+  list.querySelectorAll('[data-new-invoice-void]').forEach(button => button.onclick = () => newBillingVoidDialog(invoices.find(item => item.id === button.dataset.newInvoiceVoid)));
 }
 // Historial de Zoho (solo lectura): lo facturado en Zoho antes del inicio en limpio. No tiene botones que escriban.
 const newArchiveFilters = { month: '', status: '', clientId: '' };
@@ -5446,10 +5475,14 @@ async function newBillingArchive() {
 // Corregir el reparto por persona de una factura ya emitida (aunque esté pagada) SIN cambiar su total: el servidor revierte los cobros aplicados, anula la factura,
 // emite una nueva con el mismo ciclo y fechas, y vuelve a aplicar los mismos cobros, todo en una sola operación.
 function newBillingSplitDialog(invoice) {
+  // Las clases sueltas, de una reserva o los ajustes no se reparten: pasan a la factura nueva tal como están.
+  const planLines = invoice.lines.filter(line => line.lineType === 'plan'); const otras = invoice.lines.filter(line => line.lineType !== 'plan');
+  const repartible = planLines.reduce((sum, line) => sum + centsOf(line.amount), 0);
   const box = document.createElement('div');
   box.innerHTML = `<form id="new-split-form"><p class="eyebrow">FACTURAS</p><h2>Corregir reparto de ${escapeHtml(invoice.code)}</h2>
     <p class="section-note">El total de ${money.format(invoice.total)} no cambia: solo cómo se reparte entre las personas. ${invoice.paid > 0 ? `Los ${money.format(invoice.paid)} ya cobrados se vuelven a aplicar solos a la factura nueva. ` : ''}La factura actual queda anulada con su motivo y la nueva toma el siguiente número, con el mismo ciclo y fechas.</p>
-    ${invoice.lines.map(line => `<label>${escapeHtml(line.beneficiaryName)}<input name="line" data-beneficiary="${line.beneficiaryClientId}" type="number" min="0.01" step="0.01" required value="${Number(line.amount).toFixed(2)}" /></label>`).join('')}
+    ${planLines.map(line => `<label>${escapeHtml(line.beneficiaryName)}<input name="line" data-beneficiary="${line.beneficiaryClientId}" type="number" min="0.01" step="0.01" required value="${Number(line.amount).toFixed(2)}" /></label>`).join('')}
+    ${otras.length ? `<p class="section-note">Sin cambios: ${otras.map(line => `${escapeHtml(line.beneficiaryName)} ${money.format(line.amount)}`).join(' · ')}</p>` : ''}
     <p class="form-summary" id="new-split-total"></p>
     <label>Motivo<input name="reason" required minlength="3" maxlength="300" value="Reparto por persona corregido" /></label>
     <button class="primary wide-button">Corregir reparto</button></form>`;
@@ -5457,7 +5490,7 @@ function newBillingSplitDialog(invoice) {
   const form = box.querySelector('form'); const summary = form.querySelector('#new-split-total');
   const inputs = [...form.querySelectorAll('[name=line]')];
   const refresh = () => {
-    const sum = inputs.reduce((total, input) => total + centsOf(input.value), 0); const target = centsOf(invoice.total);
+    const sum = inputs.reduce((total, input) => total + centsOf(input.value), 0); const target = repartible;
     summary.textContent = sum === target ? `Total ${money.format(sum / 100)} ✓` : `Suma ${money.format(sum / 100)}; debe seguir sumando ${money.format(target / 100)}`;
     summary.classList.toggle('error', sum !== target);
   };
@@ -5468,24 +5501,27 @@ function newBillingSplitDialog(invoice) {
     try {
       form.classList.add('loading-state');
       const result = await api(`/api/billing/invoices/${invoice.id}/redistribute`, { method: 'POST', body });
-      modal.close(); toast(`${result.oldCode} reemplazada por ${result.newCode}`); newBillingInvoices();
+      modal.close(); toast(`${result.oldCode} reemplazada por ${result.newCode}`); refrescarDinero();
     } catch (error) { toast(error.message, true); form.classList.remove('loading-state'); }
   };
 }
-function newBillingVoidDialog(id, code) {
+function newBillingVoidDialog({ id, code, origin, issuedOn }) {
+  // El día de su corte el generador la vuelve a emitir con el plan vigente: se avisa antes, para corregir primero el plan.
+  const vuelveASalir = origin === 'auto' && issuedOn === dateKey(new Date());
   const box = document.createElement('div');
-  box.innerHTML = `<form id="new-billing-void-form"><p class="eyebrow">FACTURAS (NUEVO)</p><h2>Anular ${escapeHtml(code)}</h2><p class="section-note">La factura queda en el historial con su número y el motivo; no se borra. Si tiene cobros aplicados, hay que revertirlos antes.</p><label>Motivo<input name="reason" required minlength="3" maxlength="300" placeholder="Ej.: capturada con el monto equivocado" /></label><button class="primary wide-button">Anular factura</button></form>`;
+  box.innerHTML = `<form id="new-billing-void-form"><p class="eyebrow">FACTURAS (NUEVO)</p><h2>Anular ${escapeHtml(code)}</h2><p class="section-note">La factura queda en el historial con su número y el motivo; no se borra. Si tiene cobros aplicados, hay que revertirlos antes.</p>${vuelveASalir ? '<p class="form-summary"><b>Es la factura automática de hoy.</b> Si la anulas, en unos minutos sale otra con el plan de facturación vigente. Si el monto está mal, corrige primero el plan en el expediente.</p>' : ''}<label>Motivo<input name="reason" required minlength="3" maxlength="300" placeholder="Ej.: capturada con el monto equivocado" /></label><button class="primary wide-button">Anular factura</button></form>`;
   openModal(box);
   box.querySelector('form').onsubmit = async event => {
     event.preventDefault();
-    try { await api(`/api/billing/invoices/${id}/void`, { method: 'POST', body: { reason: new FormData(event.target).get('reason') } }); modal.close(); toast(`Factura ${code} anulada`); newBillingInvoices(); } catch (error) { toast(error.message, true); }
+    try { await api(`/api/billing/invoices/${id}/void`, { method: 'POST', body: { reason: new FormData(event.target).get('reason') } }); modal.close(); toast(`Factura ${code} anulada`); refrescarDinero(); } catch (error) { toast(error.message, true); }
   };
 }
 // Clases a crédito marcadas cuando su ciclo ya había pasado: se abre la factura de siempre, ya llena, para revisarla antes de crearla.
 async function resolverClasesTarde(late, classes, invoiceId) {
   await api('/api/billing/credit-late/resolve', { method: 'POST', body: { payerClientId: late.payerId, beneficiaryClientId: late.beneficiaryId, cycleStart: late.cycleStart, classes, invoiceId } });
-  data.notifications = await api('/api/notifications'); pintarContadorAvisos();
+  await refrescarAvisos();
 }
+async function refrescarAvisos() { data.notifications = await api('/api/notifications'); renderDashboard(); }
 function facturarClasesTarde(late) {
   const ciclo = `${fechaCorta(late.cycleStart)} → ${fechaCorta(late.cycleEnd)}`; const sinFactura = late.reason === 'sin_factura';
   newBillingInvoiceDialog({
@@ -5565,7 +5601,7 @@ function newBillingInvoiceDialog(inicial = null) {
         if (!window.confirm(`Este periodo ya está facturado:\n\n${choques}\n\nSi lo que quieres es registrar el pago, aplícalo a esa factura en Cobros.\n\n¿Crear otra factura de todos modos?`)) { form.classList.remove('loading-state'); return; }
         result = await crear(true);
       }
-      modal.close(); toast(`Factura ${result.code} creada`); newBillingInvoices();
+      modal.close(); toast(`Factura ${result.code} creada`); refrescarDinero();
       // La factura ya existe: un fallo aquí no puede dejar el formulario como si no se hubiera creado.
       if (inicial?.onCreated) await inicial.onCreated(result, lines).catch(() => toast(`Factura ${result.code} creada, pero el aviso sigue en la campanita: no la crees otra vez.`, true));
     }
@@ -5675,7 +5711,7 @@ function newBillingPaymentDialog(preset = {}) {
     if (values.get('reference').trim()) body.reference = values.get('reference').trim();
     if (values.get('notes').trim()) body.notes = values.get('notes').trim();
     const applications = allocator.items(); if (applications.length) body.applications = applications;
-    try { form.classList.add('loading-state'); const result = await api('/api/billing/payments', { method: 'POST', body }); modal.close(); toast(`Cobro registrado${result.available > 0 ? ` · saldo a favor ${money.format(result.available)}` : ''}`); if (document.getElementById('subpanel-facturas-nuevo')?.classList.contains('active')) newBillingInvoices(); else newBillingPayments(); }
+    try { form.classList.add('loading-state'); const result = await api('/api/billing/payments', { method: 'POST', body }); modal.close(); toast(`Cobro registrado${result.available > 0 ? ` · saldo a favor ${money.format(result.available)}` : ''}`); refrescarDinero(newBillingPayments); }
     catch (error) { toast(error.message, true); form.classList.remove('loading-state'); }
   };
 }
@@ -5692,7 +5728,7 @@ async function newBillingPaymentDetail(id) {
     ${payment.status !== 'anulado' && payment.available > 0 ? `<p class="eyebrow" style="margin-top:14px">APLICAR EL SALDO A FAVOR (${money.format(payment.available)})</p><div id="new-payment-detail-alloc"></div><button class="primary wide-button" type="button" id="new-payment-apply">Aplicar</button>` : ''}
     ${payment.status !== 'anulado' && !active.length ? '<button class="secondary wide-button" type="button" id="new-payment-void" style="margin-top:12px">Anular este cobro</button>' : ''}</div>`;
   openModal(box);
-  const refreshAll = () => { modal.close(); newBillingPayments(); };
+  const refreshAll = () => { modal.close(); refrescarDinero(newBillingPayments); };
   box.querySelectorAll('[data-reverse]').forEach(button => button.onclick = () => newBillingReasonDialog(`Revertir la aplicación a ${button.dataset.code}`, 'Revertir aplicación', async reason => {
     await api(`/api/billing/payment-applications/${button.dataset.reverse}/reverse`, { method: 'POST', body: { reason } }); toast('Aplicación revertida'); refreshAll();
   }));
@@ -5756,7 +5792,7 @@ async function newBillingUpcoming() {
     const run = document.getElementById('new-upcoming-run');
     if (run && engine.newWrites) run.onclick = async () => {
       run.disabled = true;
-      try { const result = await api('/api/billing/generation/run', { method: 'POST', body: {} }); toast(`${result.created.length} factura(s) generada(s)`); newBillingUpcoming(); } catch (error) { toast(error.message, true); run.disabled = false; }
+      try { const result = await api('/api/billing/generation/run', { method: 'POST', body: {} }); toast(`${result.created.length} factura(s) generada(s)`); refrescarDinero(newBillingUpcoming); } catch (error) { toast(error.message, true); run.disabled = false; }
     };
   } catch (error) { root.innerHTML = `<article class="card"><p class="empty">${escapeHtml(error.message)}</p></article>`; }
 }
@@ -5974,6 +6010,7 @@ document.addEventListener('click', event => {
   if (editSessionButton) editSessionSchedule(data.sessions.find(session => session.id === editSessionButton.dataset.editSession));
   if (event.target.dataset.editPlan) planEditor(data.plans.find(plan => plan.id === event.target.dataset.editPlan));
   if (event.target.dataset.client) clientDetail(event.target.dataset.client);
+  const huecoButton = event.target.closest?.('[data-hueco-cliente]'); if (huecoButton) { clientDetail(huecoButton.dataset.huecoCliente); return; }
   const contratoButton = event.target.closest?.('[data-contrato-cliente]'); if (contratoButton) { clientDetail(contratoButton.dataset.contratoCliente); document.getElementById('client-contracts')?.scrollIntoView({ block: 'center' }); }
   const composicionButton = event.target.closest?.('[data-composicion]'); if (composicionButton) bodyCompositionView(composicionButton.dataset.composicion);
   if (demoClientButton) clientDetail(demoClientButton.dataset.demoClient);
@@ -6475,6 +6512,8 @@ function startOfWeek(fecha) {
   return inicio;
 }
 
+// Precio por clase a crédito. Vacío para quien no paga su plan: no ve montos.
+const precioCreditoPortal = (antes = '') => portalData.client?.covered_by_other ? '' : `${antes}${money.format(Number(portalData.client?.credit_session_price || 25))}`;
 function portalSlotCard(slot, ownSessions) {
   const date = new Date(slot.starts_at);
   const own = slot.is_mine ? ownSessions.get(slot.id) : null;
@@ -6482,7 +6521,7 @@ function portalSlotCard(slot, ownSessions) {
   const resultLabel = own?.reprogramada
     ? 'Reprogramada'
     : own?.creditCharge
-      ? `Cancelación cobrada · ${money.format(Number(portalData.client?.credit_session_price || 25))}`
+      ? `Cancelación cobrada${precioCreditoPortal(' · ')}`
       : own?.status === 'no_show'
         ? 'No asistió · cuenta como cancelada'
         : own?.cancelledBy === 'client'
@@ -6664,7 +6703,7 @@ function portalAttendanceReport(sessions = portalPeriodSessions()) {
   const cancelledPercent = denominator ? Math.round(cancelled / denominator * 100) : 0;
   const rows = past.slice().sort((a, b) => new Date(b.starts_at) - new Date(a.starts_at)).slice(0, 30).map(item => {
     const estado = item.reprogramada ? 'Reprogramada' : item.credit_charge ? 'Cancelación cobrada' : item.status === 'completed' ? 'Asistió' : item.status === 'cancelled' || item.status === 'no_show' ? 'Cancelada' : 'Pendiente';
-    const detalle = item.credit_charge ? ` · ${money.format(Number(portalData.client?.credit_session_price || 25))}` : '';
+    const detalle = item.credit_charge ? precioCreditoPortal(' · ') : '';
     return `<tr><td data-label="Fecha">${fechaHoraPanama(item.starts_at, false)}</td><td data-label="Hora">${horaPanama(item.starts_at)}</td><td data-label="Sesión">${escapeHtml(item.routine_title || 'Entrenamiento')}</td><td data-label="Estado"><span class="payment-status ${item.status}">${estado}${detalle}</span></td></tr>`;
   }).join('');
   return `<section class="portal-report-section"><div class="card-head"><div><h3>Asistencia y cancelaciones</h3><p>${period.label} · ${fechaCorta(period.labelFrom || period.from)} al ${fechaCorta(period.to)}</p></div><span class="portal-report-period"><b>${completed}/${denominator || 0} · ${percent}% cumplimiento</b><small>${cancelled}/${denominator || 0} · ${cancelledPercent}% cancelaciones</small></span></div><div class="portal-report-stats"><article><strong>${completed}</strong><span>Asistencias</span></article><article><strong>${cancelled}</strong><span>Cancelaciones cliente</span></article><article><strong>${reprogrammed}</strong><span>Reprogramadas</span></article><article><strong>${pending}</strong><span>Pendientes</span></article></div><div class="table-wrap"><table class="stack-mobile portal-attendance-table"><thead><tr><th>Fecha</th><th>Hora</th><th>Sesión</th><th>Estado</th></tr></thead><tbody>${rows || '<tr><td colspan="4" class="empty">Todavía no hay sesiones registradas en este período.</td></tr>'}</tbody></table></div></section>`;
@@ -6938,12 +6977,12 @@ function renderPortal() {
   const periodClientCancellations = periodMeasured.filter(item => item.status === 'cancelled' || item.status === 'no_show').length;
   const periodCancellationPercent = periodMeasured.length ? Math.round(periodClientCancellations / periodMeasured.length * 100) : 0;
   const periodReprogrammed = periodSessions.filter(item => item.reprogramada).length;
-  const periodInvoices = portalPeriodInvoices(period);
   const upcoming = periodSessions.filter(item => new Date(item.starts_at) >= today && item.status === 'scheduled').length;
-  // El servidor ya manda en balance lo que falta por pagar de verdad: aquí
-  // sólo se suma. Antes se sumaba la columna cruda, que en un cobro local vale
-  // 0, y el portal decía "estás al día" con la mensualidad sin pagar.
-  const pending = periodInvoices.filter(item => item.status === 'pending').reduce((sum, item) => sum + Number(item.balance || 0), 0);
+  // Lo que se debe no depende del mes que se mire: se suman todas las facturas con saldo, igual que en Pagos.
+  const pendingInvoices = (portalData.invoices || []).filter(item => item.status === 'pending' && Number(item.balance) > 0);
+  const pending = pendingInvoices.reduce((sum, item) => sum + Math.round(Number(item.balance) * 100), 0) / 100;
+  // Quien no paga su plan no ve montos: solo si está cubierto o si hay un pago pendiente.
+  const avisoPagador = pendingInvoices.length ? null : portalData.billingNotice;
   const tarjetas = [];
   tarjetas.push(`<article><span>Próximas sesiones</span><strong>${upcoming}</strong><small>en tu agenda</small></article>`);
   tarjetas.push(`<article class="portal-cancel-card${periodClientCancellations ? ' con-aviso' : ''}"><span>Cancelaciones cliente</span><strong>${periodClientCancellations}<em> de ${periodMeasured.length}</em></strong><small>${periodCancellationPercent}% de las sesiones medidas</small></article>`);
@@ -6953,7 +6992,9 @@ function renderPortal() {
   const rutinasDelPeriodo = (portalData.routineCompletions || []).filter(item => Number(item.completion_percent) > 0 && portalSessionInPeriod(`${String(item.completed_on).slice(0, 10)}T12:00:00-05:00`, period));
   const segundosRutinas = rutinasDelPeriodo.reduce((total, item) => total + Number(item.duration_seconds || 0), 0);
   tarjetas.push(`<article class="portal-routines-done-card"><span>Rutinas cumplidas</span><strong>${rutinasDelPeriodo.length}</strong><small>${period.kind === 'cutoff' ? 'en este corte' : 'en este mes'}${segundosRutinas ? ` · ${duracionLegible(segundosRutinas)} entrenando` : ''}</small></article>`);
-  tarjetas.push(`<article class="portal-debt-card${pending > 0 ? ' pendiente' : ' pagado'}"><span>Saldo pendiente</span><strong>${money.format(pending)}</strong><small>${pending > 0 ? `por pagar · ${period.label}` : 'estás al día'}</small></article>`);
+  tarjetas.push(avisoPagador
+    ? `<article class="portal-debt-card${avisoPagador.kind === 'pago_pendiente' ? ' pendiente' : ' pagado'}"><span>Tu plan</span><strong>${avisoPagador.kind === 'pago_pendiente' ? 'Pago pendiente' : 'Cubierto'}</strong><small>lo paga otra persona</small></article>`
+    : `<article class="portal-debt-card${pending > 0 ? ' pendiente' : ' pagado'}"><span>Saldo pendiente</span><strong>${money.format(pending)}</strong><small>${pending > 0 ? plural(pendingInvoices.length, 'factura por pagar', 'facturas por pagar') : 'estás al día'}</small></article>`);
   document.getElementById('portal-metrics').innerHTML = tarjetas.join('');
   renderOfertasRutina();
   renderViajePortal();
@@ -6980,15 +7021,19 @@ function renderPortal() {
   portalGuideSection();
   const ownSessions = new Map(portalData.sessions.map(item => [item.id, portalSession(item)]));
   renderPortalCalendar(ownSessions);
-  document.getElementById('portal-plan').innerHTML = `<span class="commercial-label ${client.billing_model === 'package' ? 'package-label' : ''}">${client.payment_mode === 'no_anticipado' ? 'Crédito por sesión' : client.billing_model === 'package' ? 'Paquete' : 'Mensualidad'}</span><div><h3>${escapeHtml(client.plan_name || 'Plan personalizado')}</h3><p>${client.payment_mode === 'no_anticipado' ? `${money.format(Number(client.credit_session_price || 25))} por sesión · corte día ${client.billing_cutoff_day}` : `${money.format(Number(client.standard_price))}${client.billing_model === 'monthly' ? ` · corte día ${client.billing_cutoff_day}` : ` · ${client.sessions_included || 0} sesiones`}`}</p></div>`;
+  const modalidad = client.payment_mode === 'no_anticipado' ? 'Crédito por sesión' : modalidadPlan(client.billing_model);
+  const corte = `corte día ${client.billing_cutoff_day}`;
+  const detallePlan = client.covered_by_other ? 'Tu plan lo paga otra persona'
+    : client.payment_mode === 'no_anticipado' ? `${precioCreditoPortal()} por sesión · ${corte}`
+    : client.billing_model === 'package' ? `${money.format(Number(client.standard_price))} · ${client.sessions_included || 0} sesiones`
+    : client.billing_model === 'single' ? 'Pagas cada sesión por separado'
+    : `${money.format(Number(client.standard_price))} · ${corte}`;
+  document.getElementById('portal-plan').innerHTML = `<span class="commercial-label ${client.billing_model === 'package' ? 'package-label' : ''}">${modalidad}</span><div><h3>${escapeHtml(client.plan_name || 'Plan personalizado')}</h3><p>${detallePlan}</p></div>`;
   // Pagos usa el mismo período elegido en el portal. En modo corte, la fecha
   // de inicio es inclusiva: una factura emitida exactamente en el corte
   // pertenece a ese ciclo, igual que los demás datos de facturación.
-  const historyInvoices = periodInvoices.slice().sort((a, b) => new Date(b.issued_on || b.due_on) - new Date(a.issued_on || a.due_on));
-  // El aviso de deuda es global: cambiar el período de consulta no debe
-  // ocultar una factura pendiente de un ciclo anterior.
-  const pendingInvoices = (portalData.invoices || []).filter(invoice => invoice.status === 'pending');
-  document.getElementById('portal-pending-payment').innerHTML = pendingInvoices.length ? `<div class="portal-payment-alert"><strong>Pago pendiente</strong><span>${pendingInvoices.length === 1 ? `Tienes 1 factura pendiente por ${money.format(Number(pendingInvoices[0].balance || pendingInvoices[0].amount))}.` : `Tienes ${pendingInvoices.length} facturas pendientes por ${money.format(pendingInvoices.reduce((sum, invoice) => sum + Number(invoice.balance || invoice.amount), 0))}.`}</span></div>` : '<div class="portal-payment-ok">No tienes pagos pendientes.</div>';
+  const historyInvoices = portalPeriodInvoices(period).sort((a, b) => new Date(b.issued_on || b.due_on) - new Date(a.issued_on || a.due_on));
+  document.getElementById('portal-pending-payment').innerHTML = pendingInvoices.length ? `<div class="portal-payment-alert"><strong>Pago pendiente</strong><span>${pendingInvoices.length === 1 ? `Tienes 1 factura pendiente por ${money.format(pending)}.` : `Tienes ${pendingInvoices.length} facturas pendientes por ${money.format(pending)}.`}</span></div>` : '<div class="portal-payment-ok">No tienes pagos pendientes.</div>';
   // Beneficiario que no paga (módulo nuevo, tras el corte): solo ve si su plan está cubierto o si hay un pago pendiente de quien lo paga;
   // nunca montos, saldos ni el nombre del pagador.
   if (portalData.billingNotice) {
@@ -7000,7 +7045,7 @@ function renderPortal() {
   }
   const invoicesSorted = historyInvoices;
   const invoiceDate = invoice => { const raw = invoice.issued_on || invoice.due_on; return raw ? fechaCorta(raw) : '—'; };
-  document.getElementById('portal-invoices').innerHTML = invoicesSorted.length ? invoicesSorted.map(invoice => { const lines = (invoice.line_items || invoice.lineItems || []).map(line => `${escapeHtml(line.name || 'Sesión')} · ${money.format(Number(line.item_total || line.amount || 0))}`).join('<br>'); const estadoFactura = estadoDeFactura(invoice.status, invoice.paid_amount); const estado = Number(invoice.amount) === 0 ? 'Sin cargo' : estadoFactura.texto; return `<tr><td data-label="Concepto"><b>${escapeHtml(invoice.concept)}</b>${lines ? `<br><small class="invoice-line-detail">${lines}</small>` : ''}${invoice.invoice_number ? `<br><small>${escapeHtml(invoice.invoice_number)}</small>` : ''}</td><td data-label="Fecha">${invoiceDate(invoice)}</td><td data-label="Monto">${money.format(Number(invoice.amount))}</td><td data-label="Estado"><span class="estado-chip ${Number(invoice.amount) === 0 ? 'anulada' : estadoFactura.clase}">${estado}</span></td><td data-label="Comprobante"><button class="secondary session-use" data-invoice-pdf="${invoice.id}" data-invoice-number="${escapeHtml(invoice.invoice_number || invoice.id.slice(0, 8))}">Ver PDF</button></td></tr>`; }).join('') : '<tr><td colspan="5" class="empty">No hay facturas registradas.</td></tr>';
+  document.getElementById('portal-invoices').innerHTML = invoicesSorted.length ? invoicesSorted.map(invoice => { const lines = (invoice.line_items || invoice.lineItems || []).map(line => `${escapeHtml(line.name || 'Sesión')} · ${money.format(Number(line.item_total || line.amount || 0))}`).join('<br>'); const estadoFactura = estadoDeFactura(invoice.status, invoice.paid_amount); const estado = Number(invoice.amount) === 0 ? 'Sin cargo' : estadoFactura.texto; return `<tr><td data-label="Concepto"><b>${escapeHtml(invoice.concept)}</b>${lines ? `<br><small class="invoice-line-detail">${lines}</small>` : ''}${invoice.invoice_number ? `<br><small>${escapeHtml(invoice.invoice_number)}</small>` : ''}</td><td data-label="Fecha">${invoiceDate(invoice)}</td><td data-label="Monto">${money.format(Number(invoice.amount))}</td><td data-label="Estado"><span class="estado-chip ${Number(invoice.amount) === 0 ? 'anulada' : estadoFactura.clase}">${estado}</span></td><td data-label="Comprobante"><button class="secondary session-use" data-invoice-pdf="${invoice.id}" data-invoice-number="${escapeHtml(invoice.invoice_number || invoice.id.slice(0, 8))}">Ver PDF</button></td></tr>`; }).join('') : '<tr><td colspan="5" class="empty">No hay facturas en este período.</td></tr>';
   const portalCount = document.getElementById('portal-notification-count'); portalCount.textContent = portalData.notifications.length; portalCount.hidden = !portalData.notifications.length;
 }
 async function loadPortalData() {

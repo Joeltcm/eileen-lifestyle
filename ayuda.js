@@ -74,6 +74,15 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-28-v391-cuentas-claras', version: 391, date: '28-12-2026', title: 'Las cuentas dicen lo mismo en todas partes',
+    items: [
+      { icon: '💵', title: 'Cobrado y por cobrar, exactos', text: '«Cobrado este mes» ahora suma los pagos que recibiste este mes, también los parciales y los de facturas anteriores. Al registrar un cobro, el inicio y el expediente se actualizan al momento.' },
+      { icon: '⏰', title: 'Pendiente no es vencido', text: 'En el expediente ya no sale «Morosidad» el mismo día de la factura: dice cuándo vence, y solo pasa a vencido al día siguiente. En las familias aclara cuánto es de cada quien y a nombre de quién está la factura.' },
+      { icon: '🔔', title: 'Aviso si alguien se queda sin factura', text: 'Si a un cliente activo se le termina el plan de facturación, o una factura no salió el día del corte, te aviso en el inicio y en la campanita.' },
+      { icon: '📱', title: 'El portal del cliente, claro', text: 'El saldo pendiente ya no cambia según el mes que mire. Y quien no paga su propio plan no ve precios.' }
+    ]
+  },
+  {
     id: '2026-12-28-v390-iphone', version: 390, date: '28-12-2026', title: 'Mejor vista en el iPhone',
     items: [
       { icon: '📷', title: 'Tu foto, completa', text: 'En el inicio la foto ya no queda detrás de los botones.' },
@@ -747,6 +756,8 @@ const helpTopics = [
       helpFaq([
         { q: '¿Qué es “anticipado” y “a crédito”?', a: 'Anticipado: el cliente paga al inicio del ciclo. A crédito: entrena y paga al final, solo por lo que se dio. Se elige en «Editar plan y corte».' },
         { q: '¿Cómo veo cuánto debe un cliente?', a: 'En «Facturación» → «Reportes» elige «Estado de cuenta por pagador» para uno, o «Cuentas por cobrar» para todos.' },
+        { q: '¿Cuándo está vencida una factura?', a: 'Desde el día siguiente a su vencimiento. Antes, el expediente dice «Pendiente» y la fecha en que vence.' },
+        { q: 'Se terminó el plan de un cliente que sigue entrenando. ¿Qué hago?', a: 'Abre su expediente en «Plan de facturación» y toca «Confirmar concepto» en la propuesta, o «Agregar concepto a facturar». Si ese día no es su corte, crea a mano la factura del ciclo en curso; las siguientes salen solas.' },
         { q: '¿Una cotización se convierte en factura?', a: 'No. Las cotizaciones son informativas. Si la persona continúa, el cobro sigue el camino normal de arriba.' }
       ]),
       helpGo([{ label: 'Ir a Facturación', view: 'billing' }])
@@ -890,6 +901,7 @@ const helpTopics = [
         ['🔁 Un cliente de rutinas necesita sus rutinas del ciclo nuevo', '2 días antes, 1 día antes y el día del corte.'],
         ['🧾 Abrieron una cotización', 'Con cuántas veces la vieron.'],
         ['🎂 Un cliente cumple años', '2 días antes (a las 8:00 de la mañana) y se queda en la campanita hasta el día del cumpleaños. Con un botón para felicitarle por WhatsApp.'],
+        ['💳 Alguien puede quedarse sin factura', 'En la campanita y en el Resumen: un cliente activo sin plan de facturación vigente, una factura que no salió el día del corte o la primera factura por crear. Se quita sola al resolverlo.'],
         ['✈️ Un viaje empieza sin rutina enviada', 'Para que prepares su enlace.'],
         ['📝 Un cliente firma un contrato', 'Cuando lo firma en el portal.']
       ]),
