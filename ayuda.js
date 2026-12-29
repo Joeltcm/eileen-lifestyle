@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2026-12-28-v390-iphone', version: 390, date: '28-12-2026', title: 'Mejor vista en el iPhone',
+    items: [
+      { icon: '📷', title: 'Tu foto, completa', text: 'En el inicio la foto ya no queda detrás de los botones.' },
+      { icon: '✏️', title: 'Campos en blanco', text: 'En iPhone y iPad los campos se veían grises, como apagados. Ahora se ven blancos, y el mes ya no se monta sobre otros campos en «Asistencia» ni en el portal del cliente.' }
+    ]
+  },
+  {
     id: '2026-12-22-v389-rutina-sin-perdida', version: 389, date: '22-12-2026', title: 'La rutina a medias ya no se pierde',
     items: [
       { icon: '🛟', title: 'Se guarda un borrador sola', text: 'Mientras armas una rutina, también la que propone la IA, queda un borrador en ese teléfono o computadora por 7 días. Si la ventana se cierra o la app se recarga, vuelve a abrir la rutina y elige «Continuar».' },
