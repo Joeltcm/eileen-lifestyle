@@ -149,9 +149,26 @@ async function reservasDe(tx: Tx, ownerId: string) {
 // Hasta cuándo se siguen buscando clases sin cobrar de una reserva terminada: dos facturas mensuales.
 const RESERVA_LOOKBACK_DAYS = 62;
 
+// Renovaciones anuladas, por pagador, modalidad, inicio de ciclo y beneficiario.
+const claveRenovacion = (payerId: string, kind: Kind, cycleStart: string, beneficiaryId: string) => `${payerId}|${kind}|${cycleStart}|${beneficiaryId}`;
+async function renovacionesAnuladas(tx: Tx, ownerId: string) {
+  const rows = await tx`
+    SELECT DISTINCT i.payer_client_id::text AS payer_id, i.kind, i.cycle_start::text AS cycle_start, l.beneficiary_client_id::text AS beneficiary_id
+    FROM billing_invoices i JOIN billing_invoice_lines l ON l.invoice_id = i.id AND l.line_type = 'plan'
+    WHERE i.owner_id = ${ownerId} AND i.status = 'anulada' AND i.kind IN ('mensual', 'paquete')`;
+  return new Set(rows.map(row => claveRenovacion(row.payer_id as string, row.kind as Kind, row.cycle_start as string, row.beneficiary_id as string)));
+}
+// CAMBIO DE MODALIDAD: el plan termina dentro del ciclo y otro de distinta modalidad, con el mismo pagador, lo continúa sin dejar días libres.
+// Si después volvió a la modalidad anterior no aplica: el aviso de este ciclo es lo único que recuerda que su factura nueva se crea a mano.
+const continuaEnOtraModalidad = (line: Subscription, cycleEnd: string, todas: Subscription[]) => Boolean(line.endsOn && line.endsOn < cycleEnd
+  && !todas.some(otra => otra.kind === line.kind && otra.payerId === line.payerId && otra.beneficiaryId === line.beneficiaryId && otra.startsOn > line.startsOn)
+  && todas.some(otra => otra.kind !== line.kind && otra.payerId === line.payerId && otra.beneficiaryId === line.beneficiaryId
+    && otra.startsOn > line.startsOn && otra.startsOn <= addDays(line.endsOn!, 1) && (!otra.endsOn || otra.endsOn > line.endsOn!)));
+
 // ── Plan (sin escribir) ──────────────────────────────────────────────────────
 export async function planBillingGeneration(tx: Tx, ownerId: string, today = fechaDeNegocioPanama(), horizonDays = 0, hour = horaDeNegocioPanama(), onlyKind?: Kind): Promise<PlannedInvoice[]> {
-  const subscriptions = (await loadSubscriptions(tx, ownerId)).filter(subscription => !onlyKind || subscription.kind === onlyKind);
+  const todas = await loadSubscriptions(tx, ownerId);
+  const subscriptions = todas.filter(subscription => !onlyKind || subscription.kind === onlyKind);
   const groups = new Map<string, Subscription[]>();
   for (const subscription of subscriptions) {
     const key = `${subscription.payerId}|${subscription.kind}`;
@@ -159,6 +176,7 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
   }
   const horizon = addDays(today, horizonDays);
   const reservas = await reservasDe(tx, ownerId);
+  const anuladas = await renovacionesAnuladas(tx, ownerId);
   const planned: PlannedInvoice[] = [];
 
   for (const lines of groups.values()) {
@@ -193,7 +211,10 @@ export async function planBillingGeneration(tx: Tx, ownerId: string, today = fec
       const packageDays = kind === 'paquete' ? (lines.find(line => line.cycleDays)?.cycleDays ?? 35) : null;
       const cycleEnd = kind === 'paquete' ? addDays(cycleStart, packageDays!) : nextCutAfter(cycleStart, payerCutDay);
       // Una línea cuenta si estaba vigente en el ciclo (anticipadas: al empezar; crédito: durante la ventana).
-      const inForce = lines.filter(line => line.startsOn <= (kind === 'credito' ? cycleEnd : cycleStart) && (!line.endsOn || line.endsOn >= cycleStart));
+      const inForce = lines.filter(line => line.startsOn <= (kind === 'credito' ? cycleEnd : cycleStart) && (!line.endsOn || line.endsOn >= cycleStart)
+        // Si su renovación se anuló por un cambio de modalidad, ese ciclo no se vuelve a emitir ni se pide a mano (Sara, 01-01-2027).
+        // Con clases fuera de ciclo por cobrar se mantiene: esta factura es la que las cobra o avisa de ellas.
+        && !(kind !== 'credito' && !porCobrar.length && anuladas.has(claveRenovacion(payerId, kind, cycleStart, line.beneficiaryId)) && continuaEnOtraModalidad(line, cycleEnd, todas)));
       // Una persona en pausa cuando empezó el ciclo queda fuera de él. Si ya reanudó, sus clases desde la reactivación
       // se cobran en la siguiente factura (fuera de ciclo). A crédito no aplica: se factura lo ya dado.
       const enPausa = new Set(kind === 'credito' ? [] : inForce.filter(line => pausaQueCubre(pausas, line.beneficiaryId, cycleStart)).map(line => line.id));

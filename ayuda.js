@@ -74,6 +74,13 @@ const pwaGuide = {
 // Las correcciones pequeñas que nadie nota no necesitan entrada. Los nombres de pantallas y botones van entre «comillas angulares».
 const whatsNewReleases = [
   {
+    id: '2027-01-01-v398-cambio-de-modalidad', version: 398, date: '01-01-2027', title: 'Cambiar de paquete a mensualidad sin avisos de más',
+    items: [
+      { icon: '🔔', title: 'Sin aviso equivocado', text: 'Si un cliente cambia de paquete a mensualidad (o al revés) y anulas la renovación del plan anterior, ya no se te pedirá crear esa factura a mano.' },
+      { icon: '📅', title: 'Cambiar la fecha final de un plan', text: 'En «Editar cliente», el plan de facturación tiene ahora «Cambiar fecha final», también para los planes que ya terminaron.' }
+    ]
+  },
+  {
     id: '2026-12-29-v397-guardar-rutina', version: 397, date: '29-12-2026', title: 'Guardar rutinas con indicaciones largas',
     items: [
       { icon: '💪', title: 'Más espacio en «Repeticiones / tiempo» y «Peso»', text: 'Ahora caben 160 caracteres. Antes el máximo era 40 y la rutina no se guardaba.' },
@@ -771,11 +778,12 @@ const helpTopics = [
       helpSteps('Receta: cambiar el monto de un cliente', [
         { text: 'En su expediente, «Plan de facturación», busca la línea del cliente.' },
         { text: '**«Cambiar monto»** cuando el precio nuevo rige **desde una fecha** (la línea vieja termina el día anterior).' },
-        { text: '**«Corregir monto»** cuando solo fue un error de digitación: cambia el importe en su sitio.' }
+        { text: '**«Corregir monto»** cuando solo fue un error de digitación: cambia el importe en su sitio.' },
+        { text: '**«Cambiar fecha final»** si un plan terminó en otra fecha. Los que ya terminaron están en «Historial de montos anteriores».' }
       ]),
       helpSteps('Receta: una factura salió mal', [
         { text: 'Si es solo el **reparto** entre personas de una familia y el total es el mismo, usa «Corregir reparto».' },
-        { text: 'Si el monto o el ciclo están mal, toca «Anular» y escribe el motivo. Las automáticas se vuelven a emitir solas con lo vigente; si necesitas un importe distinto, créala a mano.' },
+        { text: 'Si el monto o el ciclo están mal, toca «Anular» y escribe el motivo. Las automáticas se vuelven a emitir solas con lo vigente, salvo que el cliente haya cambiado de paquete a mensualidad o al revés; si necesitas un importe distinto, créala a mano.' },
         { text: 'Una factura con cobros aplicados no se anula hasta revertir esos cobros.' }
       ]),
       helpSteps('Receta: cambiar el día de corte de un cliente', [
